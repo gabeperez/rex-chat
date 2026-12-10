@@ -19,8 +19,10 @@ need() { command -v "$1" >/dev/null 2>&1 || { say "rex-chat needs $1 on PATH."; 
 strip_hook() {
   [ -f "$1" ] || return 0
   tmp=$(mktemp)
-  jq '(.hooks.UserPromptSubmit // []) |= map(select(all(.hooks[]?; (.command // "") | contains("rex-chat/chat-hook.sh") | not)))
-      | if (.hooks.UserPromptSubmit // []) == [] then del(.hooks.UserPromptSubmit) else . end' "$1" > "$tmp" && mv "$tmp" "$1"
+  jq 'if .hooks.UserPromptSubmit then
+        .hooks.UserPromptSubmit |= map(select(all(.hooks[]?; (.command // "") | contains("rex-chat/chat-hook.sh") | not)))
+        | if .hooks.UserPromptSubmit == [] then del(.hooks.UserPromptSubmit) else . end
+      else . end' "$1" > "$tmp" && mv "$tmp" "$1"
 }
 add_hook() {
   file=$1
