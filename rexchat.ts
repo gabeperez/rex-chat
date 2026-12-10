@@ -10,7 +10,7 @@ const HOME = homedir();
 const REX = process.env.REX_BIN || "rex";
 
 type Role = "user" | "agent";
-type Msg = { role: Role; text: string; parts?: string[]; at?: number };
+type Msg = { role: Role; text: string; parts?: string[]; at?: number; steps?: string[] };
 type State = { agent: string; msgs: Msg[]; working: boolean; since: number | null; steps: number; note: string };
 
 // ---------- rex helpers ----------
@@ -97,6 +97,46 @@ function pushMsg(msgs: Msg[], role: Role, text: string, at?: number) {
   else msgs.push({ role, text, parts: [text], at });
 }
 
+// ---------- what the agent did ----------
+const base = (p: string) => String(p || "").split("/").filter(Boolean).pop() || String(p || "");
+const short = (t: string, n = 60) => { t = String(t || "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
+// One plain-English line per tool call, starting with a verb the summary can count.
+function stepLine(name: string, a: any = {}): string {
+  const n = name.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "");
+  switch (name) {
+    case "Edit": case "MultiEdit": case "NotebookEdit": return `Edited ${base(a.file_path || a.notebook_path)}`;
+    case "Write": return `Created ${base(a.file_path)}`;
+    case "Read": return `Read ${base(a.file_path)}`;
+    case "Bash": case "shell": case "exec_command": case "local_shell":
+      return `Ran ${short(Array.isArray(a.command) ? a.command.slice(-1)[0] : a.command || a.cmd || "")}`;
+    case "Grep": case "Glob": return `Searched ${short(a.pattern || a.query || "", 40)}`;
+    case "WebSearch": return `Searched the web for ${short(a.query || "", 40)}`;
+    case "WebFetch": try { return `Opened ${new URL(a.url).host}`; } catch { return "Opened a web page"; }
+    case "Task": case "Agent": return `Started a helper: ${short(a.description || a.prompt || "", 40)}`;
+    case "TodoWrite": return "Updated the to-do list";
+    case "AskUserQuestion": return "Asked you a question";
+    case "apply_patch": {
+      const files = [...String(a.input || a.patch || a || "").matchAll(/\*\*\* (?:Update|Add) File: (.+)/g)].map((m) => base(m[1]));
+      return files.length ? `Edited ${files.join(", ")}` : "Edited files";
+    }
+  }
+  return name.startsWith("mcp__") ? `Used ${n.replace(/_/g, " ")}` : `Used ${name}`;
+}
+function stepSummary(steps: string[]): string {
+  const uniq = (v: string) => new Set(steps.filter((x) => x.startsWith(v)).map((x) => x.slice(v.length + 1))).size;
+  const count = (v: string) => steps.filter((x) => x.startsWith(v)).length;
+  const parts: string[] = [];
+  const edited = uniq("Edited") + uniq("Created");
+  if (edited) parts.push(`edited ${edited} file${edited === 1 ? "" : "s"}`);
+  const ran = count("Ran"); if (ran) parts.push(`ran ${ran} command${ran === 1 ? "" : "s"}`);
+  const read = uniq("Read"); if (read) parts.push(`read ${read} file${read === 1 ? "" : "s"}`);
+  const searched = count("Searched") + count("Opened"); if (searched) parts.push(`searched ${searched}×`);
+  const other = steps.length - count("Edited") - count("Created") - ran - count("Read") - searched;
+  if (other) parts.push(`${other} other step${other === 1 ? "" : "s"}`);
+  const t = parts.join(" · ");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
 // ---------- Claude Code ----------
 // ---------- media that outlives its upload ----------
 // Rex deletes a pane's uploads when the pane closes, so photos are kept in our own cache.
@@ -124,6 +164,7 @@ function saveB64(data: string, mediaType: string): string {
 class ClaudeSource {
   name = "Claude"; file: Jsonl | null = null; sid = ""; msgs: Msg[] = []; lastPrompt: number | null = null; steps = 0;
   reads = new Map<string, string>(); // tool_use id -> file Claude opened with Read
+  turn: string[] = []; // steps since your last message, shared by that turn's replies
   constructor(public pid: number) {}
   poll(): State {
     let meta: any = {};
@@ -172,8 +213,8 @@ class ClaudeSource {
         }
       } else if (e.type === "assistant" && Array.isArray(c)) {
         for (const x of c) {
-          if (x.type === "text") pushMsg(this.msgs, "agent", x.text, at);
-          else if (x.type === "tool_use") { this.steps++; if (x.name === "Read" && x.input?.file_path) this.reads.set(x.id, x.input.file_path); }
+          if (x.type === "text") { pushMsg(this.msgs, "agent", x.text, at); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent") l.steps = this.turn; }
+          else if (x.type === "tool_use") { this.steps++; this.turn.push(stepLine(x.name, x.input)); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent" && !l.steps) l.steps = this.turn; if (x.name === "Read" && x.input?.file_path) this.reads.set(x.id, x.input.file_path); }
         }
       }
     }
@@ -183,12 +224,12 @@ class ClaudeSource {
     const note = /wait|permission|input|approv/i.test(st) ? "Waiting for you · Esc to answer in the terminal" : "";
     return { agent: this.name, msgs: this.msgs, working, since: this.lastPrompt, steps: this.steps, note };
   }
-  mark(e: any) { this.lastPrompt = e.timestamp ? Date.parse(e.timestamp) : Date.now(); this.steps = 0; }
+  mark(e: any) { this.lastPrompt = e.timestamp ? Date.parse(e.timestamp) : Date.now(); this.steps = 0; this.turn = []; }
 }
 
 // ---------- Codex ----------
 class CodexSource {
-  name = "Codex"; file: Jsonl | null = null; msgs: Msg[] = []; working = false; since: number | null = null; steps = 0; lastFind = 0;
+  name = "Codex"; file: Jsonl | null = null; msgs: Msg[] = []; working = false; since: number | null = null; steps = 0; lastFind = 0; turn: string[] = [];
   constructor(public pid: number, public cwd: string) {}
   find(): string | null {
     const open = openFiles(descendants(this.pid), /\.codex\/sessions\/.*rollout-.*\.jsonl$/);
@@ -229,9 +270,14 @@ class CodexSource {
       else if (e.type === "event_msg" && (p.type === "task_complete" || p.type === "turn_aborted")) this.working = false;
       else if (e.type === "response_item" && p.type === "message") {
         const t = (p.content || []).filter((x: any) => /text/.test(x.type)).map((x: any) => x.text).join("\n");
-        if (p.role === "user" && !t.trimStart().startsWith("<") && !t.startsWith("# AGENTS.md")) pushMsg(this.msgs, "user", t, ts);
-        else if (p.role === "assistant") pushMsg(this.msgs, "agent", t, ts);
-      } else if (e.type === "response_item" && /call$/.test(p.type || "")) this.steps++;
+        if (p.role === "user" && !t.trimStart().startsWith("<") && !t.startsWith("# AGENTS.md")) { pushMsg(this.msgs, "user", t, ts); this.turn = []; }
+        else if (p.role === "assistant") { pushMsg(this.msgs, "agent", t, ts); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent") l.steps = this.turn; }
+      } else if (e.type === "response_item" && /call$/.test(p.type || "")) {
+        this.steps++;
+        let a: any = p.arguments ?? p.input ?? {};
+        if (typeof a === "string") { try { a = JSON.parse(a); } catch { a = { input: a }; } }
+        this.turn.push(stepLine(p.name || "tool", a));
+      }
     }
     return { agent: this.name, msgs: this.msgs, working: this.working, since: this.since, steps: this.steps, note: this.file ? "" : "looking for the Codex transcript…" };
   }
@@ -377,6 +423,16 @@ function fmtBytes(n: number): string {
 }
 
 // Hide code: fenced blocks become one dim line; keep prose and lists.
+// Code blocks and tables show as one-line cards; clicking the card copies what it stands for.
+const chips = new Map<string, string>();
+function chip(label: string, content: string): string {
+  let l = label, k = 2;
+  while (chips.has(l) && chips.get(l) !== content) l = `${label} (${k++})`;
+  chips.set(l, content);
+  return l;
+}
+// Markdown link text -> URL, so a click on the text opens it.
+const links = new Map<string, string>();
 function prose(text: string): string[] {
   const out: string[] = [];
   const lines = text.replace(/\r/g, "").split("\n");
@@ -384,19 +440,23 @@ function prose(text: string): string[] {
     const l = lines[i];
     const fence = l.match(/^\s*(```|~~~)/);
     if (fence) {
-      let n = 0; i++;
-      while (i < lines.length && !lines[i].trimStart().startsWith(fence[1])) { n++; i++; }
-      out.push(`${C.dim}  ⟨code hidden · ${n} line${n === 1 ? "" : "s"}⟩${C.reset}`);
+      const lang = l.trim().slice(3).trim().split(/\s/)[0];
+      const code: string[] = []; i++;
+      while (i < lines.length && !lines[i].trimStart().startsWith(fence[1])) { code.push(lines[i]); i++; }
+      const n = code.length;
+      out.push(`${fg(T.sub)}  ${chip(`▤ ${lang || "code"} · ${n} line${n === 1 ? "" : "s"} · click to copy`, code.join("\n"))}${C.reset}`);
       continue;
     }
     if (/^\s*\|.*\|\s*$/.test(l)) { // collapse markdown tables
-      let n = 0; while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { n++; i++; } i--;
-      out.push(`${C.dim}  ⟨table · ${n} rows⟩${C.reset}`);
+      const rows: string[] = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { rows.push(lines[i]); i++; } i--;
+      out.push(`${fg(T.sub)}  ${chip(`▦ table · ${rows.length} rows · click to copy`, rows.join("\n"))}${C.reset}`);
       continue;
     }
     let s = l
       .replace(/^#{1,6}\s+(.*)$/, `${C.bold}$1${C.reset}`)
       .replace(/\*\*([^*]+)\*\*/g, `${C.bold}$1${C.reset}`)
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, t, u) => { links.set(t, u); return `\x1b[4m${t}\x1b[24m`; })
       .replace(/\[([^\]]+)\]\((?:file:\/\/)?[^)]+\)/g, "$1")
       .replace(/`([^`]+)`/g, `${C.gray}$1${C.reset}`);
     out.push(s);
@@ -772,9 +832,10 @@ function navPic(W: number): Pic {
     }
   });
 }
-function composePic(cols: number, rows: number, canSend: boolean): Pic {
+function composePic(cols: number, rows: number, mode: "send" | "stop" | "mic"): Pic {
   const dark = T === DARK;
-  return makePic(`cmp|${cols}|${rows}|${canSend}|${dark}|${cellW}x${cellH}`, cols * cellW, rows * cellH, (g, w, h) => {
+  const canSend = mode === "send";
+  return makePic(`cmp|${cols}|${rows}|${mode}|${dark}|${cellW}x${cellH}`, cols * cellW, rows * cellH, (g, w, h) => {
     const r = cellH * 0.62;
     const cy = h - cellH * 1.5; // middle of the last text row
     // "+" button
@@ -790,6 +851,9 @@ function composePic(cols: number, rows: number, canSend: boolean): Pic {
       g.fillStyle = hex(T.blue); g.beginPath(); g.arc(sx, sy, r * 0.8, 0, Math.PI * 2); g.fill();
       g.strokeStyle = "#fff"; g.lineWidth = 2; g.lineCap = "round"; g.beginPath();
       g.moveTo(sx, sy + r * 0.4); g.lineTo(sx, sy - r * 0.4); g.moveTo(sx - r * 0.35, sy - r * 0.05); g.lineTo(sx, sy - r * 0.4); g.lineTo(sx + r * 0.35, sy - r * 0.05); g.stroke();
+    } else if (mode === "stop") {
+      g.fillStyle = dark ? "#3A3A3C" : "#D1D1D6"; g.beginPath(); g.arc(sx, sy, r * 0.8, 0, Math.PI * 2); g.fill();
+      g.fillStyle = dark ? "#FFFFFF" : "#1C1C1E"; g.beginPath(); g.roundRect(sx - r * 0.28, sy - r * 0.28, r * 0.56, r * 0.56, 2); g.fill();
     } else {
       g.strokeStyle = dark ? "#8E8E93" : "#8E8E93"; g.lineWidth = 1.6; g.lineCap = "round";
       g.beginPath(); g.roundRect(sx - 3, sy - 7, 6, 10, 3); g.stroke();
@@ -842,13 +906,15 @@ function drawThreadGfx(W: number, H: number): string {
   const msgs = state.msgs;
   const live = state.working && msgs.length && msgs[msgs.length - 1].role === "agent" ? msgs[msgs.length - 1] : null;
   pending = pending.filter((p) => !msgs.some((m) => m.role === "user" && (m.at ?? 0) >= p.at - 5000) && Date.now() - p.at < 120000);
-  type Item = { role: Role; text: string; at?: number; pending?: boolean };
-  const items: Item[] = msgs.filter((m) => m !== live).map((m) => ({ role: m.role, text: m.text, at: m.at }));
+  type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[] };
+  const items: Item[] = msgs.filter((m) => m !== live).map((m) => ({ role: m.role, text: m.text, at: m.at, steps: m.steps }));
   for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
   const lastUser = items.map((m) => m.role).lastIndexOf("user");
 
   const body: string[] = [];
   const layers: Layer[] = [];
+  // Clickable spots, by body line; mapped to screen rows once the scroll position is known.
+  const lineActs: { line: number; c0: number; c1: number; fn: () => void }[] = [];
   type Stack = { line: number; rows: number; col: number; cols: number; key: string; imgs: Img[] };
   const stacks: Stack[] = [];
   lastPhotos = [];
@@ -907,18 +973,49 @@ function drawThreadGfx(W: number, H: number): string {
       while (lines.length && !lines[0].trim()) lines.shift();
       pushBubble(lines.length ? lines : [""], "left", T.gray, T.text, runEnd);
       if (runEnd) close();
+      if (runEnd && m.steps?.length) {
+        const key = `${m.at}|${m.steps[0]}`;
+        const open = expandedSteps.has(key);
+        const label = `${stepSummary(m.steps)} · ${open ? "hide" : "show"}`;
+        lineActs.push({ line: body.length, c0: 2, c1: 2 + vis(label), fn: () => { open ? expandedSteps.delete(key) : expandedSteps.add(key); } });
+        body.push("  " + fg(T.sub) + clip(label, inner - 4) + C.reset);
+        if (open) for (const st of m.steps) body.push("    " + fg(T.sub) + clip(st, inner - 6) + C.reset);
+        body.push("");
+      }
     }
   }
-  if (state.working) {
+  if (prompt) {
+    const q: string[] = [];
+    prompt.question.forEach((l, k) => q.push(...wrap(k === 0 ? C.bold + l + C.reset : l, maxText)));
+    const lines: string[] = [...q];
+    if (q.length) lines.push("");
+    const optLine: number[] = [];
+    prompt.options.forEach((o, k) => {
+      optLine.push(lines.length);
+      const mark = k === prompt!.cur ? "›" : " ";
+      wrap(`${mark} ${o.n}. ${o.label}`, maxText).forEach((w, j) => lines.push((j ? "     " : "") + fg(T.blue) + w + C.reset));
+      if (o.desc) wrap(o.desc, maxText - 5).forEach((w) => lines.push("     " + fg(T.sub) + w + C.reset));
+    });
+    if (body.length && body[body.length - 1] !== "") body.push("");
+    const first = body.length + 1; // pushBubble adds a spacer row first
+    pushBubble(lines, "left", T.gray, T.text, true);
+    prompt.options.forEach((_, k) => {
+      const end = k + 1 < optLine.length ? optLine[k + 1] : lines.length;
+      for (let r = optLine[k]; r < end; r++) lineActs.push({ line: first + r, c0: 0, c1: maxText + 6, fn: () => choosePrompt(k) });
+    });
+    close();
+    body.push("  " + fg(T.sub) + `Tap an option or press its number` + C.reset, "");
+  } else if (state.working) {
     layers.push({ line: body.length, rows: 3, col: 0, cols: 9, pc: typingPic(tick % 3) });
     const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
-    const note = live ? (live.text.split("\n").find((l) => l.trim()) || "") : "";
+    const lastStep = live?.steps?.length ? live.steps[live.steps.length - 1] : "";
+    const note = lastStep || (live ? (live.text.split("\n").find((l) => l.trim()) || "") : "");
     const meta = [el, state.steps ? `${state.steps} step${state.steps === 1 ? "" : "s"}` : "", note].filter(Boolean).join(" · ");
     body.push("", " ".repeat(10) + fg(T.sub) + clip(meta, inner - 11) + C.reset, "");
   }
 
   // Navigation bar: avatar (picture), name and status (text), back chevron.
-  const status = state.note || (state.working ? "typing…" : "");
+  const status = prompt ? "needs you" : state.note || (state.working ? "typing…" : "");
   const nameTxt = `${state.agent} ›`;
   const nav = [
     fg(T.blue) + " ‹" + C.reset,
@@ -932,6 +1029,7 @@ function drawThreadGfx(W: number, H: number): string {
   const inLines = input ? wrapInput(input, fieldCols) : [""];
   const shown = inLines.slice(-5);
   const canSend = !!(input.trim() || attached.length);
+  const mode: "send" | "stop" | "mic" = canSend ? "send" : state.working ? "stop" : "mic";
   const barRows = shown.length + 2;
   const bar: string[] = [];
   const chipRows: string[] = [];
@@ -949,8 +1047,18 @@ function drawThreadGfx(W: number, H: number): string {
     const chips = others.map((f) => `${bg(T.chip)}${fg(T.text)} ${ICONS[f.kind]} ${f.name}${f.bytes !== undefined ? ` · ${fmtBytes(f.bytes)}` : ""} ${C.reset}`).join(" ");
     chipRows.push("      " + clip(chips, inner - 16) + (trayImgs.length ? "" : "  " + fg(T.sub) + "⌫ removes" + C.reset));
   }
+  // Slash-command menu above the field.
+  const menu = slashMatches();
+  const menuTop = chipRows.length;
+  menu.forEach((c, k) => {
+    const row = clip(`${c.name}${c.desc ? "  " + fg(T.sub) + c.desc : ""}`, inner - 10);
+    chipRows.push("      " + (k === menuSel ? `\x1b[${T === DARK ? "48;2;44;44;46" : "48;2;229;229;234"}m` : "") + fg(T.text) + " " + row + " " + C.reset);
+  });
+  const hintIdle = W < 60 ? "iMessage" : state.working ? "iMessage  ·  Ctrl+C stops  ·  Ctrl+F search" : "iMessage  ·  / commands  ·  Ctrl+F search  ·  Esc terminal";
   shown.forEach((l, i) => {
-    const content = input ? fg(T.text) + l + C.reset : fg(T.sub) + (W < 60 ? "iMessage" : lastPhotos.length ? "iMessage  ·  Ctrl+O photos  ·  Esc terminal" : "iMessage  ·  Esc for terminal") + C.reset;
+    const content = searchMode
+      ? fg(T.text) + "Search: " + search.q + C.reset + fg(T.sub) + (search.q ? `   ${search.count ? `${(search.idx % search.count) + 1} of ${search.count}` : "no matches"}  ·  Enter older  ·  Esc done` : "   type to find in this chat  ·  Esc done") + C.reset
+      : input ? fg(T.text) + l + C.reset : fg(T.sub) + hintIdle + C.reset;
     bar.push(" ".repeat(6) + content);
   });
   // The field's picture reaches half a row above and below the text, so it sits centred.
@@ -962,7 +1070,20 @@ function drawThreadGfx(W: number, H: number): string {
   const footer = chipRows.length + barRows;
   const avail = Math.max(1, H - (top + footer + BOTTOM));
   const maxScroll = Math.max(0, body.length - avail);
+  // Search: find matching lines (newest first) and scroll the current one into the middle.
+  if (searchMode && search.q) {
+    const q = search.q.toLowerCase();
+    const found: number[] = [];
+    for (let k = body.length - 1; k >= 0; k--) if (body[k].replace(ESC_RE, "").toLowerCase().includes(q)) found.push(k);
+    search.count = found.length;
+    if (search.jump && found.length) {
+      const k = found[search.idx % found.length];
+      scroll = Math.max(0, Math.min(maxScroll, body.length - (k + Math.ceil(avail / 2))));
+    }
+    search.jump = false;
+  } else search.count = 0;
   scroll = Math.min(scroll, maxScroll);
+  threadRows = [top + 1, top + avail];
   const end = body.length - scroll, start = Math.max(0, end - avail);
   const view = body.slice(start, end);
   const padTop = avail - view.length;
@@ -980,6 +1101,14 @@ function drawThreadGfx(W: number, H: number): string {
   const firstRow = top + padTop + 1; // screen row of body[start]
   rowMsg = new Map();
   for (let k = start; k < end; k++) if (lineMsg[k]) rowMsg.set(firstRow + (k - start), lineMsg[k]);
+  rowActs = [];
+  for (const a of lineActs) if (a.line >= start && a.line < end) rowActs.push({ row: firstRow + (a.line - start), c0: margin + 1 + a.c0, c1: margin + 1 + a.c1, fn: a.fn });
+  const menuRow0 = rows.length - barRows - chipRows.length + 1 + menuTop;
+  menu.forEach((c, k) => rowActs.push({ row: menuRow0 + k, c0: margin + 1, c1: margin + inner, fn: () => { input = c.name + " "; menuSel = 0; } }));
+  // Send / stop button at the right end of the field's last text row.
+  rowActs.push({ row: rows.length - 1, c0: margin + inner - 5, c1: margin + inner, fn: () => {
+    if (input.trim() || attached.length) { const t = input; input = ""; send(t); } else if (state.working) stopAgent();
+  } });
   const visLines = end - start;
   for (const L of layers) {
     const relTop = L.line - start;
@@ -997,7 +1126,7 @@ function drawThreadGfx(W: number, H: number): string {
     stackHits.push({ r0, r1, c0, c1, key: st.key, imgs: st.imgs });
   }
   const barTop = rows.length - barRows + 1;
-  out += putPic(composePic(inner, barRows, canSend), barTop, margin + 1, inner, barRows, 0, barRows);
+  out += putPic(composePic(inner, barRows, mode), barTop, margin + 1, inner, barRows, 0, barRows);
   if (trayImgs.length) {
     const trayTop = rows.length - barRows - chipRows.length + 2, c0 = margin + 1 + 6;
     const cols = trayImgs.length * (tileCols + 1);
@@ -1035,7 +1164,7 @@ function drawThread(W: number, H: number): string {
   // A send is confirmed once any user message at or after it reaches the transcript.
   pending = pending.filter((p) => !msgs.some((m) => m.role === "user" && (m.at ?? 0) >= p.at - 5000) && Date.now() - p.at < 120000);
 
-  type Item = { role: Role; text: string; at?: number; pending?: boolean };
+  type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[] };
   const items: Item[] = msgs.filter((m) => m !== live).map((m) => ({ role: m.role, text: m.text, at: m.at }));
   for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
   const lastUser = items.map((m) => m.role).lastIndexOf("user");
@@ -1088,7 +1217,7 @@ function drawThread(W: number, H: number): string {
     const dots = [0, 1, 2].map((d) => (d === k ? fg(T.text) : fg(T.sub)) + "●").join(" ");
     body.push(...bubble([dots + C.reset], T.gray, T.text, true, "left", 1));
     const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
-    const note = live ? (live.text.split("\n").find((l) => l.trim()) || "") : "";
+    const note = live ? (live.text.split("\n").find((l) => l.trim()) || "") : ""; // text renderer
     const meta = [el, state.steps ? `${state.steps} step${state.steps === 1 ? "" : "s"}` : "", note].filter(Boolean).join(" · ");
     if (meta) body.push("  " + fg(T.sub) + clip(meta, inner - 3) + C.reset);
   }
@@ -1162,6 +1291,8 @@ function send(text: string) {
   // Several lines go over as one paste so the agent doesn't take each newline as Enter.
   if (full.includes("\n")) full = "\x1b[200~" + full + "\x1b[201~";
   attached = [] as any;
+  // Clear anything left in the agent's own input (an interrupted message comes back there).
+  rexRun(["send-key", "-b", target, "ctrl+u"]);
   // Codex treats an Enter that lands right after pasted text as part of the paste; give it a beat.
   const ok = rexRun(["send", "-b", target, "--", full]) && (Bun.sleepSync(350), rexRun(["send-key", "-b", target, "enter"]));
   if (ok) pending.push({ text: full.replace(/\x1b\[20[01]~/g, ""), at: Date.now() });
@@ -1206,7 +1337,7 @@ function quit() {
   bye();
 }
 function bye() {
-  process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + E + "<u" + E + "?1002l" + E + "?1000l" + E + "?1006l" + E + "?1049l" + E + "?25h");
+  process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + E + "<u" + E + "?1004l" + E + "?1002l" + E + "?1000l" + E + "?1006l" + E + "?1049l" + E + "?25h");
   process.exit(0);
 }
 
@@ -1217,7 +1348,7 @@ if (args[0] === "dump") {
   process.exit(0);
 }
 
-process.stdout.write(E + "?1049h" + E + "2J" + E + "?1002h" + E + "?1006h" + E + ">1u" + "\x1b]11;?\x07" + E + "16t");
+process.stdout.write(E + "?1049h" + E + "2J" + E + "?1002h" + E + "?1006h" + E + "?1004h" + E + ">1u" + "\x1b]11;?\x07" + E + "16t");
 process.stdin.setRawMode?.(true);
 process.stdin.resume();
 const PAGE = () => Math.max(1, (process.stdout.rows || 24) - 8);
@@ -1235,7 +1366,13 @@ process.stdin.on("data", (d: Buffer) => {
     if (mods & 4 && code >= 97 && code <= 122) return String.fromCharCode(code - 96); // Ctrl+letter
     return String.fromCodePoint(code);
   });
-  if (s === "\x1b" || s === "\x1b\x1b") { if (preview) { preview = null; draw(); return; } return quit(); }
+  const escape = () => {
+    if (preview) { preview = null; return true; }
+    if (searchMode) { searchMode = false; search.q = ""; return true; }
+    if (/^\/\S*$/.test(input)) { input = ""; return true; }
+    return false;
+  };
+  if (s === "\x1b" || s === "\x1b\x1b") { if (escape()) { draw(); return; } return quit(); }
   while (s.length) {
     const paste = s.match(/^\x1b\[200~([\s\S]*?)(\x1b\[201~|$)/);
     if (paste) { takePaste(paste[1]); s = s.slice(paste[0].length); continue; }
@@ -1247,6 +1384,8 @@ process.stdin.on("data", (d: Buffer) => {
     }
     const cell = s.match(/^\x1b\[6;(\d+);(\d+)t/);
     if (cell) { cellH = +cell[1]; cellW = +cell[2]; pics.clear(); picSent.clear(); lastFrame = ""; s = s.slice(cell[0].length); continue; }
+    // Focus reports: notifications only go out while you're looking at another tab.
+    if (s.startsWith("\x1b[I") || s.startsWith("\x1b[O")) { focused = s[2] === "I"; s = s.slice(3); continue; }
     const mouse = s.match(/^\x1b\[<(\d+);(\d+);(\d+)([Mm])/);
     if (mouse) { onMouse(+mouse[1], +mouse[2], +mouse[3], mouse[4] === "M"); s = s.slice(mouse[0].length); continue; }
     const seq = s.match(/^\x1b\[[0-9;]*[~A-Za-z]/);
@@ -1255,6 +1394,9 @@ process.stdin.on("data", (d: Buffer) => {
       if (preview) {
         if (k === "\x1b[D") preview.idx = (preview.idx + preview.imgs.length - 1) % preview.imgs.length;
         else if (k === "\x1b[C") preview.idx = (preview.idx + 1) % preview.imgs.length;
+      } else if ((k === "\x1b[A" || k === "\x1b[B") && slashMatches().length) {
+        const n = slashMatches().length;
+        menuSel = (menuSel + (k === "\x1b[A" ? n - 1 : 1)) % n;
       } else if (k === "\x1b[5~") scroll += PAGE();
       else if (k === "\x1b[6~") scroll = Math.max(0, scroll - PAGE());
       else if (k === "\x1b[A") scroll += 1;
@@ -1266,11 +1408,28 @@ process.stdin.on("data", (d: Buffer) => {
     const nl = s.match(/^(\x1b\r|\x1b\n|\x1b\[13;\d+u|\x1b\[27;\d+;13~|\n)/);
     if (nl && !preview) { input += "\n"; s = s.slice(nl[0].length); continue; }
     const ch = [...s][0]; s = s.slice(ch.length);
-    if (ch === "\x1b") { if (preview) { preview = null; continue; } return quit(); }
+    if (ch === "\x1b") { if (escape()) continue; return quit(); }
     if (preview) { if (ch === "\r" || ch === "q" || ch === " ") preview = null; continue; }
     if (ch === "\x0f") { if (lastPhotos.length) preview = { imgs: lastPhotos, idx: 0 }; continue; }
-    if (ch === "\x03") { if (input) input = ""; else return quit(); }
-    else if (ch === "\r") { const t = input; input = ""; send(t); }
+    if (ch === "\x06") { searchMode = !searchMode; search.q = ""; search.idx = 0; continue; }
+    if (searchMode) {
+      if (ch === "\r") { search.idx++; search.jump = true; }
+      else if (ch === "\x7f" || ch === "\b") { search.q = [...search.q].slice(0, -1).join(""); search.idx = 0; search.jump = true; }
+      else if (ch === "\x03") { searchMode = false; search.q = ""; }
+      else if (ch >= " ") { search.q += ch; search.idx = 0; search.jump = true; }
+      continue;
+    }
+    // A prompt is waiting and the field is empty: its number picks that option.
+    if (prompt && !input && /^[1-9]$/.test(ch) && +ch <= prompt.options.length) { choosePrompt(+ch - 1); continue; }
+    const menu = slashMatches();
+    if (menu.length && ch === "\t") { input = menu[menuSel].name + " "; menuSel = 0; continue; }
+    if (ch === "\x03") { if (input) input = ""; else if (state.working) stopAgent(); else { flash = "Nothing to stop · Esc leaves chat mode"; flashUntil = Date.now() + 2000; } }
+    else if (ch === "\r") {
+      // In the slash menu, Enter sends the highlighted command unless you already typed one exactly.
+      if (menu.length && !menu.some((c) => c.name === input)) input = menu[menuSel].name;
+      menuSel = 0;
+      const t = input; input = ""; send(t);
+    }
     else if (ch === "\x7f" || ch === "\b") { if (input) input = [...input].slice(0, -1).join(""); else attached.pop(); }
     else if (ch === "\x15") input = "";
     else if (ch >= " ") input += ch;
@@ -1289,6 +1448,145 @@ function swipePage(fwd: boolean) {
   preview.idx = (preview.idx + (fwd ? 1 : n - 1)) % n;
 }
 let rowMsg = new Map<number, string>();
+let rowActs: { row: number; c0: number; c1: number; fn: () => void }[] = [];
+const expandedSteps = new Set<string>();
+let threadRows: [number, number] = [0, 0];
+
+// ----- questions and permission prompts, read off the hidden agent pane -----
+type Prompt = { question: string[]; options: { n: number; label: string; desc: string }[]; cur: number };
+let prompt: Prompt | null = null, promptHold = 0, capBusy = false, lastCap = 0;
+function parsePrompt(screen: string): Prompt | null {
+  const lines = screen.split("\n").slice(-50).map((l) => l.replace(/[│┃╭╮╰╯]/g, " ").replace(/\s+$/, ""));
+  const opt = /^\s*([❯›>▶→])?\s*(\d{1,2})[.)]\s+(.*\S)/;
+  let last = -1;
+  for (let i = lines.length - 1; i >= 0 && i >= lines.length - 14; i--) if (opt.test(lines[i])) { last = i; break; }
+  if (last < 0) return null;
+  const opts: { n: number; label: string; desc: string; marked: boolean; at: number }[] = [];
+  let gap = 0;
+  for (let i = last; i >= 0; i--) {
+    const m = lines[i].match(opt);
+    if (m) {
+      const n = +m[2];
+      if (opts.length && n !== opts[0].n - 1) break;
+      // Indented lines between this option and the next describe this one.
+      const desc = opts.length ? lines.slice(i + 1, opts[0].at).map((x) => x.trim()).filter(Boolean).join(" ") : "";
+      opts.unshift({ n, label: m[3].trim(), desc, marked: !!m[1], at: i });
+      gap = 0;
+      if (n === 1) break;
+    } else if (++gap > 3) break;
+  }
+  if (opts.length < 2 || opts[0].n !== 1 || !opts.some((o) => o.marked)) return null;
+  // Descriptions sit under their option; the walk above attached each to the wrong neighbour, so redo it.
+  for (let k = 0; k < opts.length; k++) {
+    const stop = k + 1 < opts.length ? opts[k + 1].at : Math.min(lines.length, opts[k].at + 3);
+    const d: string[] = [];
+    for (let i = opts[k].at + 1; i < stop; i++) { if (!/^\s{3,}\S/.test(lines[i])) break; d.push(lines[i].trim()); }
+    opts[k].desc = d.join(" ");
+  }
+  const question: string[] = [];
+  let i = opts[0].at - 1;
+  while (i >= 0 && !lines[i].trim()) i--;
+  for (; i >= 0 && question.length < 5; i--) {
+    const t = lines[i].trim();
+    if (!t || /^[─━═\-_]{4,}$/.test(t)) break;
+    question.unshift(t.replace(/^[☐☒✔]\s*/, ""));
+  }
+  return { question, options: opts.map(({ n, label, desc }) => ({ n, label, desc })), cur: Math.max(0, opts.findIndex((o) => o.marked)) };
+}
+function pollPrompt() {
+  if (capBusy || Date.now() - lastCap < 900 || !target) return;
+  capBusy = true; lastCap = Date.now();
+  const pr = Bun.spawn([REX, "capture", "-b", target, "--trim"], { stdout: "pipe", stderr: "ignore" });
+  new Response(pr.stdout).text().then((t) => {
+    const np = Date.now() < promptHold ? null : parsePrompt(t);
+    if (JSON.stringify(np) !== JSON.stringify(prompt)) {
+      if (np && !prompt) notify(`${state.agent} needs you`, np.question[0] || np.options.map((o) => o.label).join(" / "));
+      prompt = np; lastFrame = ""; draw();
+    }
+  }).catch(() => {}).finally(() => { capBusy = false; });
+}
+// Move the agent's highlighted option to the chosen one with arrow keys, then press Enter:
+// that works the same in Claude Code and Codex menus.
+function choosePrompt(k: number) {
+  if (!prompt) return;
+  const d = k - prompt.cur;
+  for (const key of [...Array(Math.abs(d)).fill(d > 0 ? "down" : "up"), "enter"]) rexRun(["send-key", "-b", target, key]);
+  flash = `Chose: ${short(prompt.options[k].label, 50)}`; flashUntil = Date.now() + 2000;
+  prompt = null; promptHold = Date.now() + 1200; lastFrame = "";
+}
+function stopAgent() {
+  rexRun(["send-key", "-b", target, "escape"]);
+  // The agent puts the interrupted message back in its own input; bring it back here instead.
+  Bun.sleepSync(300);
+  rexRun(["send-key", "-b", target, "ctrl+u"]);
+  const mine = [...state.msgs].reverse().find((m) => m.role === "user");
+  if (!input && mine && state.since && (mine.at ?? 0) >= state.since - 2000) input = splitAttachments(mine.text).text;
+  flash = "Stopped"; flashUntil = Date.now() + 2000;
+}
+
+// ----- search -----
+let searchMode = false;
+const search = { q: "", idx: 0, count: 0, jump: false };
+
+// ----- slash commands -----
+type Cmd = { name: string; desc: string };
+let commands: Cmd[] | null = null;
+let menuSel = 0;
+const CLAUDE_CMDS: [string, string][] = [
+  ["/compact", "summarize the conversation to free space"], ["/clear", "start a fresh conversation"], ["/context", "show what's using the context"],
+  ["/cost", "show token usage"], ["/model", "pick the model"], ["/resume", "resume an earlier conversation"], ["/rewind", "go back to an earlier point"],
+  ["/review", "review a pull request"], ["/init", "write a CLAUDE.md for this project"], ["/memory", "edit memory files"], ["/mcp", "manage MCP servers"],
+  ["/agents", "manage subagents"], ["/permissions", "view tool permissions"], ["/status", "show account and model status"], ["/usage", "show plan usage"],
+  ["/todos", "show the to-do list"], ["/export", "export the conversation"], ["/help", "list commands"],
+];
+const CODEX_CMDS: [string, string][] = [
+  ["/model", "pick the model"], ["/approvals", "change approval mode"], ["/new", "start a new conversation"], ["/compact", "summarize the conversation"],
+  ["/diff", "show the git diff"], ["/review", "review changes"], ["/status", "show session status"], ["/init", "write an AGENTS.md"], ["/mention", "mention a file"],
+];
+const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/code", "leave chat mode"]];
+function frontDesc(file: string): string {
+  try {
+    const lines = readFileSync(file, "utf8").split("\n");
+    const i = lines.findIndex((l) => /^description:/.test(l));
+    if (i < 0) return "";
+    let v = lines[i].replace(/^description:\s*/, "").trim();
+    // YAML block styles (">-", "|") put the text on the indented lines that follow.
+    if (/^[>|][-+]?$/.test(v) || !v) { const more: string[] = []; for (let k = i + 1; k < lines.length && /^\s+\S/.test(lines[k]); k++) more.push(lines[k].trim()); v = more.join(" "); }
+    return short(v.replace(/^["']|["']$/g, ""), 70);
+  } catch { return ""; }
+}
+function loadCommands(): Cmd[] {
+  const out = new Map<string, string>();
+  const kind = state.agent;
+  for (const [n, d] of kind === "Codex" ? CODEX_CMDS : kind === "Claude" ? CLAUDE_CMDS : []) out.set(n, d);
+  const cwd = foreground(target)?.cwd || "";
+  const dirs = kind === "Claude" ? [join(HOME, ".claude"), cwd && join(cwd, ".claude")] : kind === "Codex" ? [join(HOME, ".codex")] : [];
+  for (const d of dirs.filter(Boolean) as string[]) {
+    try { for (const f of readdirSync(join(d, kind === "Codex" ? "prompts" : "commands"))) if (f.endsWith(".md")) out.set("/" + f.slice(0, -3), frontDesc(join(d, kind === "Codex" ? "prompts" : "commands", f))); } catch {}
+    if (kind === "Claude") try { for (const f of readdirSync(join(d, "skills"))) if (existsSync(join(d, "skills", f, "SKILL.md"))) out.set("/" + f, frontDesc(join(d, "skills", f, "SKILL.md"))); } catch {}
+  }
+  for (const [n, d] of CHAT_CMDS) out.set(n, d);
+  return [...out].map(([name, desc]) => ({ name, desc }));
+}
+function slashMatches(): Cmd[] {
+  if (searchMode || prompt || !/^\/\S*$/.test(input)) return [];
+  commands ??= loadCommands();
+  const q = input.slice(1).toLowerCase();
+  const first = commands.filter((c) => c.name.slice(1).toLowerCase().startsWith(q));
+  const more = commands.filter((c) => !first.includes(c) && c.name.toLowerCase().includes(q));
+  const all = [...first, ...more].slice(0, 6);
+  if (menuSel >= all.length) menuSel = 0;
+  return all;
+}
+
+// ----- notifications while you're in another tab -----
+let focused = true, wasWorking = false;
+function notify(title: string, body: string) {
+  if (focused) return;
+  const b = short(body.replace(ESC_RE, ""), 120).replace(/[\x00-\x1f;]/g, " ");
+  process.stdout.write(`\x1b]9;${title}: ${b}\x07\x1b]777;notify;${title};${b}\x07`);
+}
+
 type Sel = { ax: number; ay: number; bx: number; by: number };
 let sel: Sel | null = null;
 let drag: { x: number; y: number; moved: boolean } | null = null;
@@ -1310,8 +1608,20 @@ function selText(s: Sel): string {
   const ind = rest.length ? Math.min(...rest.map((l) => l.match(/^ */)![0].length)) : 0;
   return [lines[0].trimStart(), ...lines.slice(1).map((l) => l.slice(ind))].join("\n").replace(/\n+$/, "");
 }
+function searchOverlay(): string {
+  if (!searchMode || !search.q || preview) return "";
+  const q = search.q.toLowerCase();
+  let out = "";
+  for (let y = threadRows[0]; y <= threadRows[1]; y++) {
+    const cells = screenCells[y - 1]; if (!cells) continue;
+    const row = cells.map((c) => (c === "" ? "\u0001" : c)).join("").toLowerCase();
+    for (let i = row.indexOf(q); i >= 0; i = row.indexOf(q, i + q.length))
+      out += `${E}${y};${i + 1}H\x1b[48;2;255;214;10m\x1b[38;2;0;0;0m${cells.slice(i, i + q.length).join("")}${C.reset}`;
+  }
+  return out;
+}
 function selectionOverlay(): string {
-  if (!sel || preview) return "";
+  if (!sel || preview) return searchOverlay();
   const { x0, y0, x1, y1 } = selRange(sel);
   const hi = T === DARK ? "48;2;38;79;140" : "48;2;179;215;255";
   let out = "";
@@ -1321,7 +1631,7 @@ function selectionOverlay(): string {
     if (b < a) continue;
     out += `${E}${y};${a}H\x1b[${hi}m${fg(T.text)}${cells.slice(a - 1, b).map((c) => c || "").join("")}${C.reset}`;
   }
-  return out + `${E}?25l`;
+  return out + searchOverlay() + `${E}?25l`;
 }
 function copyText(t: string) {
   if (!t) return;
@@ -1331,6 +1641,20 @@ function copyText(t: string) {
   if (process.platform === "darwin") { try { Bun.spawnSync(["pbcopy"], { stdin: Buffer.from(t) }); } catch {} }
   flash = t.length > 40 ? `Copied ${t.split("\n").length > 1 ? t.split("\n").length + " lines" : t.length + " characters"}` : `Copied “${t}”`;
   flashUntil = Date.now() + 1800;
+}
+// A click on a code/table card copies it; a click on a link opens it on the device you're using.
+function clickText(x: number, y: number): boolean {
+  const cells = screenCells[y - 1]; if (!cells) return false;
+  const row = cells.map((c) => (c === "" ? "\u0001" : c)).join("");
+  const at = (i: number, len: number) => x - 1 >= i && x - 1 < i + len;
+  for (const [label, content] of chips) { const i = row.indexOf(label); if (i >= 0 && at(i, label.length)) { copyText(content); return true; } }
+  for (const m of row.matchAll(/https?:\/\/[^\s\u0001)\]>"']+/g)) if (at(m.index!, m[0].length)) { openLink(m[0].replace(/[.,;:]+$/, "")); return true; }
+  for (const [text, url] of links) { let i = row.indexOf(text); while (i >= 0) { if (at(i, text.length)) { openLink(url); return true; } i = row.indexOf(text, i + 1); } }
+  return false;
+}
+function openLink(url: string) {
+  rexRun(["open", url]);
+  flash = `Opening ${short(url, 50)}`; flashUntil = Date.now() + 2000;
 }
 function onMouse(b: number, x: number, y: number, press: boolean) {
   // Left button: press starts a possible selection, motion extends it, release copies or clicks.
@@ -1365,6 +1689,9 @@ function onMouse(b: number, x: number, y: number, press: boolean) {
     return;
   }
   if (y === 1 && x <= 14) return quit();
+  const act = rowActs.find((a) => a.row === y && x >= a.c0 && x <= a.c1);
+  if (act) { act.fn(); lastFrame = ""; return; }
+  if (clickText(x, y)) return;
   const h = hits.find((h) => y >= h.r0 && y <= h.r1 && x >= h.c0 && x <= h.c1);
   if (h) preview = { imgs: h.imgs, idx: 0 };
 }
@@ -1405,6 +1732,13 @@ function loop() {
     refreshSource();
     if (source) state = source.poll();
   } catch (e: any) { state.note = String(e?.message || e).slice(0, 80); }
+  if (prompt && state.note.startsWith("Waiting for you")) state.note = "";
+  pollPrompt();
+  if (wasWorking && !state.working) {
+    const last = state.msgs[state.msgs.length - 1];
+    if (last?.role === "agent") notify(`${state.agent} replied`, prose(last.text).join(" "));
+  }
+  wasWorking = state.working;
   try { draw(); } catch (e) { survive(e); }
 }
 loop();

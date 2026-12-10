@@ -82,3 +82,14 @@ MIT
 Rex supports the kitty graphics protocol, including images placed behind text. Chat mode uses that to draw the bubbles, the top bar, the compose field and photo stacks as smooth images, and puts every word on top as ordinary terminal text, so you can still select and copy anything. Photos you send show as rounded cards; several stack up, and a sideways swipe over a stack flips through it. Click a stack (or press Ctrl+O) for a full-screen viewer, where swiping pages through the photos.
 
 The images are drawn with [@napi-rs/canvas](https://github.com/Brooooooklyn/canvas), which `install.sh` installs. If it's missing, or the terminal doesn't report its cell size, chat mode falls back to drawing bubbles with text characters. Set `REXCHAT_TEXT=1` to force that.
+
+### Everything the terminal pane could do
+
+- **Questions and permission prompts.** When the agent asks you something, the options show as a card in the chat. Tap one, or press its number. Chat mode reads the menu off the hidden agent pane and moves the agent's own selection for you.
+- **Stopping.** While the agent works, the button in the field turns into a stop button, and Ctrl+C does the same. The message you stopped comes back into the field so you can edit and resend it.
+- **What the agent did.** Under each reply, a line like "Edited 2 files · ran 4 commands". Click it to list each step.
+- **Slash commands.** Type `/` for a menu of the agent's commands, your own commands and skills, and chat mode's own (`/light`, `/dark`, `/auto`, `/code`). Arrow keys pick, Tab completes, Enter sends.
+- **Search.** Ctrl+F searches the whole conversation; Enter jumps to older matches, Esc closes it.
+- **Copying.** Drag over text to copy it, or double-click a bubble to copy the whole message. Code blocks and tables show as one-line cards; click one to copy its contents. Links open on the device you're using.
+- **Notifications.** While you're on another tab, chat mode sends a notification when the agent replies or needs you.
+- **Shift+Enter** starts a new line.
