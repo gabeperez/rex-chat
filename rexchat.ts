@@ -144,6 +144,7 @@ class ClaudeSource {
       if (e.isSidechain) continue;
       const c = e.message?.content;
       const at = e.timestamp ? Date.parse(e.timestamp) : undefined;
+      if (e.isCompactSummary || e.isVisibleInTranscriptOnly) continue; // Claude's own summary after compacting, not something you typed
       if (e.type === "user" && !e.isMeta) {
         if (typeof c === "string") {
           const cmd = c.match(/<command-name>([^<]+)<\/command-name>/);
@@ -425,6 +426,9 @@ function clip(s: string, width: number): string {
 }
 // Wrap typed text at spaces, keeping each line's trailing space so the cursor lands right.
 function wrapInput(text: string, width: number): string[] {
+  return text.split("\n").flatMap((p) => wrapLine(p, width));
+}
+function wrapLine(text: string, width: number): string[] {
   const out: string[] = [];
   let cur = "";
   for (const tok of text.split(/(?<= )/)) {
@@ -625,7 +629,7 @@ let cellW = 0, cellH = 0;
 const graphics = () => !!canvasMod && cellW > 0 && process.env.REXCHAT_TEXT !== "1";
 const PX = 3; // images are drawn at 3x the cell size so they stay sharp on Retina screens
 
-type Pic = { id: number; b64: string };
+type Pic = { id: number; b64: string; sc: number };
 const pics = new Map<string, Pic>();
 let picId = 6000;
 const picSent = new Set<number>();
@@ -635,11 +639,13 @@ const pidCount = new Map<number, number>();
 function makePic(key: string, w: number, h: number, paint: (g: any, W: number, H: number) => void): Pic {
   let pc = pics.get(key);
   if (pc) return pc;
-  const c = canvasMod.createCanvas(Math.max(1, Math.round(w * PX)), Math.max(1, Math.round(h * PX)));
+  // Huge images (a full-width top bar, a very long message) fail to show; cap each side and the area.
+  const sc = Math.min(PX, 4096 / Math.max(1, w), 4096 / Math.max(1, h), Math.sqrt(6e6 / Math.max(1, w * h)));
+  const c = canvasMod.createCanvas(Math.max(1, Math.round(w * sc)), Math.max(1, Math.round(h * sc)));
   const g = c.getContext("2d");
-  g.scale(PX, PX);
+  g.scale(sc, sc);
   try { paint(g, w, h); } catch (e: any) { try { require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `${new Date().toISOString()} ${key}: ${e?.stack || e}\n`); } catch {} }
-  pc = { id: picId++, b64: Buffer.from(c.toBuffer("image/png")).toString("base64") };
+  pc = { id: picId++, b64: Buffer.from(c.toBuffer("image/png")).toString("base64"), sc };
   if (process.env.REXCHAT_DEBUG || existsSync(join(HOME, ".local/state/rex-chat/debug"))) { try { require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `${key} id=${pc.id} ${Math.round(w * PX)}x${Math.round(h * PX)} ${pc.b64.length}b\n`); require("fs").writeFileSync(join(HOME, ".local/state/rex-chat", `pic-${pc.id}.png`), Buffer.from(pc.b64, "base64")); } catch {} }
   pics.set(key, pc);
   return pc;
@@ -662,8 +668,8 @@ function putPic(pc: Pic, screenRow: number, col: number, cols: number, rows: num
   pidCount.set(pc.id, pid);
   placedNow.add(`${pc.id}:${pid}`);
   // Source crop in image pixels.
-  const ih = rows * cellH * PX, y = Math.round((from / rows) * ih), h = Math.round(((to - from) / rows) * ih);
-  return sendPic(pc) + `${E}${screenRow + from};${col}H\x1b_Ga=p,i=${pc.id},p=${pid},x=0,y=${y},w=${Math.round(cols * cellW * PX)},h=${h},c=${cols},r=${to - from},C=1,z=${z},q=2\x1b\\`;
+  const ih = rows * cellH * pc.sc, y = Math.round((from / rows) * ih), h = Math.round(((to - from) / rows) * ih);
+  return sendPic(pc) + `${E}${screenRow + from};${col}H\x1b_Ga=p,i=${pc.id},p=${pid},x=0,y=${y},w=${Math.round(cols * cellW * pc.sc)},h=${h},c=${cols},r=${to - from},C=1,z=${z},q=2\x1b\\`;
 }
 function retirePlacements(): string {
   let out = "";
@@ -761,16 +767,17 @@ function navPic(W: number): Pic {
 function composePic(cols: number, rows: number, canSend: boolean): Pic {
   const dark = T === DARK;
   return makePic(`cmp|${cols}|${rows}|${canSend}|${dark}|${cellW}x${cellH}`, cols * cellW, rows * cellH, (g, w, h) => {
-    const r = Math.min(h / 2 - 3, cellH * 0.95);
+    const r = cellH * 0.62;
+    const cy = h - cellH * 1.5; // middle of the last text row
     // "+" button
-    g.fillStyle = dark ? "#2C2C2E" : "#E9E9EB"; g.beginPath(); g.arc(cellW * 2, h - cellH, r, 0, Math.PI * 2); g.fill();
+    g.fillStyle = dark ? "#2C2C2E" : "#E9E9EB"; g.beginPath(); g.arc(cellW * 2, cy, r, 0, Math.PI * 2); g.fill();
     g.strokeStyle = dark ? "#AEAEB2" : "#8E8E93"; g.lineWidth = 1.6; g.beginPath();
-    g.moveTo(cellW * 2 - r * 0.45, h - cellH); g.lineTo(cellW * 2 + r * 0.45, h - cellH); g.moveTo(cellW * 2, h - cellH - r * 0.45); g.lineTo(cellW * 2, h - cellH + r * 0.45); g.stroke();
+    g.moveTo(cellW * 2 - r * 0.45, cy); g.lineTo(cellW * 2 + r * 0.45, cy); g.moveTo(cellW * 2, cy - r * 0.45); g.lineTo(cellW * 2, cy + r * 0.45); g.stroke();
     // Field
-    const fx = cellW * 4, fw = w - fx - 2;
-    g.strokeStyle = dark ? "#3A3A3C" : "#C6C6C8"; g.lineWidth = 1; g.beginPath(); g.roundRect(fx + 0.5, 3.5, fw - 1, h - 7, Math.min(18, (h - 7) / 2)); g.stroke();
+    const fx = cellW * 4, fw = w - fx - 2, fy = cellH * 0.4, fh = h - cellH * 0.8;
+    g.strokeStyle = dark ? "#3A3A3C" : "#C6C6C8"; g.lineWidth = 1; g.beginPath(); g.roundRect(fx + 0.5, fy, fw - 1, fh, Math.min(cellH * 0.75, fh / 2)); g.stroke();
     // Send button
-    const sx = w - cellW * 2 - 2, sy = h - cellH;
+    const sx = w - cellW * 2 - 2, sy = cy;
     if (canSend) {
       g.fillStyle = hex(T.blue); g.beginPath(); g.arc(sx, sy, r * 0.8, 0, Math.PI * 2); g.fill();
       g.strokeStyle = "#fff"; g.lineWidth = 2; g.lineCap = "round"; g.beginPath();
@@ -781,6 +788,26 @@ function composePic(cols: number, rows: number, canSend: boolean): Pic {
       g.beginPath(); g.arc(sx, sy - 1, 6, 0.1 * Math.PI, 0.9 * Math.PI); g.stroke();
       g.beginPath(); g.moveTo(sx, sy + 5); g.lineTo(sx, sy + 8); g.stroke();
     }
+  });
+}
+// Thumbnails of photos about to be sent: rounded cards with a small remove badge.
+function trayPic(imgs: Img[], tileCols: number, rows: number): Pic | null {
+  if (!imgs.every((o) => { const im = loadCanvasImage(o.png); return im && im.width > 0; })) return null;
+  const dark = T === DARK;
+  return makePic(`tray|${imgs.map((i) => i.id).join(",")}|${tileCols}x${rows}|${dark}|${cellW}x${cellH}`, imgs.length * (tileCols + 1) * cellW, rows * cellH, (g, _w, h) => {
+    const tw = tileCols * cellW;
+    imgs.forEach((o, i) => {
+      const im = loadCanvasImage(o.png); const x = i * (tileCols + 1) * cellW;
+      g.save(); g.beginPath(); g.roundRect(x + 1, 1, tw - 2, h - 2, 10); g.clip();
+      const sc = Math.max(tw / im.width, h / im.height);
+      g.drawImage(im, x + (tw - im.width * sc) / 2, (h - im.height * sc) / 2, im.width * sc, im.height * sc);
+      g.restore();
+      g.strokeStyle = dark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.15)"; g.lineWidth = 1; g.beginPath(); g.roundRect(x + 1.5, 1.5, tw - 3, h - 3, 10); g.stroke();
+      const bx = x + tw - 11, by = 11;
+      g.fillStyle = "rgba(0,0,0,0.6)"; g.beginPath(); g.arc(bx, by, 7, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = "#fff"; g.lineWidth = 1.5; g.lineCap = "round"; g.beginPath();
+      g.moveTo(bx - 3, by - 3); g.lineTo(bx + 3, by + 3); g.moveTo(bx + 3, by - 3); g.lineTo(bx - 3, by + 3); g.stroke();
+    });
   });
 }
 function typingPic(k: number): Pic {
@@ -891,19 +918,30 @@ function drawThreadGfx(W: number, H: number): string {
   const inLines = input ? wrapInput(input, fieldCols) : [""];
   const shown = inLines.slice(-5);
   const canSend = !!(input.trim() || attached.length);
-  const barRows = shown.length + 1;
+  const barRows = shown.length + 2;
   const bar: string[] = [];
   const chipRows: string[] = [];
-  if (attached.length) {
-    const chips = attached.map((f) => `${bg(T.chip)}${fg(T.text)} ${ICONS[f.kind]} ${f.name}${f.bytes !== undefined ? ` · ${fmtBytes(f.bytes)}` : ""} ${C.reset}`).join(" ");
-    chipRows.push("    " + clip(chips, inner - 16) + "  " + fg(T.sub) + "⌫ removes" + C.reset);
+  // Photos waiting to be sent show as thumbnail cards above the field; other files as chips.
+  const trayImgs = (attached as Attach[]).filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
+  const TRAY_ROWS = 4, tileCols = Math.max(4, Math.round((TRAY_ROWS * cellH) / cellW));
+  const others = (attached as Attach[]).filter((f) => !(f.kind === "image" && f.path && loadImg(f.path)));
+  if (trayImgs.length) {
+    chipRows.push("");
+    for (let k = 0; k < TRAY_ROWS; k++) chipRows.push("");
+    const hint = fg(T.sub) + "click to view · ⌫ removes" + C.reset;
+    chipRows[TRAY_ROWS] = " ".repeat(7 + trayImgs.length * (tileCols + 1) + 1) + hint;
+  }
+  if (others.length) {
+    const chips = others.map((f) => `${bg(T.chip)}${fg(T.text)} ${ICONS[f.kind]} ${f.name}${f.bytes !== undefined ? ` · ${fmtBytes(f.bytes)}` : ""} ${C.reset}`).join(" ");
+    chipRows.push("      " + clip(chips, inner - 16) + (trayImgs.length ? "" : "  " + fg(T.sub) + "⌫ removes" + C.reset));
   }
   shown.forEach((l, i) => {
     const content = input ? fg(T.text) + l + C.reset : fg(T.sub) + (W < 60 ? "iMessage" : lastPhotos.length ? "iMessage  ·  Ctrl+O photos  ·  Esc terminal" : "iMessage  ·  Esc for terminal") + C.reset;
     bar.push(" ".repeat(6) + content);
   });
-  // The field's picture is one row taller than the text; text sits on its upper rows.
+  // The field's picture reaches half a row above and below the text, so it sits centred.
   bar.unshift("");
+  bar.push("");
 
   const BOTTOM = W < 70 ? 2 : 0;
   const top = 3;
@@ -942,8 +980,15 @@ function drawThreadGfx(W: number, H: number): string {
   }
   const barTop = rows.length - barRows + 1;
   out += putPic(composePic(inner, barRows, canSend), barTop, margin + 1, inner, barRows, 0, barRows);
+  if (trayImgs.length) {
+    const trayTop = rows.length - barRows - chipRows.length + 2, c0 = margin + 1 + 6;
+    const cols = trayImgs.length * (tileCols + 1);
+    const tp = trayPic(trayImgs, tileCols, TRAY_ROWS);
+    if (tp) out += putPic(tp, trayTop, c0, cols, TRAY_ROWS, 0, TRAY_ROWS, 0);
+    trayImgs.forEach((im, i) => hits.push({ r0: trayTop, r1: trayTop + TRAY_ROWS - 1, c0: c0 + i * (tileCols + 1), c1: c0 + i * (tileCols + 1) + tileCols - 1, imgs: [...trayImgs.slice(i), ...trayImgs.slice(0, i)] }));
+  }
   out += retirePlacements();
-  const inputRow = rows.length;
+  const inputRow = rows.length - 1;
   const inputCol = margin + 7 + (input ? vis(shown[shown.length - 1]) : 0);
   return out + `${E}${inputRow};${inputCol}H${E}?25h`;
 }
@@ -1094,26 +1139,37 @@ function send(text: string) {
   if (!attached.length && th) { setTheme(th[1] as any); flash = `Appearance: ${th[1]}`; flashUntil = Date.now() + 2500; return; }
   // Attachments go first as escaped paths, the way a terminal drop would type them.
   const paths = attached.map((f) => (f.path || "").replace(/ /g, "\\ ")).filter(Boolean);
-  const full = [...paths, text.trim()].filter(Boolean).join(" ");
+  let full = [...paths, text.trim()].filter(Boolean).join(" ");
+  // Several lines go over as one paste so the agent doesn't take each newline as Enter.
+  if (full.includes("\n")) full = "\x1b[200~" + full + "\x1b[201~";
   attached = [] as any;
   // Codex treats an Enter that lands right after pasted text as part of the paste; give it a beat.
   const ok = rexRun(["send", "-b", target, "--", full]) && (Bun.sleepSync(350), rexRun(["send-key", "-b", target, "enter"]));
-  if (ok) pending.push({ text: full, at: Date.now() });
+  if (ok) pending.push({ text: full.replace(/\x1b\[20[01]~/g, ""), at: Date.now() });
   else { flash = "Couldn't send to the agent pane"; flashUntil = Date.now() + 4000; }
   scroll = 0;
 }
 
+const stripPath = (p: string) => p.replace(/^['"]|['"]$/g, "").replace(/^file:\/\//, "").replace(/\\ /g, " ");
+const isFilePath = (p: string) => { try { return statSync(stripPath(p).replace(/^~/, HOME)).isFile(); } catch { return false; } };
+// A file path dropped or typed into the field (Rex types drops rather than pasting) becomes an attachment.
+function absorbPaths() {
+  if (!/[~\/]/.test(input)) return;
+  const before = input;
+  input = input.replace(PATH_RE, (m) => (isFilePath(m) ? (addAttach(m), "") : m));
+  if (input !== before) input = input.replace(/[ \t]{2,}/g, " ").replace(/^ +/, "");
+}
+function addAttach(p: string) {
+  const orig = stripPath(p).replace(/^~/, HOME); const name = orig.split("/").pop() || orig;
+  const path = keepCopy(orig);
+  let bytes: number | undefined; try { bytes = statSync(path).size; } catch {}
+  (attached as Attach[]).push({ kind: IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : "file", name, bytes, path });
+}
 // Pasted text that names existing files becomes attachments; the rest stays as typed text.
 function takePaste(raw: string) {
   const text = raw.replace(/\r?\n/g, " ").trim();
-  const strip = (p: string) => p.replace(/^['"]|['"]$/g, "").replace(/^file:\/\//, "").replace(/\\ /g, " ");
-  const isFile = (p: string) => { try { return statSync(strip(p).replace(/^~/, HOME)).isFile(); } catch { return false; } };
-  const add = (p: string) => {
-    const orig = strip(p).replace(/^~/, HOME); const name = orig.split("/").pop() || orig;
-    const path = keepCopy(orig);
-    let bytes: number | undefined; try { bytes = statSync(path).size; } catch {}
-    (attached as Attach[]).push({ kind: IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : "file", name, bytes, path });
-  };
+  const isFile = isFilePath;
+  const add = addAttach;
   if (isFile(text)) { add(text); return; }               // one path, spaces unescaped
   let rest = "";
   for (const tok of text.split(/(?<!\\) +/)) {            // split on unescaped spaces
@@ -1131,7 +1187,7 @@ function quit() {
   bye();
 }
 function bye() {
-  process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + E + "?1000l" + E + "?1006l" + E + "?1049l" + E + "?25h");
+  process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + E + "<u" + E + "?1000l" + E + "?1006l" + E + "?1049l" + E + "?25h");
   process.exit(0);
 }
 
@@ -1142,13 +1198,24 @@ if (args[0] === "dump") {
   process.exit(0);
 }
 
-process.stdout.write(E + "?1049h" + E + "2J" + E + "?1000h" + E + "?1006h" + "\x1b]11;?\x07" + E + "16t");
+process.stdout.write(E + "?1049h" + E + "2J" + E + "?1000h" + E + "?1006h" + E + ">1u" + "\x1b]11;?\x07" + E + "16t");
 process.stdin.setRawMode?.(true);
 process.stdin.resume();
 const PAGE = () => Math.max(1, (process.stdout.rows || 24) - 8);
 // Input can arrive batched (typed text plus Enter in one read), so walk it key by key.
 process.stdin.on("data", (d: Buffer) => {
   let s = d.toString("utf8");
+  // With the kitty keyboard protocol on, some keys arrive as CSI <code>;<mods> u. Turn them back
+  // into the plain bytes the rest of this handler understands; Shift+Enter becomes Esc+Enter.
+  s = s.replace(/\x1b\[(\d+)(?::\d+)*(?:;(\d+)(?::\d+)?)?u/g, (_m, c, m) => {
+    const code = +c, mods = Math.max(0, (+m || 1) - 1);
+    if (code === 13) return mods ? "\x1b\r" : "\r";
+    if (code === 27) return "\x1b";
+    if (code === 9) return "\t";
+    if (code === 127) return "\x7f";
+    if (mods & 4 && code >= 97 && code <= 122) return String.fromCharCode(code - 96); // Ctrl+letter
+    return String.fromCodePoint(code);
+  });
   if (s === "\x1b" || s === "\x1b\x1b") { if (preview) { preview = null; draw(); return; } return quit(); }
   while (s.length) {
     const paste = s.match(/^\x1b\[200~([\s\S]*?)(\x1b\[201~|$)/);
@@ -1175,16 +1242,21 @@ process.stdin.on("data", (d: Buffer) => {
       else if (k === "\x1b[B") scroll = Math.max(0, scroll - 1);
       s = s.slice(k.length); continue;
     }
+    // Shift+Enter (and Option+Enter, Ctrl+J) start a new line. Terminals spell it several ways;
+    // the Esc+Enter form must be caught here or the bare Esc would leave chat mode.
+    const nl = s.match(/^(\x1b\r|\x1b\n|\x1b\[13;\d+u|\x1b\[27;\d+;13~|\n)/);
+    if (nl && !preview) { input += "\n"; s = s.slice(nl[0].length); continue; }
     const ch = [...s][0]; s = s.slice(ch.length);
     if (ch === "\x1b") { if (preview) { preview = null; continue; } return quit(); }
     if (preview) { if (ch === "\r" || ch === "q" || ch === " ") preview = null; continue; }
     if (ch === "\x0f") { if (lastPhotos.length) preview = { imgs: lastPhotos, idx: 0 }; continue; }
     if (ch === "\x03") { if (input) input = ""; else return quit(); }
-    else if (ch === "\r" || ch === "\n") { const t = input; input = ""; send(t); }
+    else if (ch === "\r") { const t = input; input = ""; send(t); }
     else if (ch === "\x7f" || ch === "\b") { if (input) input = [...input].slice(0, -1).join(""); else attached.pop(); }
     else if (ch === "\x15") input = "";
     else if (ch >= " ") input += ch;
   }
+  absorbPaths();
   draw();
 });
 process.stdout.on("resize", () => { lastFrame = ""; process.stdout.write(E + "16t"); draw(); });
