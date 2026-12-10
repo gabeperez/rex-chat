@@ -93,3 +93,4 @@ The images are drawn with [@napi-rs/canvas](https://github.com/Brooooooklyn/canv
 - **Copying.** Drag over text to copy it, or double-click a bubble to copy the whole message. Code blocks and tables show as one-line cards; click one to copy its contents. Links open on the device you're using.
 - **Notifications.** While you're on another tab, chat mode sends a notification when the agent replies or needs you.
 - **Shift+Enter** starts a new line.
+- **Drafts carry over.** Text half-typed in the agent's input moves into the chat field when you switch to chat mode, and back when you leave.

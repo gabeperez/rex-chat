@@ -1331,12 +1331,44 @@ function takePaste(raw: string) {
 
 // Swap the agent back into this pane's place; the action closes this pane.
 function quit() {
+  returnDraft();
   const me = process.env.REX_BLOCK;
   if (me) rexRun(["do", "chat_mode", "-s", me, "-b", me]);
   else rexRun(["focus", target]);
   bye();
 }
+// ----- your draft follows you between the terminal and chat mode -----
+// Read what's typed in the agent's input line (Claude "❯", Codex "›"). Text that arrives already
+// styled is the agent's grey suggestion, not something you typed.
+function agentDraft(): { text: string; lines: number } {
+  const r = Bun.spawnSync([REX, "capture", "-b", target, "--format", "vt", "--trim"], { stdout: "pipe", stderr: "ignore" });
+  const rows = r.stdout.toString().replace(/\r/g, "").split("\n").slice(-12);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const m = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "").match(/^[❯›][  ](.*)$/);
+    if (!m) continue;
+    if (/^\x1b\[/.test(m[1]) || !m[1].trim()) return { text: "", lines: 0 };
+    const plain = (l: string) => l.replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/ /g, " ").replace(/\s+$/, "");
+    const out = [plain(m[1])];
+    for (let k = i + 1; k < rows.length; k++) { const t = plain(rows[k]); if (!t.trim() || /^[─━]{4,}/.test(t.trim())) break; out.push(t.replace(/^ {2}/, "")); }
+    return { text: out.join("\n"), lines: out.length };
+  }
+  return { text: "", lines: 0 };
+}
+function takeDraft() {
+  const d = agentDraft();
+  if (!d.text) return;
+  input = d.text;
+  for (let k = 0; k < d.lines; k++) { rexRun(["send-key", "-b", target, "ctrl+u"]); if (k < d.lines - 1) rexRun(["send-key", "-b", target, "backspace"]); }
+}
+let draftReturned = false;
+function returnDraft() {
+  if (draftReturned || !input.trim() || !target) return;
+  draftReturned = true;
+  rexRun(["send-key", "-b", target, "ctrl+u"]);
+  rexRun(["send", "-b", target, "--", "\x1b[200~" + input + "\x1b[201~"]);
+}
 function bye() {
+  returnDraft();
   process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + E + "<u" + E + "?1004l" + E + "?1002l" + E + "?1000l" + E + "?1006l" + E + "?1049l" + E + "?25h");
   process.exit(0);
 }
@@ -1741,5 +1773,6 @@ function loop() {
   wasWorking = state.working;
   try { draw(); } catch (e) { survive(e); }
 }
+try { takeDraft(); } catch {}
 loop();
 setInterval(loop, 400);
