@@ -10,7 +10,7 @@ const HOME = homedir();
 const REX = process.env.REX_BIN || "rex";
 
 type Role = "user" | "agent";
-type Msg = { role: Role; text: string; parts?: string[] };
+type Msg = { role: Role; text: string; parts?: string[]; at?: number };
 type State = { agent: string; msgs: Msg[]; working: boolean; since: number | null; steps: number; note: string };
 
 // ---------- rex helpers ----------
@@ -89,11 +89,12 @@ class Jsonl {
   }
 }
 // Consecutive agent text in one turn is one message; `text` is its latest segment.
-function pushMsg(msgs: Msg[], role: Role, text: string) {
+// `at` is when the message was written (ms); an agent turn takes the time of its latest segment.
+function pushMsg(msgs: Msg[], role: Role, text: string, at?: number) {
   text = text.trim(); if (!text) return;
   const last = msgs[msgs.length - 1];
-  if (last && last.role === "agent" && role === "agent") { last.parts!.push(text); last.text = text; }
-  else msgs.push({ role, text, parts: [text] });
+  if (last && last.role === "agent" && role === "agent") { last.parts!.push(text); last.text = text; if (at) last.at = at; }
+  else msgs.push({ role, text, parts: [text], at });
 }
 
 // ---------- Claude Code ----------
@@ -118,18 +119,19 @@ class ClaudeSource {
     for (const e of this.file?.read() || []) {
       if (e.isSidechain) continue;
       const c = e.message?.content;
+      const at = e.timestamp ? Date.parse(e.timestamp) : undefined;
       if (e.type === "user" && !e.isMeta) {
         if (typeof c === "string") {
           const cmd = c.match(/<command-name>([^<]+)<\/command-name>/);
-          if (cmd) { pushMsg(this.msgs, "user", cmd[1]); this.mark(e); }
-          else if (!c.startsWith("<")) { pushMsg(this.msgs, "user", c); this.mark(e); }
+          if (cmd) { pushMsg(this.msgs, "user", cmd[1], at); this.mark(e); }
+          else if (!c.startsWith("<")) { pushMsg(this.msgs, "user", c, at); this.mark(e); }
         } else if (Array.isArray(c) && c.some((x: any) => x.type === "text")) {
           const t = c.filter((x: any) => x.type === "text").map((x: any) => x.text).join("\n");
-          if (!t.startsWith("<")) { pushMsg(this.msgs, "user", t); this.mark(e); }
+          if (!t.startsWith("<")) { pushMsg(this.msgs, "user", t, at); this.mark(e); }
         }
       } else if (e.type === "assistant" && Array.isArray(c)) {
         for (const x of c) {
-          if (x.type === "text") pushMsg(this.msgs, "agent", x.text);
+          if (x.type === "text") pushMsg(this.msgs, "agent", x.text, at);
           else if (x.type === "tool_use") this.steps++;
         }
       }
@@ -185,8 +187,8 @@ class CodexSource {
       else if (e.type === "event_msg" && (p.type === "task_complete" || p.type === "turn_aborted")) this.working = false;
       else if (e.type === "response_item" && p.type === "message") {
         const t = (p.content || []).filter((x: any) => /text/.test(x.type)).map((x: any) => x.text).join("\n");
-        if (p.role === "user" && !t.trimStart().startsWith("<") && !t.startsWith("# AGENTS.md")) pushMsg(this.msgs, "user", t);
-        else if (p.role === "assistant") pushMsg(this.msgs, "agent", t);
+        if (p.role === "user" && !t.trimStart().startsWith("<") && !t.startsWith("# AGENTS.md")) pushMsg(this.msgs, "user", t, ts);
+        else if (p.role === "assistant") pushMsg(this.msgs, "agent", t, ts);
       } else if (e.type === "response_item" && /call$/.test(p.type || "")) this.steps++;
     }
     return { agent: this.name, msgs: this.msgs, working: this.working, since: this.since, steps: this.steps, note: this.file ? "" : "looking for the Codex transcript…" };
@@ -261,15 +263,17 @@ class AgySource {
       try { rows = this.db.query("select idx, step_type, status, step_payload from steps order by idx").all(); } catch {}
       for (const r of rows) {
         const b = new Uint8Array(r.step_payload || []);
+        const secs = pbGet(b, 5, 1, 1);
+        const at = typeof secs === "number" ? secs * 1000 : undefined;
         if (r.step_type === 14) {
           const t = pbGet(b, 19, 2);
-          if (t instanceof Uint8Array) pushMsg(msgs, "user", dec.decode(t));
+          if (t instanceof Uint8Array) pushMsg(msgs, "user", dec.decode(t), at);
           const s = pbGet(b, 5, 1, 1);
           since = typeof s === "number" ? s * 1000 : Date.now();
           steps = 0;
         } else if (r.step_type === 15) {
           const t = pbGet(b, 20, 1);
-          if (t instanceof Uint8Array) pushMsg(msgs, "agent", dec.decode(t));
+          if (t instanceof Uint8Array) pushMsg(msgs, "agent", dec.decode(t), at);
           const calls = (pb((pbGet(b, 20) as Uint8Array) || new Uint8Array()).get(7) || []).length;
           steps += calls;
         }
@@ -340,6 +344,24 @@ function clip(s: string, width: number): string {
   }
   return out;
 }
+// Wrap typed text at spaces, keeping each line's trailing space so the cursor lands right.
+function wrapInput(text: string, width: number): string[] {
+  const out: string[] = [];
+  let cur = "";
+  for (const tok of text.split(/(?<= )/)) {
+    if ([...cur].length + [...tok.trimEnd()].length > width && cur) { out.push(cur); cur = ""; }
+    cur += tok;
+    while ([...cur].length > width) { const ch = [...cur]; out.push(ch.slice(0, width).join("")); cur = ch.slice(width).join(""); }
+  }
+  out.push(cur);
+  return out;
+}
+// "21:50" today, "Dec 9 21:50" on other days.
+function stamp(ms: number): string {
+  const d = new Date(ms), now = new Date();
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return d.toDateString() === now.toDateString() ? hm : `${d.toLocaleString("en-US", { month: "short" })} ${d.getDate()} ${hm}`;
+}
 function fmtElapsed(ms: number) {
   const s = Math.max(0, Math.floor(ms / 1000)), m = Math.floor(s / 60), h = Math.floor(m / 60);
   return h ? `${h}h ${m % 60}m` : m ? `${m}m ${String(s % 60).padStart(2, "0")}s` : `${s}s`;
@@ -382,10 +404,10 @@ function draw() {
   // Sent from this view but not in the transcript yet.
   const recentUser = msgs.filter((m) => m.role === "user").slice(-5).map((m) => m.text.trim());
   pending = pending.filter((p) => !recentUser.includes(p.text.trim()) && Date.now() - p.at < 120000);
-  const userBlock = (text: string, tag = "") => {
+  const userBlock = (text: string, tag = "", at?: number) => {
     const w = Math.max(16, Math.floor(inner * 0.8));
     body.push("");
-    const label = `${C.you}${C.bold}You${C.reset}${tag}`;
+    const label = `${C.you}${C.bold}You${C.reset}${at ? `${C.dim} · ${stamp(at)}${C.reset}` : ""}${tag}`;
     body.push(" ".repeat(Math.max(0, inner - vis(label))) + label);
     for (const l of text.split("\n")) for (const x of wrap(l, w - 2)) {
       const cell = ` ${x} `;
@@ -394,12 +416,12 @@ function draw() {
   };
   for (const m of msgs) {
     if (m === live) continue;
-    if (m.role === "user") { userBlock(m.text); continue; }
+    if (m.role === "user") { userBlock(m.text, "", m.at); continue; }
     body.push("");
-    body.push(`${C.agent}${C.bold}${state.agent}${C.reset}`);
+    body.push(`${C.agent}${C.bold}${state.agent}${C.reset}${m.at ? `${C.dim} · ${stamp(m.at)}${C.reset}` : ""}`);
     for (const l of prose(m.text)) for (const w of wrap(l, inner - 2)) body.push("  " + w);
   }
-  for (const p of pending) userBlock(p.text, `${C.dim} · sending${C.reset}`);
+  for (const p of pending) userBlock(p.text, `${C.dim} · sending${C.reset}`, p.at);
   let status: string;
   if (state.working) {
     const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
@@ -415,10 +437,8 @@ function draw() {
   const head = clip(`${C.dim}${title}${up}${" ".repeat(gap)}${hintText}${C.reset}`, inner);
   // The input box wraps and grows upward, showing at most its last 5 lines.
   const iw = Math.max(8, inner - 2);
-  const chars = [...input];
-  const inLines: string[] = [];
-  for (let i = 0; i < chars.length; i += iw) inLines.push(chars.slice(i, i + iw).join(""));
-  if (!inLines.length || [...inLines[inLines.length - 1]].length === iw) inLines.push("");
+  // Wrap at spaces like the messages do; a word longer than the line still splits.
+  const inLines = input ? wrapInput(input, iw) : [""];
   const shown = inLines.slice(-5);
   // Two empty rows at the bottom keep the input clear of overlays such as Rex's iPhone message box.
   const BOTTOM = 2;
