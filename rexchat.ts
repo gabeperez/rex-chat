@@ -218,6 +218,12 @@ class ClaudeSource {
       const c = e.message?.content;
       const at = e.timestamp ? Date.parse(e.timestamp) : undefined;
       if (e.isCompactSummary || e.isVisibleInTranscriptOnly) continue; // Claude's own summary after compacting, not something you typed
+      // A message you sent while Claude was working joins the running turn as a queued_command.
+      if (e.type === "attachment" && e.attachment?.type === "queued_command" && e.attachment.origin?.kind === "human" && typeof e.attachment.prompt === "string") {
+        const qt = e.attachment.prompt.trim();
+        if (qt && !qt.startsWith("<")) { pushMsg(this.msgs, "user", qt, e.attachment.timestamp ? Date.parse(e.attachment.timestamp) : at); this.turn = []; this.trail = []; }
+        continue;
+      }
       if (e.type === "user" && !e.isMeta) {
         if (typeof c === "string") {
           const cmd = c.match(/<command-name>([^<]+)<\/command-name>/);
@@ -625,6 +631,20 @@ if (!["view", "dump"].includes(args[0]) || !target || args.indexOf("--target") <
 
 let source: ClaudeSource | CodexSource | AgySource | null = null;
 let pending: { text: string; at: number }[] = [];
+// A message sent while the agent works waits in its queue until the turn ends, so it stays here,
+// marked queued, until a message of yours with its text reaches the transcript. It's dropped if the
+// agent has sat idle for 15 s without it arriving, or after 10 minutes.
+let idleSince = 0;
+const snip = (t: string) => t.replace(PATH_RE, "").replace(/\s+/g, " ").trim().slice(0, 30);
+function prunePending(msgs: Msg[]) {
+  if (state.working) idleSince = 0; else if (!idleSince) idleSince = Date.now();
+  pending = pending.filter((p) => {
+    const sn = snip(p.text);
+    const landed = msgs.some((m) => m.role === "user" && (m.at ?? 0) >= p.at - 5000 && (!sn || m.text.replace(/\s+/g, " ").includes(sn)));
+    const gone = idleSince && Date.now() - idleSince > 15000 && Date.now() - p.at > 15000;
+    return !landed && !gone && Date.now() - p.at < 600000;
+  });
+}
 // Files pasted into the input, held apart from the typed text so typing can't disturb them.
 let attached: Attach[] & { path?: string }[] = [] as any;
 let sourcePid = 0, lastProc = 0, scroll = 0, input = "", flash = "", flashUntil = 0;
@@ -1273,10 +1293,11 @@ function drawThreadGfx(W: number, H: number): string {
   const margin = plain ? Math.max(0, Math.floor((W - Math.max(20, Math.min(W - 4, 110))) / 2)) : W > 166 ? Math.floor((W - 160) / 2) : W >= 100 ? 3 : 0;
   const inner = plain ? Math.max(20, Math.min(W - 4, 110)) : Math.max(24, W - margin * 2);
   const ind = plain ? 2 : 6; // where the compose text and the photo tray start
-  const maxText = Math.max(10, Math.floor(inner * (W >= 100 ? 0.62 : 0.74)) - 6);
+  // Phones use most of the width; wider screens keep a readable column.
+  const maxText = Math.max(10, Math.floor(inner * (W >= 100 ? 0.62 : W >= 70 ? 0.74 : 0.92)) - 6);
   const msgs = state.msgs;
   const live = state.working && msgs.length && msgs[msgs.length - 1].role === "agent" ? msgs[msgs.length - 1] : null;
-  pending = pending.filter((p) => !msgs.some((m) => m.role === "user" && (m.at ?? 0) >= p.at - 5000) && Date.now() - p.at < 120000);
+  prunePending(msgs);
   type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[]; trail?: Trail; live?: boolean };
   // Claude logs a stop as a message from you; it isn't one, so it stays out of the thread.
   const items: Item[] = msgs.filter((m) => m !== live && !(m.role === "user" && /^\[Request interrupted by user/.test(m.text.trim()))).map((m) => ({ role: m.role, text: m.text, at: m.at, steps: m.steps, trail: m.trail }));
@@ -1375,7 +1396,7 @@ function drawThreadGfx(W: number, H: number): string {
         const { text, files } = splitMemo(m.text);
         const imgs = files.filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
         const rest = files.filter((f) => !imgs.some((g) => g.src === f.path));
-        const lab = label("You", T.blue, m.at, m.pending ? "sending" : "");
+        const lab = label("You", T.blue, m.at, m.pending ? (state.working ? "queued" : "sending") : "");
         body.push(" ".repeat(Math.max(0, inner - vis(lab))) + lab);
         if (imgs.length) pushPhotos(imgs);
         if (rest.length) body.push(fg(T.sub) + rightAlign(`▸ ${clip(attachLabel(rest), inner - 4)} `, inner) + C.reset);
@@ -1411,7 +1432,7 @@ function drawThreadGfx(W: number, H: number): string {
       if (lines.length || rest.length) close();
       if (i === lastUser) {
         const agentAfter = items.slice(i + 1).some((x) => x.role === "agent");
-        const receipt = m.pending ? "Sending…" : state.working || agentAfter ? "Read" : "Delivered";
+        const receipt = m.pending ? (state.working ? "Queued" : "Sending…") : state.working || agentAfter ? "Read" : "Delivered";
         // Its own row: the row above holds the bubble's bottom edge and tail.
         body.push(fg(T.sub) + rightAlign(receipt + "  ", inner) + C.reset);
       }
@@ -1702,7 +1723,7 @@ function drawThread(W: number, H: number): string {
   const msgs = state.msgs;
   const live = state.working && msgs.length && msgs[msgs.length - 1].role === "agent" ? msgs[msgs.length - 1] : null;
   // A send is confirmed once any user message at or after it reaches the transcript.
-  pending = pending.filter((p) => !msgs.some((m) => m.role === "user" && (m.at ?? 0) >= p.at - 5000) && Date.now() - p.at < 120000);
+  prunePending(msgs);
 
   type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[] };
   const items: Item[] = msgs.filter((m) => m !== live).map((m) => ({ role: m.role, text: m.text, at: m.at }));
@@ -1745,7 +1766,7 @@ function drawThread(W: number, H: number): string {
       if (lines.length) body.push(...bubble(lines, T.blue, T.onBlue, !next || next.role !== "user", "right", inner));
       if (i === lastUser) {
         const agentAfter = items.slice(i + 1).some((x) => x.role === "agent");
-        const receipt = m.pending ? "Sending…" : state.working || agentAfter ? "Read" : "Delivered";
+        const receipt = m.pending ? (state.working ? "Queued" : "Sending…") : state.working || agentAfter ? "Read" : "Delivered";
         body.push(fg(T.sub) + rightAlign(receipt + " ", inner) + C.reset);
       }
     } else {
