@@ -741,12 +741,16 @@ function drawPreview(W: number, H: number) {
   const pv = preview!;
   const img = pv.imgs[pv.idx];
   const head = `${fg(T.blue)}‹ Back${C.reset}` + " ".repeat(Math.max(1, Math.floor((W - 2) / 2) - 6 - Math.floor(vis(`${pv.idx + 1} of ${pv.imgs.length}`) / 2))) + `${C.bold}${pv.idx + 1} of ${pv.imgs.length}${C.reset}`;
-  const box = fit(img, W - 6, H - 5);
-  const row = 3 + Math.floor((H - 5 - box.rows) / 2), col = 1 + Math.floor((W - box.cols) / 2);
+  const box = fit(img, W - 6, H - 8);
+  const row = 3 + Math.floor((H - 8 - box.rows) / 2), col = 1 + Math.floor((W - box.cols) / 2);
   const rows = [head, ""];
   while (rows.length < H - 1) rows.push("");
-  const hint = pv.imgs.length > 1 ? (W < 70 ? "Swipe to page · Esc closes" : "Swipe or ← → to page · Esc or click the middle closes") : W < 70 ? "Esc closes" : "Esc or click closes";
-  rows[H - 2] = fg(T.sub) + center(clip(hint, W - 4), W - 2) + C.reset;
+  // Taps on a phone also open the keyboard, so everything here works by swiping too.
+  const hint = pv.imgs.length > 1 ? (pv.idx === 0 ? "Swipe up for the next photo · swipe down to close" : "Swipe up: next · swipe down: back") : "Swipe down to close";
+  rows[H - 4] = fg(T.sub) + center(clip(hint, W - 4), W - 2) + C.reset;
+  // A big Done bar (the whole bottom rows close it).
+  const doneW = Math.min(W - 4, 40), done = " ".repeat(Math.floor((doneW - 4) / 2)) + "Done" + " ".repeat(Math.ceil((doneW - 4) / 2));
+  rows[H - 2] = center(bg(T.gray) + fg(T.blue) + C.bold + done + C.reset, W - 2);
   let out = paintFrame(rows, 1, agentTitle || state.agent, H);
   out += CLEAR_IMAGES + transmit(img) + place(img, row, col, box.cols, box.rows, 0, 9);
   hits = [];
@@ -1811,10 +1815,21 @@ process.stdout.on("resize", () => { lastFrame = ""; process.stdout.write(E + "16
 
 // Trackpads and phones send a burst of scroll events per swipe; page once per burst.
 let lastSwipe = 0;
-function swipePage(fwd: boolean) {
-  if (!preview || Date.now() - lastSwipe < 350) return;
-  lastSwipe = Date.now();
+// One swipe sends a burst of scroll events (momentum included); only the first of a burst acts,
+// so a swipe moves one photo, and a swipe that closes the viewer doesn't then scroll the thread.
+let wheelAt = 0, wheelSwallow = false;
+function wheelBurstStart(): boolean {
+  const now = Date.now(), fresh = now - wheelAt > 400;
+  wheelAt = now;
+  if (fresh) wheelSwallow = false;
+  return fresh;
+}
+function swipePage(fwd: boolean, vertical: boolean) {
+  if (!preview || !wheelBurstStart()) return;
   const n = preview.imgs.length;
+  // Swiping down on the first (or only) photo closes, like dismissing a photo on iPhone.
+  if (vertical && !fwd && (preview.idx === 0 || n === 1)) { preview = null; wheelSwallow = true; return; }
+  if (n === 1) { if (vertical) { preview = null; wheelSwallow = true; } return; }
   preview.idx = (preview.idx + (fwd ? 1 : n - 1)) % n;
 }
 let rowMsg = new Map<number, string>();
@@ -2045,7 +2060,9 @@ function onMouse(b: number, x: number, y: number, press: boolean) {
   const W = process.stdout.columns || 80;
   if (b >= 64 && b <= 67) {
     const fwd = b === 65 || b === 67;
-    if (preview) { swipePage(fwd); return; }
+    if (preview) { swipePage(fwd, b === 64 || b === 65); return; }
+    // The rest of a burst that closed the viewer is ignored, not used to scroll.
+    if (wheelSwallow && !wheelBurstStart()) return;
     const st = stackHits.find((h) => y >= h.r0 && y <= h.r1 && x >= h.c0 && x <= h.c1);
     if (st && (b === 66 || b === 67)) { const n = st.imgs.length; stackFront.set(st.key, ((stackFront.get(st.key) ?? 0) + (fwd ? 1 : n - 1)) % n); return; }
     if (b === 64) scroll += 3; else if (b === 65) scroll = Math.max(0, scroll - 3);
@@ -2053,7 +2070,8 @@ function onMouse(b: number, x: number, y: number, press: boolean) {
   }
   if (b !== 0) return;
   if (preview) {
-    if (y <= 1 && x <= 10) { preview = null; return; }
+    const Hh = process.stdout.getWindowSize?.()?.[1] || process.stdout.rows || 24;
+    if ((y <= 2 && x <= Math.max(16, W / 3)) || y >= Hh - 3) { preview = null; return; }
     if (preview.imgs.length > 1 && x < W / 3) preview.idx = (preview.idx + preview.imgs.length - 1) % preview.imgs.length;
     else if (preview.imgs.length > 1 && x > (W * 2) / 3) preview.idx = (preview.idx + 1) % preview.imgs.length;
     else preview = null;
