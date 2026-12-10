@@ -591,8 +591,16 @@ function dayStamp(ms: number): string {
   return `${d.toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric" })} ${hm}`;
 }
 
+// Plain text of each screen row, as cells (wide characters take two), for mouse selection.
+let screenCells: string[][] = [];
+function toCells(s: string): string[] {
+  const out: string[] = [];
+  for (const ch of s.replace(ESC_RE, "")) { if (ch === "\uFE0F") continue; out.push(ch); if (WIDE.test(ch)) out.push(""); }
+  return out;
+}
 function paintFrame(rows: string[], margin: number, title: string, H: number) {
   const pad = " ".repeat(margin);
+  screenCells = rows.map((r) => toCells(pad + r));
   const paint = (r: string) => BASE + pad + r.split(C.reset).join(C.reset + BASE);
   let out = `\x1b]0;${title}\x07`;
   rows.forEach((r, i) => { out += `${E}${i + 1};1H${BASE}${E}2K${paint(r)}`; });
@@ -855,7 +863,12 @@ function drawThreadGfx(W: number, H: number): string {
     for (const l of lines) body.push(" ".repeat(col + b.textOff) + fg(ink) + l.split(C.reset).join(C.reset + fg(ink)) + C.reset);
   };
   const close = () => body.push(""); // room for the last bubble's lower half-row
+  const lineMsg: string[] = [];
   items.forEach((m, i) => {
+    const from = body.length;
+    try { renderItem(m, i); } finally { for (let k = from; k < body.length; k++) lineMsg[k] = m.role === "user" ? splitAttachments(m.text).text : prose(m.text).join("\n").replace(ESC_RE, ""); }
+  });
+  function renderItem(m: Item, i: number) {
     const next = items[i + 1], prev = items[i - 1];
     if (m.at && (!prevAt || m.at - prevAt > 15 * 60 * 1000)) { body.push(""); body.push(fg(T.sub) + center(dayStamp(m.at), inner) + C.reset); }
     if (m.at) prevAt = m.at;
@@ -894,7 +907,7 @@ function drawThreadGfx(W: number, H: number): string {
       pushBubble(lines.length ? lines : [""], "left", T.gray, T.text, runEnd);
       if (runEnd) close();
     }
-  });
+  }
   if (state.working) {
     layers.push({ line: body.length, rows: 3, col: 0, cols: 9, pc: typingPic(tick % 3) });
     const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
@@ -964,6 +977,8 @@ function drawThreadGfx(W: number, H: number): string {
   // Pictures behind the text.
   out += putPic(navPic(W), 1 - margin > 0 ? 1 : 1, 1, W, 3, 0, 3);
   const firstRow = top + padTop + 1; // screen row of body[start]
+  rowMsg = new Map();
+  for (let k = start; k < end; k++) if (lineMsg[k]) rowMsg.set(firstRow + (k - start), lineMsg[k]);
   const visLines = end - start;
   for (const L of layers) {
     const relTop = L.line - start;
@@ -1003,6 +1018,7 @@ function draw() {
   if (preview) out = drawPreview(W, H);
   else if (graphics()) out = drawThreadGfx(W, H);
   else out = drawThread(W, H);
+  out += selectionOverlay();
   if (out === lastFrame) return;
   lastFrame = out;
   process.stdout.write(out);
@@ -1189,7 +1205,7 @@ function quit() {
   bye();
 }
 function bye() {
-  process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + E + "<u" + E + "?1000l" + E + "?1006l" + E + "?1049l" + E + "?25h");
+  process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + E + "<u" + E + "?1002l" + E + "?1000l" + E + "?1006l" + E + "?1049l" + E + "?25h");
   process.exit(0);
 }
 
@@ -1200,7 +1216,7 @@ if (args[0] === "dump") {
   process.exit(0);
 }
 
-process.stdout.write(E + "?1049h" + E + "2J" + E + "?1000h" + E + "?1006h" + E + ">1u" + "\x1b]11;?\x07" + E + "16t");
+process.stdout.write(E + "?1049h" + E + "2J" + E + "?1002h" + E + "?1006h" + E + ">1u" + "\x1b]11;?\x07" + E + "16t");
 process.stdin.setRawMode?.(true);
 process.stdin.resume();
 const PAGE = () => Math.max(1, (process.stdout.rows || 24) - 8);
@@ -1271,7 +1287,64 @@ function swipePage(fwd: boolean) {
   const n = preview.imgs.length;
   preview.idx = (preview.idx + (fwd ? 1 : n - 1)) % n;
 }
+let rowMsg = new Map<number, string>();
+type Sel = { ax: number; ay: number; bx: number; by: number };
+let sel: Sel | null = null;
+let drag: { x: number; y: number; moved: boolean } | null = null;
+let lastClick = { at: 0, x: 0, y: 0 };
+function selRange(s: Sel) {
+  const a = s.ay < s.by || (s.ay === s.by && s.ax <= s.bx);
+  return a ? { x0: s.ax, y0: s.ay, x1: s.bx, y1: s.by } : { x0: s.bx, y0: s.by, x1: s.ax, y1: s.ay };
+}
+function selText(s: Sel): string {
+  const { x0, y0, x1, y1 } = selRange(s);
+  const lines: string[] = [];
+  for (let y = y0; y <= y1; y++) {
+    const cells = screenCells[y - 1] || [];
+    const a = y === y0 ? x0 - 1 : 0, b = y === y1 ? x1 : cells.length;
+    lines.push(cells.slice(a, b).join("").replace(/\s+$/, ""));
+  }
+  // Rows after the first carry the bubble's indent; drop the indent they share.
+  const rest = lines.slice(1).filter((l) => l.trim());
+  const ind = rest.length ? Math.min(...rest.map((l) => l.match(/^ */)![0].length)) : 0;
+  return [lines[0].trimStart(), ...lines.slice(1).map((l) => l.slice(ind))].join("\n").replace(/\n+$/, "");
+}
+function selectionOverlay(): string {
+  if (!sel || preview) return "";
+  const { x0, y0, x1, y1 } = selRange(sel);
+  const hi = T === DARK ? "48;2;38;79;140" : "48;2;179;215;255";
+  let out = "";
+  for (let y = y0; y <= y1; y++) {
+    const cells = screenCells[y - 1] || [];
+    const a = y === y0 ? x0 : 1, b = Math.min(y === y1 ? x1 : cells.length, cells.length);
+    if (b < a) continue;
+    out += `${E}${y};${a}H\x1b[${hi}m${fg(T.text)}${cells.slice(a - 1, b).map((c) => c || "").join("")}${C.reset}`;
+  }
+  return out + `${E}?25l`;
+}
+function copyText(t: string) {
+  if (!t) return;
+  // OSC 52 reaches the clipboard of whichever device is showing the pane (phone included);
+  // pbcopy covers the Mac in case the terminal ignores OSC 52.
+  process.stdout.write(`\x1b]52;c;${Buffer.from(t).toString("base64")}\x07`);
+  if (process.platform === "darwin") { try { Bun.spawnSync(["pbcopy"], { stdin: Buffer.from(t) }); } catch {} }
+  flash = t.length > 40 ? `Copied ${t.split("\n").length > 1 ? t.split("\n").length + " lines" : t.length + " characters"}` : `Copied “${t}”`;
+  flashUntil = Date.now() + 1800;
+}
 function onMouse(b: number, x: number, y: number, press: boolean) {
+  // Left button: press starts a possible selection, motion extends it, release copies or clicks.
+  if (!preview && (b === 0 || b === 32)) {
+    if (b === 0 && press) { drag = { x, y, moved: false }; if (sel) { sel = null; lastFrame = ""; } return; }
+    if (b === 32 && drag) { if (x !== drag.x || y !== drag.y) drag.moved = true; if (drag.moved) sel = { ax: drag.x, ay: drag.y, bx: x, by: y }; return; }
+    if (b === 0 && !press) {
+      const d = drag; drag = null;
+      if (d?.moved && sel) { copyText(selText(sel)); return; }
+      const dbl = Date.now() - lastClick.at < 450 && Math.abs(x - lastClick.x) <= 2 && y === lastClick.y;
+      lastClick = { at: Date.now(), x, y };
+      if (dbl && rowMsg.has(y)) { copyText(rowMsg.get(y)!.trim()); return; }
+      press = true; // fall through to the click actions below
+    }
+  }
   if (!press) return;
   const W = process.stdout.columns || 80;
   if (b >= 64 && b <= 67) {
