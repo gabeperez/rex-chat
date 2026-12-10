@@ -1187,7 +1187,9 @@ function drawThreadGfx(W: number, H: number): string {
   const shown = inLines.slice(-5);
   const canSend = !!(input.trim() || attached.length);
   const mode: "send" | "stop" | "mic" = canSend ? "send" : state.working ? "stop" : "mic";
-  const barRows = shown.length + 2;
+  let barRows = shown.length + 2;
+  // On a phone, one empty row under the input keeps it off Rex's own message bar.
+  const padBottom = plain && W < 70 ? 1 : 0;
   const bar: string[] = [];
   const chipRows: string[] = [];
   // Photos waiting to be sent show as thumbnail cards above the field; other files as chips.
@@ -1225,7 +1227,8 @@ function drawThreadGfx(W: number, H: number): string {
     if (state.working) {
       const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
       const lastStep = live?.steps?.length ? live.steps[live.steps.length - 1] : "";
-      const note = lastStep || (live ? (live.text.split("\n").find((l) => l.trim()) || "") : "");
+      // Phones get the short form; the latest step only fits on a wider screen.
+      const note = W < 70 ? "" : lastStep || (live ? (live.text.split("\n").find((l) => l.trim()) || "") : "");
       st = fg(T.blue) + `${spin[tick % spin.length]} Working${el ? " · " + el : ""}${state.steps ? ` · ${state.steps} step${state.steps === 1 ? "" : "s"}` : ""}` + C.reset + (note ? "  " + fg(T.sub) + note + C.reset : "");
     } else st = prompt ? fg(T.orange) + "● Waiting for your answer" + C.reset : fg(T.sub) + "● Ready" + C.reset;
     if (W < 70 && (prompt || state.note)) st += "  " + fg(T.orange) + (prompt ? "needs you" : state.note) + C.reset;
@@ -1234,7 +1237,9 @@ function drawThreadGfx(W: number, H: number): string {
     const stopLab = state.working ? "■ Stop" : "";
     st = clip(st, inner - (stopLab ? stopLab.length + 2 : 0));
     if (stopLab) st += " ".repeat(Math.max(2, inner - vis(st) - stopLab.length)) + fg(T.red) + stopLab + C.reset;
-    bar.unshift(fg(T.hair) + "─".repeat(inner) + C.reset, st);
+    bar.unshift("", fg(T.hair) + "─".repeat(inner) + C.reset, st);
+    for (let k = 0; k < padBottom; k++) bar.push("");
+    barRows = bar.length;
   } else { bar.unshift(""); bar.push(""); } // the field's picture reaches half a row above and below the text
 
   const BOTTOM = W < 70 && !plain ? 2 : 0;
@@ -1279,7 +1284,7 @@ function drawThreadGfx(W: number, H: number): string {
   const menuRow0 = rows.length - barRows - chipRows.length + 1 + menuTop;
   menu.forEach((c, k) => rowActs.push({ row: menuRow0 + k, c0: margin + 1, c1: margin + inner, fn: () => { input = c.name + " "; menuSel = 0; } }));
   // Send / stop button at the right end of the field's last text row.
-  if (plain && state.working) rowActs.push({ row: rows.length - shown.length, c0: margin + inner - 6, c1: margin + inner, fn: stopAgent });
+  if (plain && state.working) rowActs.push({ row: rows.length - padBottom - shown.length, c0: margin + inner - 6, c1: margin + inner, fn: stopAgent });
   if (!plain) rowActs.push({ row: rows.length - 1, c0: margin + inner - 5, c1: margin + inner, fn: () => {
     if (input.trim() || attached.length) { const t = input; input = ""; send(t); } else if (state.working) stopAgent();
   } });
@@ -1311,7 +1316,7 @@ function drawThreadGfx(W: number, H: number): string {
   }
   placedLast.clear(); placedNow.clear(); pidCount.clear();
   out = frameText + (out !== lastImg ? ((lastImg = out), "\x1b_Ga=d,d=a,q=2\x1b\\" + out) : "");
-  const inputRow = plain ? rows.length : rows.length - 1;
+  const inputRow = plain ? rows.length - padBottom : rows.length - 1;
   const inputCol = margin + ind + 1 + (input ? vis(shown[shown.length - 1]) : 0);
   return out + `${E}${inputRow};${inputCol}H${E}?25h`;
 }
