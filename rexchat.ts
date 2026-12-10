@@ -98,8 +98,32 @@ function pushMsg(msgs: Msg[], role: Role, text: string, at?: number) {
 }
 
 // ---------- Claude Code ----------
+// ---------- media that outlives its upload ----------
+// Rex deletes a pane's uploads when the pane closes, so photos are kept in our own cache.
+const MEDIA = join(HOME, ".cache", "rex-chat", "media");
+// Original path -> cached copy, for photos recovered from a transcript.
+const recovered = new Map<string, string>();
+function keepCopy(path: string): string {
+  try {
+    const st = statSync(path);
+    const ext = (path.match(/\.[A-Za-z0-9]{1,8}$/)?.[0] || "").toLowerCase();
+    mkdirSync(MEDIA, { recursive: true });
+    const out = join(MEDIA, `${Bun.hash(path + st.size + st.mtimeMs).toString(16)}-${path.split("/").pop()!.replace(/[^\w.-]/g, "_")}`);
+    if (!existsSync(out)) require("fs").copyFileSync(path, out);
+    return ext ? out : path;
+  } catch { return path; }
+}
+function saveB64(data: string, mediaType: string): string {
+  const ext = mediaType.includes("png") ? ".png" : mediaType.includes("gif") ? ".gif" : mediaType.includes("webp") ? ".webp" : ".jpg";
+  mkdirSync(MEDIA, { recursive: true });
+  const out = join(MEDIA, `${Bun.hash(data).toString(16)}${ext}`);
+  if (!existsSync(out)) require("fs").writeFileSync(out, Buffer.from(data, "base64"));
+  return out;
+}
+
 class ClaudeSource {
   name = "Claude"; file: Jsonl | null = null; sid = ""; msgs: Msg[] = []; lastPrompt: number | null = null; steps = 0;
+  reads = new Map<string, string>(); // tool_use id -> file Claude opened with Read
   constructor(public pid: number) {}
   poll(): State {
     let meta: any = {};
@@ -125,14 +149,30 @@ class ClaudeSource {
           const cmd = c.match(/<command-name>([^<]+)<\/command-name>/);
           if (cmd) { pushMsg(this.msgs, "user", cmd[1], at); this.mark(e); }
           else if (!c.startsWith("<")) { pushMsg(this.msgs, "user", c, at); this.mark(e); }
-        } else if (Array.isArray(c) && c.some((x: any) => x.type === "text")) {
-          const t = c.filter((x: any) => x.type === "text").map((x: any) => x.text).join("\n");
-          if (!t.startsWith("<")) { pushMsg(this.msgs, "user", t, at); this.mark(e); }
+        } else if (Array.isArray(c)) {
+          // Photos Claude opened: their data is in the tool result, so a deleted upload can be rebuilt.
+          for (const x of c) if (x.type === "tool_result" && Array.isArray(x.content)) {
+            const path = this.reads.get(x.tool_use_id);
+            const img = x.content.find((y: any) => y.type === "image" && y.source?.data);
+            if (path && img && !recovered.has(path)) recovered.set(path, saveB64(img.source.data, img.source.media_type || ""));
+          }
+          if (c.some((x: any) => x.type === "text")) {
+            let t = c.filter((x: any) => x.type === "text").map((x: any) => x.text).join("\n");
+            // Images pasted straight into Claude arrive as data; save them and point the
+            // "[Image #N]" markers at the saved files so they render as photos.
+            const pasted = c.filter((x: any) => x.type === "image" && x.source?.data).map((x: any) => saveB64(x.source.data, x.source.media_type || ""));
+            if (pasted.length) {
+              let k = 0;
+              t = t.replace(/\[Image #\d+\]/g, (m) => (k < pasted.length ? pasted[k++] + " " : m));
+              if (k < pasted.length) t = pasted.slice(k).join(" ") + " " + t;
+            }
+            if (!t.startsWith("<")) { pushMsg(this.msgs, "user", t, at); this.mark(e); }
+          }
         }
       } else if (e.type === "assistant" && Array.isArray(c)) {
         for (const x of c) {
           if (x.type === "text") pushMsg(this.msgs, "agent", x.text, at);
-          else if (x.type === "tool_use") this.steps++;
+          else if (x.type === "tool_use") { this.steps++; if (x.name === "Read" && x.input?.file_path) this.reads.set(x.id, x.input.file_path); }
         }
       }
     }
@@ -444,6 +484,7 @@ let nextImgId = 4100;
 const transmitted = new Set<number>();
 function loadImg(src: string): Img | null {
   if (imgCache.has(src)) return imgCache.get(src)!;
+  if (!existsSync(src) && recovered.has(src)) { const im = loadImg(recovered.get(src)!); if (im) imgCache.set(src, im); return im; }
   let img: Img | null = null;
   try {
     const st = statSync(src);
@@ -454,7 +495,7 @@ function loadImg(src: string): Img | null {
     const w = Number(info.match(/pixelWidth: (\d+)/)?.[1]), h = Number(info.match(/pixelHeight: (\d+)/)?.[1]);
     if (w && h) img = { id: nextImgId++, src, png, w, h, name: src.split("/").pop() || src };
   } catch {}
-  imgCache.set(src, img);
+  if (img) imgCache.set(src, img);
   return img;
 }
 function transmit(img: Img): string {
@@ -1068,7 +1109,8 @@ function takePaste(raw: string) {
   const strip = (p: string) => p.replace(/^['"]|['"]$/g, "").replace(/^file:\/\//, "").replace(/\\ /g, " ");
   const isFile = (p: string) => { try { return statSync(strip(p).replace(/^~/, HOME)).isFile(); } catch { return false; } };
   const add = (p: string) => {
-    const path = strip(p).replace(/^~/, HOME); const name = path.split("/").pop() || path;
+    const orig = strip(p).replace(/^~/, HOME); const name = orig.split("/").pop() || orig;
+    const path = keepCopy(orig);
     let bytes: number | undefined; try { bytes = statSync(path).size; } catch {}
     (attached as Attach[]).push({ kind: IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : "file", name, bytes, path });
   };
