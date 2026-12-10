@@ -957,7 +957,9 @@ function drawThreadGfx(W: number, H: number): string {
 
   const rows = [...nav, ...view, ...chipRows, ...bar];
   let out = paintFrame(rows, margin, agentTitle || state.agent, H);
-  out += retiredClear();
+  // Clear every image position (not the image data) and place them all fresh: moving an
+  // existing placement left stale copies behind when the layout shifted.
+  out += "\x1b_Ga=d,d=a,q=2\x1b\\";
   hits = []; stackHits = [];
   // Pictures behind the text.
   out += putPic(navPic(W), 1 - margin > 0 ? 1 : 1, 1, W, 3, 0, 3);
@@ -987,7 +989,7 @@ function drawThreadGfx(W: number, H: number): string {
     if (tp) out += putPic(tp, trayTop, c0, cols, TRAY_ROWS, 0, TRAY_ROWS, 0);
     trayImgs.forEach((im, i) => hits.push({ r0: trayTop, r1: trayTop + TRAY_ROWS - 1, c0: c0 + i * (tileCols + 1), c1: c0 + i * (tileCols + 1) + tileCols - 1, imgs: [...trayImgs.slice(i), ...trayImgs.slice(0, i)] }));
   }
-  out += retirePlacements();
+  placedLast.clear(); placedNow.clear(); pidCount.clear();
   const inputRow = rows.length - 1;
   const inputCol = margin + 7 + (input ? vis(shown[shown.length - 1]) : 0);
   return out + `${E}${inputRow};${inputCol}H${E}?25h`;
