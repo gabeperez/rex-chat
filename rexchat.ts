@@ -10,7 +10,7 @@ const HOME = homedir();
 const REX = process.env.REX_BIN || "rex";
 
 type Role = "user" | "agent";
-type Msg = { role: Role; text: string };
+type Msg = { role: Role; text: string; parts?: string[] };
 type State = { agent: string; msgs: Msg[]; working: boolean; since: number | null; steps: number; note: string };
 
 // ---------- rex helpers ----------
@@ -88,11 +88,12 @@ class Jsonl {
     return out;
   }
 }
+// Consecutive agent text in one turn is one message; `text` is its latest segment.
 function pushMsg(msgs: Msg[], role: Role, text: string) {
   text = text.trim(); if (!text) return;
   const last = msgs[msgs.length - 1];
-  if (last && last.role === role && role === "agent") last.text += "\n\n" + text;
-  else msgs.push({ role, text });
+  if (last && last.role === "agent" && role === "agent") { last.parts!.push(text); last.text = text; }
+  else msgs.push({ role, text, parts: [text] });
 }
 
 // ---------- Claude Code ----------
@@ -287,7 +288,7 @@ class AgySource {
 
 // ---------- rendering ----------
 const E = "\x1b[";
-const C = { reset: E + "0m", dim: E + "2m", bold: E + "1m", you: E + "38;5;75m", agent: E + "38;5;214m", work: E + "38;5;114m", gray: E + "38;5;244m", inv: E + "7m" };
+const C = { youBg: E + "48;5;236m" + E + "38;5;255m", reset: E + "0m", dim: E + "2m", bold: E + "1m", you: E + "38;5;75m", agent: E + "38;5;214m", work: E + "38;5;114m", gray: E + "38;5;244m", inv: E + "7m" };
 const ESC_RE = /\x1b\[[0-9;]*m/g;
 const vis = (s: string) => [...s.replace(ESC_RE, "")].length;
 
@@ -353,6 +354,7 @@ if (!["view", "dump"].includes(args[0]) || !target || args.indexOf("--target") <
 }
 
 let source: ClaudeSource | CodexSource | AgySource | null = null;
+let pending: { text: string; at: number }[] = [];
 let sourcePid = 0, lastProc = 0, scroll = 0, input = "", flash = "", flashUntil = 0;
 let state: State = { agent: "agent", msgs: [], working: false, since: null, steps: 0, note: "" };
 const spin = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"; let tick = 0;
@@ -374,40 +376,66 @@ function draw() {
   const inner = Math.max(20, Math.min(W - 4, 110));
   const pad = " ".repeat(Math.max(0, Math.floor((W - inner) / 2)));
   const body: string[] = [];
-  for (const m of state.msgs) {
+  const msgs = state.msgs;
+  // While the agent works, its in-progress turn shows only as a note in the status line.
+  const live = state.working && msgs.length && msgs[msgs.length - 1].role === "agent" ? msgs[msgs.length - 1] : null;
+  // Sent from this view but not in the transcript yet.
+  const recentUser = msgs.filter((m) => m.role === "user").slice(-5).map((m) => m.text.trim());
+  pending = pending.filter((p) => !recentUser.includes(p.text.trim()) && Date.now() - p.at < 120000);
+  const userBlock = (text: string, tag = "") => {
+    const w = Math.max(16, Math.floor(inner * 0.8));
     body.push("");
-    if (m.role === "user") body.push(`${C.you}${C.bold}You${C.reset}`);
-    else body.push(`${C.agent}${C.bold}${state.agent}${C.reset}`);
-    const ls = m.role === "user" ? m.text.split("\n") : prose(m.text);
-    for (const l of ls) for (const w of wrap(l, inner - 2)) body.push("  " + w);
+    const label = `${C.you}${C.bold}You${C.reset}${tag}`;
+    body.push(" ".repeat(Math.max(0, inner - vis(label))) + label);
+    for (const l of text.split("\n")) for (const x of wrap(l, w - 2)) {
+      const cell = ` ${x} `;
+      body.push(" ".repeat(Math.max(0, inner - vis(cell))) + C.youBg + cell + C.reset);
+    }
+  };
+  for (const m of msgs) {
+    if (m === live) continue;
+    if (m.role === "user") { userBlock(m.text); continue; }
+    body.push("");
+    body.push(`${C.agent}${C.bold}${state.agent}${C.reset}`);
+    for (const l of prose(m.text)) for (const w of wrap(l, inner - 2)) body.push("  " + w);
   }
-  const head = `${C.dim}${state.agent} · chat view${C.reset}`;
+  for (const p of pending) userBlock(p.text, `${C.dim} · sending${C.reset}`);
   let status: string;
   if (state.working) {
     const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
     status = `${C.work}${spin[tick % spin.length]} Working${el ? " · " + el : ""}${state.steps ? ` · ${state.steps} step${state.steps === 1 ? "" : "s"}` : ""}${C.reset}`;
+    if (live) status += `  ${C.dim}${live.text.split("\n").find((l) => l.trim()) || ""}${C.reset}`;
   } else status = `${C.gray}● Ready${C.reset}`;
   if (state.note) status += `  ${C.agent}${state.note}${C.reset}`;
   if (flash && Date.now() < flashUntil) status += `  ${C.dim}${flash}${C.reset}`;
-  const hintText = inner >= 60 ? "Enter send · Esc or /code show terminal · PgUp/PgDn scroll" : inner >= 34 ? "Enter send · Esc terminal · PgUp/PgDn" : "Esc terminal";
-  const hint = `${C.dim}${hintText}${C.reset}`;
-  const promptLine = `${C.you}›${C.reset} ${input}`;
-  const fixed = 6; const avail = Math.max(1, H - fixed);
+  const hintText = inner >= 70 ? "Esc or /code: terminal · PgUp/PgDn: scroll" : inner >= 40 ? "Esc: terminal · PgUp/PgDn" : "Esc: terminal";
+  const title = `${state.agent} · chat`;
+  const up = scroll ? ` · ↑ ${scroll}` : "";
+  const gap = Math.max(1, inner - vis(title + up) - vis(hintText));
+  const head = clip(`${C.dim}${title}${up}${" ".repeat(gap)}${hintText}${C.reset}`, inner);
+  // The input box wraps and grows upward, showing at most its last 5 lines.
+  const iw = Math.max(8, inner - 2);
+  const chars = [...input];
+  const inLines: string[] = [];
+  for (let i = 0; i < chars.length; i += iw) inLines.push(chars.slice(i, i + iw).join(""));
+  if (!inLines.length || [...inLines[inLines.length - 1]].length === iw) inLines.push("");
+  const shown = inLines.slice(-5);
+  // Two empty rows at the bottom keep the input clear of overlays such as Rex's iPhone message box.
+  const BOTTOM = 2;
+  const avail = Math.max(1, H - (3 + shown.length + BOTTOM));
   const maxScroll = Math.max(0, body.length - avail);
   scroll = Math.min(scroll, maxScroll);
   const end = body.length - scroll; const view = body.slice(Math.max(0, end - avail), end);
   while (view.length < avail) view.unshift("");
-  let out = `\x1b]0;${state.agent} · chat\x07` + E + "H";
-  const line = (s: string) => { out += pad + s + E + "K\r\n"; };
-  line(head + (scroll ? `   ${C.dim}↑ ${scroll} lines up${C.reset}` : ""));
-  for (const v of view) line(v);
-  line(`${C.dim}${"─".repeat(inner)}${C.reset}`);
-  line(clip(status, inner));
-  line(clip(promptLine, inner));
-  out += pad + hint + E + "K" + E + "J";
-  // Park the cursor at the end of the input.
-  const inputCol = pad.length + 3 + vis(input);
-  out += `${E}${H - 1};${inputCol}H`;
+  // Every row is placed explicitly, so nothing scrolls the screen.
+  const rows = [head, ...view, `${C.dim}${"─".repeat(inner)}${C.reset}`, clip(status, inner),
+    ...shown.map((l, i) => (i === 0 ? `${C.you}›${C.reset} ` : "  ") + l)];
+  let out = `\x1b]0;${state.agent} · chat\x07`;
+  rows.forEach((r, i) => { out += `${E}${i + 1};1H${E}2K${pad}${r}`; });
+  for (let i = rows.length; i < H; i++) out += `${E}${i + 1};1H${E}2K`;
+  const inputRow = rows.length;
+  const inputCol = pad.length + 3 + [...shown[shown.length - 1]].length;
+  out += `${E}${inputRow};${inputCol}H`;
   process.stdout.write(out);
 }
 
@@ -416,7 +444,8 @@ function send(text: string) {
   if (/^\/(code|terminal|exit-chat)$/.test(text.trim())) return quit();
   // Codex treats an Enter that lands right after pasted text as part of the paste; give it a beat.
   const ok = rexRun(["send", "-b", target, "--", text]) && (Bun.sleepSync(350), rexRun(["send-key", "-b", target, "enter"]));
-  flash = ok ? "sent" : "couldn't send to the agent pane"; flashUntil = Date.now() + 2500;
+  if (ok) pending.push({ text, at: Date.now() });
+  else { flash = "couldn't send to the agent pane"; flashUntil = Date.now() + 4000; }
   scroll = 0;
 }
 

@@ -4,9 +4,29 @@
 -- https://github.com/gabeperez/rex-chat
 local HOME = os.getenv("HOME")
 local VIEWER = os.getenv("REXCHAT_BIN") or (HOME .. "/.local/bin/rexchat")
-local PREFIX = "chat:"
--- A hidden agent's label gets this prefix, so rescue only touches panes chat mode hid.
+-- The chat pane is labelled CHAT_LABEL (Rex's iPhone composer shows it as "Message Chat").
+-- The hidden agent carries the link: its label becomes "chat-hidden:<chat block>|<old label>",
+-- so rescue only ever touches panes chat mode hid.
+local CHAT_LABEL = "Chat"
 local HIDDEN = "chat-hidden:"
+local LEGACY = "chat:" -- chat panes from before the rename were labelled chat:<agent block>
+
+local function hidden_label(chat_id, old) return HIDDEN .. chat_id .. "|" .. (old or "") end
+-- For a hidden agent's label: the chat block it points to, and its original label.
+local function parse_hidden(l)
+  if (l or ""):sub(1, #HIDDEN) ~= HIDDEN then return nil end
+  local rest = l:sub(#HIDDEN + 1)
+  local bar = rest:find("|", 1, true)
+  if not bar then return nil, rest end
+  return rest:sub(1, bar - 1), rest:sub(bar + 1)
+end
+-- The agent hidden behind chat pane `chat_id`.
+local function agent_for(list, chat_id, chat_label)
+  for _, b in ipairs(list) do
+    if parse_hidden(b.label) == chat_id then return b.block_id end
+  end
+  if (chat_label or ""):sub(1, #LEGACY) == LEGACY then return chat_label:sub(#LEGACY + 1) end
+end
 
 local function call(method, args)
   local r, err = rex.call(method, args)
@@ -38,7 +58,8 @@ local function restore(sid, chat_id, agent_id)
   if agent then
     local l = agent.label or ""
     if l:sub(1, #HIDDEN) == HIDDEN then
-      call("session.set_block_label", { session_id = sid, block_id = agent_id, label = l:sub(#HIDDEN + 1) })
+      local _, old = parse_hidden(l)
+      call("session.set_block_label", { session_id = sid, block_id = agent_id, label = old ~= "" and old or "shell" })
     end
     call("session.focus_block", { session_id = sid, block_id = agent_id })
   end
@@ -50,13 +71,13 @@ local function chat_on(sid, agent_id, agent_label)
     session_id = sid, anchor_id = agent_id, direction = "horizontal", side = "after", focus = false,
     layout = { block = {
       flavor = "com.superlogical.terminal.shell",
-      label = PREFIX .. agent_id,
+      label = CHAT_LABEL,
       options = { command = { VIEWER, "view", "--target", agent_id }, exit = { on_completion = true } },
     } },
   })
   local chat_id = made.block_ids[1]
   call("session.swap_blocks", { session_id = sid, block_id = agent_id, other_block_id = chat_id })
-  call("session.set_block_label", { session_id = sid, block_id = agent_id, label = HIDDEN .. (agent_label or "") })
+  call("session.set_block_label", { session_id = sid, block_id = agent_id, label = hidden_label(chat_id, agent_label) })
   call("session.detach_block", { session_id = sid, block_id = agent_id })
   call("session.focus_block", { session_id = sid, block_id = chat_id })
   return { mode = "chat", chat = chat_id }
@@ -70,23 +91,17 @@ local function toggle(ctx)
   local me = find(list, id)
   local label = me and me.label or ""
 
-  -- Focus is on a chat view: go back to its agent.
-  if label:sub(1, #PREFIX) == PREFIX then
-    return restore(sid, id, label:sub(#PREFIX + 1))
-  end
-  -- This pane's agent already has a chat view somewhere (e.g. /chat typed twice).
+  -- Focus is on a chat pane: go back to its agent.
+  local agent_id = agent_for(list, id, label)
+  if agent_id then return restore(sid, id, agent_id) end
+  -- A chat pane in this window whose agent is hidden: go back to it.
   for _, b in ipairs(list) do
-    if (b.label or "") == PREFIX .. id then return restore(sid, b.block_id, id) end
-  end
-  -- A chat view whose agent is detached, in this window: go back to it.
-  for _, b in ipairs(list) do
-    local l = b.label or ""
-    if l:sub(1, #PREFIX) == PREFIX and me and b.window_id == me.window_id then
-      local agent = find(list, l:sub(#PREFIX + 1))
-      if agent and agent.placement == "detached" then return restore(sid, b.block_id, agent.block_id) end
+    if me and b.window_id == me.window_id and b.block_id ~= id then
+      local a = agent_for(list, b.block_id, b.label)
+      if a and find(list, a) and find(list, a).placement == "detached" then return restore(sid, b.block_id, a) end
     end
   end
-  if label:sub(1, #HIDDEN) == HIDDEN then label = label:sub(#HIDDEN + 1) end
+  if label:sub(1, #HIDDEN) == HIDDEN then local _, old = parse_hidden(label); label = old end
   return chat_on(sid, id, label)
 end
 
@@ -110,12 +125,12 @@ rex.action {
     local list = blocks(ctx.session_id)
     local n = 0
     for _, b in ipairs(list) do
-      local l = b.label or ""
-      local hasChat = false
-      for _, c in ipairs(list) do if (c.label or "") == PREFIX .. b.block_id then hasChat = true end end
-      if b.placement == "detached" and l:sub(1, #HIDDEN) == HIDDEN and not hasChat then
+      local chat_id, old = parse_hidden(b.label)
+      local legacy_chat = false
+      for _, c in ipairs(list) do if (c.label or "") == LEGACY .. b.block_id then legacy_chat = true end end
+      if b.placement == "detached" and (chat_id or old) and not (chat_id and find(list, chat_id)) and not legacy_chat then
         call("session.move_block", { session_id = ctx.session_id, block_id = b.block_id, anchor_block_id = ctx.block_id })
-        call("session.set_block_label", { session_id = ctx.session_id, block_id = b.block_id, label = l:sub(#HIDDEN + 1) })
+        call("session.set_block_label", { session_id = ctx.session_id, block_id = b.block_id, label = (old and old ~= "") and old or "shell" })
         n = n + 1
       end
     end
