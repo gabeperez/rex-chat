@@ -1222,6 +1222,21 @@ function onMouse(b: number, x: number, y: number, press: boolean) {
 }
 process.on("SIGTERM", bye);
 process.on("SIGHUP", bye);
+// An error anywhere (drawing, a click, a bad transcript line) must not close the chat:
+// log it and carry on with a fresh frame.
+let crashes = 0;
+function survive(e: any) {
+  try {
+    mkdirSync(join(HOME, ".local/state/rex-chat"), { recursive: true });
+    require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/crash.log"), `${new Date().toISOString()} ${e?.stack || e}\n`);
+  } catch {}
+  lastFrame = "";
+  // A fault that repeats every frame would spin forever; give up cleanly after a burst.
+  if (++crashes > 50) bye();
+}
+setInterval(() => { crashes = 0; }, 10000);
+process.on("uncaughtException", survive);
+process.on("unhandledRejection", survive);
 
 // Mirror the agent pane's title (the task name Claude sets) so the sidebar entry doesn't change.
 let agentTitle = "", titleAt = 0;
@@ -1242,7 +1257,7 @@ function loop() {
     refreshSource();
     if (source) state = source.poll();
   } catch (e: any) { state.note = String(e?.message || e).slice(0, 80); }
-  draw();
+  try { draw(); } catch (e) { survive(e); }
 }
 loop();
 setInterval(loop, 400);
