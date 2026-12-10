@@ -10,8 +10,10 @@ const HOME = homedir();
 const REX = process.env.REX_BIN || "rex";
 
 type Role = "user" | "agent";
-type Msg = { role: Role; text: string; parts?: string[]; at?: number; steps?: string[] };
-type State = { agent: string; msgs: Msg[]; working: boolean; since: number | null; steps: number; note: string };
+// What the agent did in a turn, in order: what it said between steps, the steps, and its thinking.
+type Trail = { k: "note" | "step" | "think"; s: string }[];
+type Msg = { role: Role; text: string; parts?: string[]; at?: number; steps?: string[]; trail?: Trail };
+type State = { agent: string; msgs: Msg[]; working: boolean; since: number | null; steps: number; note: string; trail?: Trail };
 
 // ---------- rex helpers ----------
 function rexJson(args: string[]): any {
@@ -19,8 +21,31 @@ function rexJson(args: string[]): any {
   if (r.exitCode !== 0) return null;
   try { return JSON.parse(r.stdout.toString()); } catch { return null; }
 }
+// REXCHAT_TEST=1: a look-only view for testing. It never types into the agent pane or toggles chat mode.
+const TEST = !!process.env.REXCHAT_TEST;
+if (TEST && process.env.REXCHAT_EXIT_AFTER) setTimeout(() => process.exit(0), +process.env.REXCHAT_EXIT_AFTER);
 function rexRun(args: string[]) {
+  if (TEST) return true;
   return Bun.spawnSync([REX, ...args], { stdout: "ignore", stderr: "pipe" }).exitCode === 0;
+}
+// Rex calls that type into the agent pane run in order, off the drawing path, so the screen never
+// waits on them. A step is a Rex command or a pause in ms; the run stops at the first failure.
+let rexQ: Promise<unknown> = Promise.resolve();
+function rexSeq(steps: (string[] | number)[]): Promise<boolean> {
+  const p = rexQ.then(async () => {
+    if (TEST) return true;
+    for (const st of steps) {
+      if (typeof st === "number") { await Bun.sleep(st); continue; }
+      const pr = Bun.spawn([REX, ...st], { stdout: "ignore", stderr: "ignore" });
+      if ((await pr.exited) !== 0) return false;
+    }
+    return true;
+  });
+  rexQ = p.catch(() => false);
+  return p;
+}
+async function outOf(cmd: string[]): Promise<string> {
+  try { const pr = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore" }); return await new Response(pr.stdout).text(); } catch { return ""; }
 }
 
 // ---------- process discovery ----------
@@ -39,10 +64,9 @@ function kindOf(p: Proc): "claude" | "codex" | "agy" | null {
   if (/\bagy\b|antigravity/.test(s)) return "agy";
   return null;
 }
-function descendants(pid: number): number[] {
-  const r = Bun.spawnSync(["ps", "-axo", "pid=,ppid="], { stdout: "pipe" });
+async function descendants(pid: number): Promise<number[]> {
   const kids = new Map<number, number[]>();
-  for (const line of r.stdout.toString().split("\n")) {
+  for (const line of (await outOf(["ps", "-axo", "pid=,ppid="])).split("\n")) {
     const [a, b] = line.trim().split(/\s+/).map(Number);
     if (!a) continue;
     if (!kids.has(b)) kids.set(b, []);
@@ -53,19 +77,17 @@ function descendants(pid: number): number[] {
   return out;
 }
 // Process start time in ms (from ps etime: [[dd-]hh:]mm:ss).
-function procStart(pid: number): number {
-  const r = Bun.spawnSync(["ps", "-o", "etime=", "-p", String(pid)], { stdout: "pipe" });
-  const t = r.stdout.toString().trim();
+async function procStart(pid: number): Promise<number> {
+  const t = (await outOf(["ps", "-o", "etime=", "-p", String(pid)])).trim();
   if (!t) return 0;
   const [d, rest] = t.includes("-") ? t.split("-") : ["0", t];
   const parts = rest.split(":").map(Number);
   while (parts.length < 3) parts.unshift(0);
   return Date.now() - ((Number(d) * 24 + parts[0]) * 3600 + parts[1] * 60 + parts[2]) * 1000;
 }
-function openFiles(pids: number[], pattern: RegExp): string[] {
-  const r = Bun.spawnSync(["lsof", "-Fn", "-p", pids.join(",")], { stdout: "pipe", stderr: "ignore" });
+async function openFiles(pids: number[], pattern: RegExp): Promise<string[]> {
   const hits = new Set<string>();
-  for (const l of r.stdout.toString().split("\n")) if (l.startsWith("n") && pattern.test(l)) hits.add(l.slice(1));
+  for (const l of (await outOf(["lsof", "-Fn", "-p", pids.join(",")])).split("\n")) if (l.startsWith("n") && pattern.test(l)) hits.add(l.slice(1));
   return [...hits];
 }
 
@@ -108,6 +130,8 @@ function stepLine(name: string, a: any = {}): string {
     case "Write": return `Created ${base(a.file_path)}`;
     case "Read": return `Read ${base(a.file_path)}`;
     case "Bash": case "shell": case "exec_command": case "local_shell":
+      // Claude Code gives each command a plain-English description; it reads better than the command.
+      if (a.description) return `Ran: ${short(a.description, 70)}`;
       return `Ran ${short(Array.isArray(a.command) ? a.command.slice(-1)[0] : a.command || a.cmd || "")}`;
     case "Grep": case "Glob": return `Searched ${short(a.pattern || a.query || "", 40)}`;
     case "WebSearch": return `Searched the web for ${short(a.query || "", 40)}`;
@@ -122,7 +146,14 @@ function stepLine(name: string, a: any = {}): string {
   }
   return name.startsWith("mcp__") ? `Used ${n.replace(/_/g, " ")}` : `Used ${name}`;
 }
+// Cached per list and length: a turn's step list only ever grows.
+const summaries = new WeakMap<string[], [number, string]>();
 function stepSummary(steps: string[]): string {
+  const c = summaries.get(steps);
+  if (c && c[0] === steps.length) return c[1];
+  const v = stepSummaryOf(steps); summaries.set(steps, [steps.length, v]); return v;
+}
+function stepSummaryOf(steps: string[]): string {
   const uniq = (v: string) => new Set(steps.filter((x) => x.startsWith(v)).map((x) => x.slice(v.length + 1))).size;
   const count = (v: string) => steps.filter((x) => x.startsWith(v)).length;
   const parts: string[] = [];
@@ -165,6 +196,7 @@ class ClaudeSource {
   name = "Claude"; file: Jsonl | null = null; sid = ""; msgs: Msg[] = []; lastPrompt: number | null = null; steps = 0;
   reads = new Map<string, string>(); // tool_use id -> file Claude opened with Read
   turn: string[] = []; // steps since your last message, shared by that turn's replies
+  trail: Trail = []; // this turn's narration, steps and thinking, in order
   constructor(public pid: number) {}
   poll(): State {
     let meta: any = {};
@@ -213,8 +245,9 @@ class ClaudeSource {
         }
       } else if (e.type === "assistant" && Array.isArray(c)) {
         for (const x of c) {
-          if (x.type === "text") { pushMsg(this.msgs, "agent", x.text, at); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent") l.steps = this.turn; }
-          else if (x.type === "tool_use") { this.steps++; this.turn.push(stepLine(x.name, x.input)); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent" && !l.steps) l.steps = this.turn; if (x.name === "Read" && x.input?.file_path) this.reads.set(x.id, x.input.file_path); }
+          if (x.type === "text") { if (x.text?.trim()) this.trail.push({ k: "note", s: x.text.trim() }); pushMsg(this.msgs, "agent", x.text, at); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent") { l.steps = this.turn; l.trail = this.trail; } }
+          else if (x.type === "thinking") { if (x.thinking?.trim()) this.trail.push({ k: "think", s: x.thinking.trim() }); }
+          else if (x.type === "tool_use") { this.steps++; this.turn.push(stepLine(x.name, x.input)); this.trail.push({ k: "step", s: this.turn[this.turn.length - 1] }); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent" && !l.steps) l.steps = this.turn; if (x.name === "Read" && x.input?.file_path) this.reads.set(x.id, x.input.file_path); }
         }
       }
     }
@@ -222,17 +255,18 @@ class ClaudeSource {
     const working = st === "busy";
     // Other statuses (e.g. a background shell) aren't problems; only surface waiting-for-you states.
     const note = /wait|permission|input|approv/i.test(st) ? "Waiting for you · Esc to answer in the terminal" : "";
-    return { agent: this.name, msgs: this.msgs, working, since: this.lastPrompt, steps: this.steps, note };
+    return { agent: this.name, msgs: this.msgs, working, since: this.lastPrompt, steps: this.steps, note, trail: this.trail };
   }
-  mark(e: any) { this.lastPrompt = e.timestamp ? Date.parse(e.timestamp) : Date.now(); this.steps = 0; this.turn = []; }
+  mark(e: any) { this.lastPrompt = e.timestamp ? Date.parse(e.timestamp) : Date.now(); this.steps = 0; this.turn = []; this.trail = []; }
 }
 
 // ---------- Codex ----------
 class CodexSource {
-  name = "Codex"; file: Jsonl | null = null; msgs: Msg[] = []; working = false; since: number | null = null; steps = 0; lastFind = 0; turn: string[] = [];
+  name = "Codex"; file: Jsonl | null = null; msgs: Msg[] = []; working = false; since: number | null = null; steps = 0; lastFind = 0; turn: string[] = []; trail: Trail = [];
   constructor(public pid: number, public cwd: string) {}
-  find(): string | null {
-    const open = openFiles(descendants(this.pid), /\.codex\/sessions\/.*rollout-.*\.jsonl$/);
+  finding = false; found: string | null = null;
+  async find(): Promise<string | null> {
+    const open = await openFiles(await descendants(this.pid), /\.codex\/sessions\/.*rollout-.*\.jsonl$/);
     if (open.length) return open[0];
     // Fallback: newest rollout from today/yesterday whose cwd matches.
     const files: { p: string; m: number }[] = [];
@@ -247,20 +281,25 @@ class CodexSource {
     walk(join(HOME, ".codex/sessions"), 0);
     files.sort((a, b) => b.m - a.m);
     // Only transcripts touched since this Codex started; a fresh session has none yet.
-    const started = procStart(this.pid);
+    const started = await procStart(this.pid);
     for (const f of files.slice(0, 20)) {
       if (f.m < started - 2000) continue;
       try {
-        const first = readFileSync(f.p, "utf8").split("\n", 1)[0];
+        const fd = openSync(f.p, "r"), b = Buffer.alloc(65536), n = readSync(fd, b, 0, b.length, 0); closeSync(fd);
+        const first = b.subarray(0, n).toString("utf8").split("\n", 1)[0];
         if (JSON.parse(first)?.payload?.cwd === this.cwd) return f.p;
       } catch {}
     }
     return null;
   }
   poll(): State {
-    if ((!this.file || Date.now() - this.lastFind > 5000)) {
-      this.lastFind = Date.now();
-      const p = this.find();
+    // Finding the session file (lsof) takes ~0.6 s, so it runs in the background.
+    if (!this.finding && (!this.file || Date.now() - this.lastFind > 5000)) {
+      this.lastFind = Date.now(); this.finding = true;
+      this.find().then((f) => { this.found = f; }).catch(() => {}).finally(() => { this.finding = false; });
+    }
+    {
+      const p = this.found;
       if (p && p !== this.file?.path) { this.file = new Jsonl(p); this.msgs = []; this.steps = 0; this.working = false; }
     }
     for (const e of this.file?.read() || []) {
@@ -270,16 +309,21 @@ class CodexSource {
       else if (e.type === "event_msg" && (p.type === "task_complete" || p.type === "turn_aborted")) this.working = false;
       else if (e.type === "response_item" && p.type === "message") {
         const t = (p.content || []).filter((x: any) => /text/.test(x.type)).map((x: any) => x.text).join("\n");
-        if (p.role === "user" && !t.trimStart().startsWith("<") && !t.startsWith("# AGENTS.md")) { pushMsg(this.msgs, "user", t, ts); this.turn = []; }
-        else if (p.role === "assistant") { pushMsg(this.msgs, "agent", t, ts); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent") l.steps = this.turn; }
+        if (p.role === "user" && !t.trimStart().startsWith("<") && !t.startsWith("# AGENTS.md")) { pushMsg(this.msgs, "user", t, ts); this.turn = []; this.trail = []; }
+        else if (p.role === "assistant") { if (t.trim()) this.trail.push({ k: "note", s: t.trim() }); pushMsg(this.msgs, "agent", t, ts); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent") { l.steps = this.turn; l.trail = this.trail; } }
+      } else if (e.type === "response_item" && p.type === "reasoning") {
+        // Codex logs a short summary of its reasoning.
+        const t = (p.summary || []).map((x: any) => x.text || "").join("\n").trim();
+        if (t) this.trail.push({ k: "think", s: t });
       } else if (e.type === "response_item" && /call$/.test(p.type || "")) {
         this.steps++;
         let a: any = p.arguments ?? p.input ?? {};
         if (typeof a === "string") { try { a = JSON.parse(a); } catch { a = { input: a }; } }
         this.turn.push(stepLine(p.name || "tool", a));
+        this.trail.push({ k: "step", s: this.turn[this.turn.length - 1] });
       }
     }
-    return { agent: this.name, msgs: this.msgs, working: this.working, since: this.since, steps: this.steps, note: this.file ? "" : "looking for the Codex transcript…" };
+    return { agent: this.name, msgs: this.msgs, working: this.working, since: this.since, steps: this.steps, note: this.file ? "" : "looking for the Codex transcript…", trail: this.trail };
   }
 }
 
@@ -317,22 +361,26 @@ const dec = new TextDecoder();
 class AgySource {
   name = "Antigravity"; db: Database | null = null; dbPath = ""; lastFind = 0; sig = ""; cached: State | null = null;
   constructor(public pid: number) {}
-  find(): string | null {
-    const open = openFiles(descendants(this.pid), /antigravity-cli\/conversations\/[^/]+\.db$/);
+  finding = false; found: string | null = null;
+  async find(): Promise<string | null> {
+    const open = await openFiles(await descendants(this.pid), /antigravity-cli\/conversations\/[^/]+\.db$/);
     if (open.length) return open[0];
     const dir = join(HOME, ".gemini/antigravity-cli/conversations");
     try {
       const fs = readdirSync(dir).filter((n) => n.endsWith(".db")).map((n) => ({ p: join(dir, n), m: statSync(join(dir, n)).mtimeMs }));
       fs.sort((a, b) => b.m - a.m);
       // A fresh session has no conversation yet: never fall back to an older one.
-      const started = procStart(this.pid);
+      const started = await procStart(this.pid);
       return fs[0] && fs[0].m >= started - 2000 ? fs[0].p : null;
     } catch { return null; }
   }
   poll(): State {
-    if (!this.db || Date.now() - this.lastFind > 5000) {
-      this.lastFind = Date.now();
-      const p = this.find();
+    if (!this.finding && (!this.db || Date.now() - this.lastFind > 5000)) {
+      this.lastFind = Date.now(); this.finding = true;
+      this.find().then((f) => { this.found = f; }).catch(() => {}).finally(() => { this.finding = false; });
+    }
+    {
+      const p = this.found;
       if (p && p !== this.dbPath) {
         try { this.db?.close(); } catch {}
         // Read-only opens fail on these WAL databases (no -shm to map), so open read-write and only SELECT.
@@ -555,10 +603,12 @@ function wrapLine(text: string, width: number): string[] {
   return out;
 }
 // "21:50" today, "Dec 9 21:50" on other days.
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 function stamp(ms: number): string {
   const d = new Date(ms), now = new Date();
+  const same = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
   const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  return d.toDateString() === now.toDateString() ? hm : `${d.toLocaleString("en-US", { month: "short" })} ${d.getDate()} ${hm}`;
+  return same ? hm : `${MONTHS[d.getMonth()]} ${d.getDate()} ${hm}`;
 }
 function fmtElapsed(ms: number) {
   const s = Math.max(0, Math.floor(ms / 1000)), m = Math.floor(s / 60), h = Math.floor(m / 60);
@@ -581,10 +631,22 @@ let sourcePid = 0, lastProc = 0, scroll = 0, input = "", flash = "", flashUntil 
 let state: State = { agent: "agent", msgs: [], working: false, since: null, steps: 0, note: "" };
 const spin = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"; let tick = 0;
 
+// Which agent runs in the pane. The first look waits for the answer; re-checks every 3 s run in the
+// background so the screen never stalls on them.
+let procBusy = false;
 function refreshSource() {
-  if (Date.now() - lastProc < 3000 && source) return;
-  lastProc = Date.now();
-  const p = foreground(target);
+  if (!source) {
+    if (Date.now() - lastProc < 1000) return;
+    lastProc = Date.now(); applyProc(foreground(target)); return;
+  }
+  if (procBusy || Date.now() - lastProc < 3000) return;
+  lastProc = Date.now(); procBusy = true;
+  outOf([REX, "block", "call", "-b", target, "process"]).then((t) => {
+    let f: any = null; try { f = JSON.parse(t).foreground; } catch {}
+    applyProc(f?.pid ? { pid: f.pid, name: f.name || "", argv0: f.argv0 || "", path: f.path || "", script: f.script || "", cwd: f.cwd || "" } : null);
+  }).finally(() => { procBusy = false; });
+}
+function applyProc(p: Proc | null) {
   if (!p) { source = null; state.note = "can't read the agent pane"; return; }
   const k = kindOf(p);
   if (!k) { source = null; sourcePid = 0; state = { ...state, msgs: [], working: false, note: `no Claude, Codex or Antigravity running here (found ${p.argv0 || p.name})` }; return; }
@@ -601,6 +663,7 @@ type Img = { id: number; src: string; png: string; w: number; h: number; name: s
 const imgCache = new Map<string, Img | null>();
 let nextImgId = 4100;
 const transmitted = new Set<number>();
+const converting = new Set<string>();
 function loadImg(src: string): Img | null {
   if (imgCache.has(src)) return imgCache.get(src)!;
   if (!existsSync(src) && recovered.has(src)) { const im = loadImg(recovered.get(src)!); if (im) imgCache.set(src, im); return im; }
@@ -609,9 +672,22 @@ function loadImg(src: string): Img | null {
     const st = statSync(src);
     mkdirSync(THUMBS, { recursive: true });
     const png = join(THUMBS, `${Bun.hash(src + st.mtimeMs).toString(16)}.png`);
-    if (!existsSync(png)) Bun.spawnSync(["sips", "-s", "format", "png", "-Z", "1400", src, "--out", png], { stdout: "ignore", stderr: "ignore" });
-    const info = Bun.spawnSync(["sips", "-g", "pixelWidth", "-g", "pixelHeight", png]).stdout.toString();
-    const w = Number(info.match(/pixelWidth: (\d+)/)?.[1]), h = Number(info.match(/pixelHeight: (\d+)/)?.[1]);
+    if (!existsSync(png)) {
+      // Converting takes a moment; do it in the background and redraw when the photo is ready.
+      if (!converting.has(png)) {
+        converting.add(png);
+        Bun.spawn(["sips", "-s", "format", "png", "-Z", "1400", src, "--out", png], { stdout: "ignore", stderr: "ignore" }).exited
+          .then(() => {
+            converting.delete(png);
+            if (existsSync(png)) imgCache.delete(src); else imgCache.set(src, null); // a failed conversion isn't retried
+            memo.clear(); lastFrame = ""; draw();
+          });
+      }
+      return null;
+    }
+    // Width and height sit in the PNG header (IHDR), bytes 16 to 23.
+    const fd = openSync(png, "r"), hd = Buffer.alloc(24); readSync(fd, hd, 0, 24, 0); closeSync(fd);
+    const w = hd.readUInt32BE(16), h = hd.readUInt32BE(20);
     if (w && h) img = { id: nextImgId++, src, png, w, h, name: src.split("/").pop() || src };
   } catch {}
   if (img) imgCache.set(src, img);
@@ -661,6 +737,44 @@ const LIGHT = {
 // Appearance: "auto" follows the terminal's background colour; /light and /dark pin it.
 const THEME_FILE = join(HOME, ".config", "rex-chat", "theme");
 // Look: "plain" (names, times and text, the default) or "imessage" (bubbles drawn as pictures).
+// Thinking: show the agent's narration, steps and thinking above each reply. Off by default.
+const THINK_FILE = join(HOME, ".config", "rex-chat", "thinking");
+let showThinking = (() => { try { return readFileSync(THINK_FILE, "utf8").trim() === "on"; } catch { return false; } })();
+function setThinking(v: boolean) {
+  showThinking = v; lastFrame = "";
+  flash = v ? "Thinking shown · /thinking or Ctrl+T hides it" : "Thinking hidden"; flashUntil = Date.now() + 2500;
+  try { mkdirSync(join(HOME, ".config", "rex-chat"), { recursive: true }); Bun.write(THINK_FILE, (v ? "on" : "off") + "\n"); } catch {}
+}
+// A turn's work, laid out once per length, width and theme: dim narration (●), italic thinking (✻),
+// and steps, one per line when there are one or two in a row, else a summary.
+const workCache = new WeakMap<Trail, { key: string; lines: string[] }>();
+// `skip` is the entry shown as the reply itself (-1 for none).
+function workLines(tr: Trail, skip: number, width: number): string[] {
+  const key = `${tr.length}|${skip}|${width}|${themeKey()}`;
+  const c = workCache.get(tr);
+  if (c && c.key === key) return c.lines;
+  const out: string[] = [];
+  let steps: string[] = [];
+  const flush = () => {
+    if (steps.length <= 2) for (const st of steps) wrap(st, width - 2).slice(0, 2).forEach((l, i) => out.push(fg(T.sub) + (i ? "  " : "⎿ ") + l + C.reset));
+    else out.push(fg(T.sub) + "⎿ " + clip(stepSummaryOf(steps), width - 2) + C.reset);
+    steps = [];
+  };
+  for (let i = 0; i < tr.length; i++) {
+    const e = tr[i];
+    if (i === skip) continue;
+    if (e.k === "step") { steps.push(e.s); continue; }
+    flush();
+    const ls = prose(e.s).flatMap((l) => wrap(l, width - 2)).map((l) => l.replace(ESC_RE, ""));
+    while (ls.length && !ls[ls.length - 1].trim()) ls.pop();
+    const sty = e.k === "think" ? fg(T.sub) + E + "3m" : fg(T.sub);
+    const mark = e.k === "think" ? "✻ " : "● ";
+    ls.forEach((l, i) => out.push(sty + (i ? "  " : mark) + l + C.reset));
+  }
+  flush();
+  workCache.set(tr, { key, lines: out });
+  return out;
+}
 const STYLE_FILE = join(HOME, ".config", "rex-chat", "style");
 let chatStyle: "plain" | "imessage" = (() => { try { return readFileSync(STYLE_FILE, "utf8").trim() === "imessage" ? "imessage" : "plain"; } catch { return "plain"; } })();
 function setStyle(v: "plain" | "imessage") {
@@ -705,8 +819,15 @@ function bubble(lines: string[], fill: string, ink: string, tail: boolean, side:
 }
 const center = (text: string, w: number) => " ".repeat(Math.max(0, Math.floor((w - vis(text)) / 2))) + text;
 const rightAlign = (text: string, w: number) => " ".repeat(Math.max(0, w - vis(text))) + text;
+const dayStamps = new Map<string, string>();
 function dayStamp(ms: number): string {
-  const d = new Date(ms), now = new Date();
+  const now = new Date(), k = `${Math.floor(ms / 60000)}|${now.toDateString()}`;
+  let v = dayStamps.get(k);
+  if (v === undefined) { if (dayStamps.size > 5000) dayStamps.clear(); v = dayStampOf(ms, now); dayStamps.set(k, v); }
+  return v;
+}
+function dayStampOf(ms: number, now: Date): string {
+  const d = new Date(ms);
   const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   const y = new Date(now); y.setDate(now.getDate() - 1);
   if (d.toDateString() === now.toDateString()) return `Today ${hm}`;
@@ -767,6 +888,8 @@ function drawPreview(W: number, H: number) {
 let canvasMod: any = null;
 try { canvasMod = await import("@napi-rs/canvas"); } catch {}
 let cellW = 0, cellH = 0;
+// Tests run in windows nobody looks at, which never report a cell size: REXCHAT_CELL=8x16 stands in.
+if (TEST && process.env.REXCHAT_CELL) [cellW, cellH] = process.env.REXCHAT_CELL.split("x").map(Number);
 const graphics = () => !!canvasMod && cellW > 0 && process.env.REXCHAT_TEXT !== "1";
 const PX = 3; // images are drawn at 3x the cell size so they stay sharp on Retina screens
 
@@ -871,7 +994,9 @@ async function loadFav(h: string) {
     } catch {}
   }
   favs.set(h, out);
-  memo.clear(); lastFrame = "";
+  // Only messages that mention this site need laying out again.
+  for (const k of memo.keys()) if (k.includes(h)) memo.delete(k);
+  lastFrame = "";
 }
 // The brand colour nudged until it reads on this background; grey icons get the usual link blue.
 function linkColour(c: string | null): string {
@@ -1135,6 +1260,10 @@ const withoutPhotoPaths = (text: string): string => memoize(`np|${text}`, () =>
     const f = p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME);
     return IMAGE_EXT.test(f) && existsSync(f) ? "" : p;
   }).replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim());
+// Only the newest messages are laid out: TAIL to start with, doubling when you scroll near the top
+// of what's laid out. Search lays out everything.
+const TAIL = 12;
+let tailN = TAIL;
 function drawThreadGfx(W: number, H: number): string {
   const plain = chatStyle === "plain";
   // The plain look keeps lines to a readable 110 columns, centred.
@@ -1145,10 +1274,12 @@ function drawThreadGfx(W: number, H: number): string {
   const msgs = state.msgs;
   const live = state.working && msgs.length && msgs[msgs.length - 1].role === "agent" ? msgs[msgs.length - 1] : null;
   pending = pending.filter((p) => !msgs.some((m) => m.role === "user" && (m.at ?? 0) >= p.at - 5000) && Date.now() - p.at < 120000);
-  type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[] };
+  type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[]; trail?: Trail; live?: boolean };
   // Claude logs a stop as a message from you; it isn't one, so it stays out of the thread.
-  const items: Item[] = msgs.filter((m) => m !== live && !(m.role === "user" && /^\[Request interrupted by user/.test(m.text.trim()))).map((m) => ({ role: m.role, text: m.text, at: m.at, steps: m.steps }));
+  const items: Item[] = msgs.filter((m) => m !== live && !(m.role === "user" && /^\[Request interrupted by user/.test(m.text.trim()))).map((m) => ({ role: m.role, text: m.text, at: m.at, steps: m.steps, trail: m.trail }));
   for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
+  // With thinking shown, the turn in progress appears as it happens.
+  if (plain && showThinking && state.working && state.trail?.length) items.push({ role: "agent", text: "", trail: state.trail, live: true });
   const lastUser = items.map((m) => m.role).lastIndexOf("user");
 
   const body: string[] = [];
@@ -1226,7 +1357,10 @@ function drawThreadGfx(W: number, H: number): string {
   };
   const lineMsg: string[] = [];
   const T0 = performance.now();
+  const first = searchMode ? 0 : Math.max(0, items.length - tailN);
+  prevAt = items[first - 1]?.at || 0;
   items.forEach((m, i) => {
+    if (i < first) return;
     const from = body.length;
     try { renderItem(m, i); } finally { const t = plainOf(m); for (let k = from; k < body.length; k++) lineMsg[k] = t; }
   });
@@ -1244,11 +1378,18 @@ function drawThreadGfx(W: number, H: number): string {
         if (rest.length) body.push(fg(T.sub) + rightAlign(`▸ ${clip(attachLabel(rest), inner - 4)} `, inner) + C.reset);
         pushPlain(userLines(text, Math.max(16, Math.floor(inner * 0.8)) - 2), "right");
       } else {
-        body.push(label(state.agent, T.orange, m.at));
+        body.push(label(state.agent, T.orange, m.at, m.live ? "working" : ""));
+        if (showThinking && m.trail?.length) {
+          // Everything but the final reply; a turn in progress shows all of it.
+          const wl = workLines(m.trail, m.live ? -1 : m.trail.map((e) => e.k).lastIndexOf("note"), inner - 4);
+          for (const l of wl) body.push("  " + l);
+          if (m.live) return;
+          if (wl.length) body.push("");
+        }
         const shown = agentPhotos(m.text);
         pushPlain(agentLines(shown.length ? withoutPhotoPaths(m.text) : m.text, inner - 2), "left");
         if (shown.length) { body.push(""); pushPhotos(shown, "left"); }
-        if (!next || next.role !== "agent") pushSteps(m);
+        if (!showThinking && (!next || next.role !== "agent")) pushSteps(m);
       }
       return;
     }
@@ -1389,7 +1530,7 @@ function drawThreadGfx(W: number, H: number): string {
       // Phones get the short form; the latest step only fits on a wider screen.
       const note = W < 70 ? "" : lastStep || (live ? (live.text.split("\n").find((l) => l.trim()) || "") : "");
       st = fg(T.blue) + `${spin[tick % spin.length]} Working${el ? " · " + el : ""}${state.steps ? ` · ${state.steps} step${state.steps === 1 ? "" : "s"}` : ""}` + C.reset + (note ? "  " + fg(T.sub) + note + C.reset : "");
-    } else st = prompt ? fg(T.orange) + "● Waiting for your answer" + C.reset : fg(T.sub) + "● Ready" + C.reset;
+    } else st = prompt ? fg(T.orange) + "● Waiting for your answer" + C.reset : agentError ? fg(T.red) + "● " + clip(`${state.agent}: ${agentError}`, inner - 4) + C.reset : fg(T.sub) + "● Ready" + C.reset;
     if (W < 70 && (prompt || state.note)) st += "  " + fg(T.orange) + (prompt ? "needs you" : state.note) + C.reset;
     if (flash && Date.now() < flashUntil) st += "  " + fg(T.orange) + flash + C.reset;
     // A tappable stop at the right end while the agent works (phones have no Ctrl+C).
@@ -1398,7 +1539,7 @@ function drawThreadGfx(W: number, H: number): string {
     if (stopLab) st += " ".repeat(Math.max(2, inner - vis(st) - stopLab.length)) + fg(T.red) + stopLab + C.reset;
     // Laid out like Claude Code's own: status, the input between two lines, then key hints.
     const rule = fg(T.hair) + "─".repeat(inner) + C.reset;
-    const keys = state.working ? (W < 60 ? "Ctrl+C stops · Esc terminal" : "Ctrl+C stops · / commands · Esc terminal") : W < 60 ? "/ commands · Esc terminal" : "/ commands · Ctrl+F search · Esc terminal";
+    const keys = state.working ? (W < 60 ? "Ctrl+C stops · Esc terminal" : "Ctrl+C stops · / commands · Esc terminal") : W < 60 ? "/ commands · Esc terminal" : W < 90 ? "/ commands · Ctrl+F search · Esc terminal" : `/ commands · Ctrl+T ${showThinking ? "hide" : "show"} thinking · Ctrl+F search · Esc terminal`;
     bar.unshift("", st, rule);
     bar.push(rule, "", "  " + fg(T.sub) + clip(keys, inner - 2) + C.reset);
     barRows = bar.length;
@@ -1409,6 +1550,8 @@ function drawThreadGfx(W: number, H: number): string {
   const footer = chipRows.length + barRows;
   const avail = Math.max(1, H - (top + footer + BOTTOM));
   const maxScroll = Math.max(0, body.length - avail);
+  if (first > 0 && scroll + avail * 2 > body.length) { tailN *= 2; return drawThreadGfx(W, H); }
+  if (!scroll && !searchMode) tailN = TAIL;
   // Search: find matching lines (newest first) and scroll the current one into the middle.
   if (searchMode && search.q) {
     const q = search.q.toLowerCase();
@@ -1525,7 +1668,7 @@ function draw() {
   lastCursor = cur;
   // Synchronized update: Rex shows the whole frame at once, so nothing flickers mid-draw.
   process.stdout.write("\x1b[?2026h" + body + (body && ov ? ov : "") + cur + "\x1b[?2026l");
-  if (PROF) require("fs").appendFileSync(PROF, `draw ${(performance.now() - t0).toFixed(1)}ms ${body.length}b\n`);
+  if (PROF) require("fs").appendFileSync(PROF, `draw ${(performance.now() - t0).toFixed(1)}ms ${body.length}b sends=${(body.match(/a=t,/g) || []).length}\n`);
 }
 
 function drawThread(W: number, H: number): string {
@@ -1548,13 +1691,16 @@ function drawThread(W: number, H: number): string {
   const cards: Card[] = [];
   lastPhotos = [];
   let prevAt = 0;
+  const first = searchMode ? 0 : Math.max(0, items.length - tailN);
+  prevAt = items[first - 1]?.at || 0;
   items.forEach((m, i) => {
+    if (i < first) return;
     const next = items[i + 1], prev = items[i - 1];
     if (m.at && (!prevAt || m.at - prevAt > 15 * 60 * 1000)) { body.push(""); body.push(fg(T.sub) + center(dayStamp(m.at), inner) + C.reset); }
     if (m.at) prevAt = m.at;
     if (prev && prev.role !== m.role) body.push("");
     if (m.role === "user") {
-      const { text, files } = splitAttachments(m.text);
+      const { text, files } = splitMemo(m.text);
       const imgs = files.filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
       const rest = files.filter((f) => !imgs.some((g) => g.src === f.path));
       if (imgs.length) {
@@ -1571,7 +1717,7 @@ function drawThread(W: number, H: number): string {
       }
       if (rest.length) body.push(...bubble([attachLabel(rest)], T.chip, T.text, false, "right", inner));
       const lines: string[] = [];
-      if (text) for (const l of text.split("\n")) lines.push(...wrap(l, bubbleText));
+      if (text) lines.push(...memoize(`tu|${bubbleText}|${text}`, () => text.split("\n").flatMap((l) => wrap(l, bubbleText))));
       if (lines.length) body.push(...bubble(lines, T.blue, T.onBlue, !next || next.role !== "user", "right", inner));
       if (i === lastUser) {
         const agentAfter = items.slice(i + 1).some((x) => x.role === "agent");
@@ -1579,8 +1725,7 @@ function drawThread(W: number, H: number): string {
         body.push(fg(T.sub) + rightAlign(receipt + " ", inner) + C.reset);
       }
     } else {
-      const lines: string[] = [];
-      for (const l of prose(m.text)) lines.push(...wrap(l, bubbleText));
+      const lines: string[] = [...memoize(`ta|${themeKey()}|${bubbleText}|${m.text}`, () => prose(m.text).flatMap((l) => wrap(l, bubbleText)))];
       while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
       body.push(...bubble(lines.length ? lines : [""], T.gray, T.text, !next || next.role !== "agent", "left", 1));
     }
@@ -1624,6 +1769,8 @@ function drawThread(W: number, H: number): string {
   const BOTTOM = W < 70 ? 3 : 1;
   const avail = Math.max(1, H - (nav.length + bar.length + BOTTOM));
   const maxScroll = Math.max(0, body.length - avail);
+  if (first > 0 && scroll + avail * 2 > body.length) { tailN *= 2; return drawThread(W, H); }
+  if (!scroll && !searchMode) tailN = TAIL;
   scroll = Math.min(scroll, maxScroll);
   const end = body.length - scroll, start = Math.max(0, end - avail);
   const view = body.slice(start, end);
@@ -1659,6 +1806,8 @@ function send(text: string) {
   if (!attached.length && /^\/(code|terminal|exit-chat)$/.test(text.trim())) return quit();
   const th = text.trim().match(/^\/(light|dark|auto)$/);
   if (!attached.length && th) { setTheme(th[1] as any); flash = `Appearance: ${th[1]}`; flashUntil = Date.now() + 2500; return; }
+  const thk = text.trim().match(/^\/thinking(?:\s+(on|off))?$/);
+  if (!attached.length && thk) { setThinking(thk[1] ? thk[1] === "on" : !showThinking); return; }
   const sty = text.trim().match(/^\/(plain|imessage)$/);
   if (!attached.length && sty) { setStyle(sty[1] as any); flash = sty[1] === "plain" ? "Plain look" : "iMessage look"; flashUntil = Date.now() + 2500; return; }
   // Attachments go first as escaped paths, the way a terminal drop would type them.
@@ -1668,11 +1817,16 @@ function send(text: string) {
   if (full.includes("\n")) full = "\x1b[200~" + full + "\x1b[201~";
   attached = [] as any;
   // Clear anything left in the agent's own input (an interrupted message comes back there).
-  rexRun(["send-key", "-b", target, "ctrl+u"]);
+  // The message shows at once; typing it into the agent happens in the background.
   // Codex treats an Enter that lands right after pasted text as part of the paste; give it a beat.
-  const ok = rexRun(["send", "-b", target, "--", full]) && (Bun.sleepSync(350), rexRun(["send-key", "-b", target, "enter"]));
-  if (ok) pending.push({ text: full.replace(/\x1b\[20[01]~/g, ""), at: Date.now() });
-  else { flash = "Couldn't send to the agent pane"; flashUntil = Date.now() + 4000; }
+  const item = { text: full.replace(/\x1b\[20[01]~/g, ""), at: Date.now() };
+  pending.push(item);
+  rexSeq([["send-key", "-b", target, "ctrl+u"], ["send", "-b", target, "--", full], 350, ["send-key", "-b", target, "enter"]]).then((ok) => {
+    if (ok) return;
+    pending = pending.filter((x) => x !== item);
+    if (!input) input = text;
+    flash = "Couldn't send to the agent pane"; flashUntil = Date.now() + 4000; lastFrame = ""; draw();
+  });
   scroll = 0;
 }
 
@@ -1728,9 +1882,8 @@ function quit() {
 // ----- your draft follows you between the terminal and chat mode -----
 // Read what's typed in the agent's input line (Claude "❯", Codex "›"). Text that arrives already
 // styled is the agent's grey suggestion, not something you typed.
-function agentDraft(): { text: string; lines: number } {
-  const r = Bun.spawnSync([REX, "capture", "-b", target, "--format", "vt", "--trim"], { stdout: "pipe", stderr: "ignore" });
-  const rows = r.stdout.toString().replace(/\r/g, "").split("\n").slice(-12);
+function agentDraft(vt: string): { text: string; lines: number } {
+  const rows = vt.replace(/\r/g, "").split("\n").slice(-12);
   for (let i = rows.length - 1; i >= 0; i--) {
     const m = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "").match(/^[❯›][  ](.*)$/);
     if (!m) continue;
@@ -1742,11 +1895,14 @@ function agentDraft(): { text: string; lines: number } {
   }
   return { text: "", lines: 0 };
 }
-function takeDraft() {
-  const d = agentDraft();
-  if (!d.text) return;
-  input = d.text;
-  for (let k = 0; k < d.lines; k++) { rexRun(["send-key", "-b", target, "ctrl+u"]); if (k < d.lines - 1) rexRun(["send-key", "-b", target, "backspace"]); }
+async function takeDraft() {
+  if (TEST) return;
+  const d = agentDraft(await outOf([REX, "capture", "-b", target, "--format", "vt", "--trim"]));
+  if (!d.text || input) return;
+  input = d.text; lastFrame = ""; draw();
+  const keys: string[][] = [];
+  for (let k = 0; k < d.lines; k++) { keys.push(["send-key", "-b", target, "ctrl+u"]); if (k < d.lines - 1) keys.push(["send-key", "-b", target, "backspace"]); }
+  rexSeq(keys);
 }
 let draftReturned = false;
 function returnDraft() {
@@ -1803,7 +1959,11 @@ process.stdin.on("data", (d: Buffer) => {
       applyTheme(); s = s.slice(osc[0].length); continue;
     }
     const cell = s.match(/^\x1b\[6;(\d+);(\d+)t/);
-    if (cell) { cellH = +cell[1]; cellW = +cell[2]; pics.clear(); picSent.clear(); lastFrame = ""; s = s.slice(cell[0].length); continue; }
+    if (cell) {
+      // Rex answers this at start and after every resize; only a new cell size makes pictures stale.
+      if (+cell[1] !== cellH || +cell[2] !== cellW) { cellH = +cell[1]; cellW = +cell[2]; pics.clear(); picSent.clear(); lastFrame = ""; }
+      s = s.slice(cell[0].length); continue;
+    }
     // Focus reports: notifications only go out while you're looking at another tab.
     if (s.startsWith("\x1b[I") || s.startsWith("\x1b[O")) { focused = s[2] === "I"; s = s.slice(3); continue; }
     const mouse = s.match(/^\x1b\[<(\d+);(\d+);(\d+)([Mm])/);
@@ -1833,6 +1993,7 @@ process.stdin.on("data", (d: Buffer) => {
     if (preview) { if (ch === "\r" || ch === "q" || ch === " ") preview = null; continue; }
     if (ch === "\x0f") { if (lastPhotos.length) preview = { imgs: lastPhotos, idx: 0 }; continue; }
     if (ch === "\x06") { searchMode = !searchMode; search.q = ""; search.idx = 0; continue; }
+    if (ch === "\x14") { setThinking(!showThinking); continue; }
     if (searchMode) {
       if (ch === "\r") { search.idx++; search.jump = true; }
       else if (ch === "\x7f" || ch === "\b") { search.q = [...search.q].slice(0, -1).join(""); search.idx = 0; search.jump = true; }
@@ -1940,12 +2101,25 @@ function readSuggestion(vt: string): string {
   }
   return "";
 }
+let agentError = "";
+function codexError(screen: string): string {
+  const rows = screen.split("\n").slice(-20);
+  const i = rows.map((r) => r.trimStart().startsWith("■ ")).lastIndexOf(true);
+  if (i < 0) return "";
+  let e = rows[i].trim().slice(2);
+  for (let k = i + 1; k < rows.length && rows[k].trim() && !/^[›❯]/.test(rows[k].trim()); k++) e += " " + rows[k].trim();
+  const m = e.match(/"message":"((?:[^"\\]|\\.)*)"/);
+  return short((m ? m[1].replace(/\\"/g, '"') : e).replace(/\s+/g, " "), 160);
+}
 function pollPrompt() {
   if (capBusy || Date.now() - lastCap < 900 || !target) return;
   capBusy = true; lastCap = Date.now();
   const pr = Bun.spawn([REX, "capture", "-b", target, "--format", "vt", "--trim"], { stdout: "pipe", stderr: "ignore" });
   new Response(pr.stdout).text().then((vt) => {
     const t = vt.replace(/\r/g, "").replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ");
+    // Codex shows a failed request ("■ …") on screen only; it never reaches the transcript.
+    const err = state.agent === "Codex" ? codexError(t) : "";
+    if (err !== agentError) { agentError = err; lastFrame = ""; draw(); }
     const sg = readSuggestion(vt);
     if (sg !== suggestion) { suggestion = sg; lastFrame = ""; }
     const np = Date.now() < promptHold ? null : parsePrompt(t);
@@ -1960,15 +2134,13 @@ function pollPrompt() {
 function choosePrompt(k: number) {
   if (!prompt) return;
   const d = k - prompt.cur;
-  for (const key of [...Array(Math.abs(d)).fill(d > 0 ? "down" : "up"), "enter"]) rexRun(["send-key", "-b", target, key]);
+  rexSeq([...Array(Math.abs(d)).fill(d > 0 ? "down" : "up"), "enter"].map((key) => ["send-key", "-b", target, key]));
   flash = `Chose: ${short(prompt.options[k].label, 50)}`; flashUntil = Date.now() + 2000;
   prompt = null; promptHold = Date.now() + 1200; lastFrame = "";
 }
 function stopAgent() {
-  rexRun(["send-key", "-b", target, "escape"]);
   // The agent puts the interrupted message back in its own input; bring it back here instead.
-  Bun.sleepSync(300);
-  rexRun(["send-key", "-b", target, "ctrl+u"]);
+  rexSeq([["send-key", "-b", target, "escape"], 300, ["send-key", "-b", target, "ctrl+u"]]);
   const mine = [...state.msgs].reverse().find((m) => m.role === "user");
   if (!input && mine && state.since && (mine.at ?? 0) >= state.since - 2000) input = splitAttachments(mine.text).text;
   flash = "Stopped"; flashUntil = Date.now() + 2000;
@@ -1993,7 +2165,7 @@ const CODEX_CMDS: [string, string][] = [
   ["/model", "pick the model"], ["/approvals", "change approval mode"], ["/new", "start a new conversation"], ["/compact", "summarize the conversation"],
   ["/diff", "show the git diff"], ["/review", "review changes"], ["/status", "show session status"], ["/init", "write an AGENTS.md"], ["/mention", "mention a file"],
 ];
-const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/imessage", "chat mode: iMessage bubbles"], ["/code", "leave chat mode"]];
+const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/imessage", "chat mode: iMessage bubbles"], ["/thinking", "chat mode: show or hide thinking and steps (Ctrl+T)"], ["/code", "leave chat mode"]];
 function frontDesc(file: string): string {
   try {
     const lines = readFileSync(file, "utf8").split("\n");
@@ -2104,7 +2276,7 @@ function clickText(x: number, y: number): boolean {
   return false;
 }
 function openLink(url: string) {
-  rexRun(["open", url]);
+  rexSeq([["open", url]]);
   flash = `Opening ${short(url, 50)}`; flashUntil = Date.now() + 2000;
 }
 function onMouse(b: number, x: number, y: number, press: boolean) {
@@ -2203,6 +2375,6 @@ function loop() {
   wasWorking = state.working;
   try { draw(); } catch (e) { survive(e); }
 }
-try { takeDraft(); } catch {}
+takeDraft().catch(() => {});
 loop();
 setInterval(loop, 400);
