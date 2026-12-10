@@ -1177,7 +1177,8 @@ function drawThreadGfx(W: number, H: number): string {
     const left = `${C.bold}${state.agent}${C.reset}${fg(T.sub)} · chat${C.reset}` + (prompt || state.note ? `  ${fg(T.orange)}${prompt ? "needs you" : state.note}${C.reset}` : "");
     const keys = inner >= 70 ? "Esc terminal · / commands · Ctrl+F search" : inner >= 40 ? "Esc terminal" : "";
     nav.length = 0;
-    nav.push(clip(left + " ".repeat(Math.max(1, inner - vis(left) - keys.length)) + fg(T.sub) + keys + C.reset, inner));
+    // On a phone, Rex's own title bar already names the agent; the thread gets the row.
+    if (W >= 70) nav.push(clip(left + " ".repeat(Math.max(1, inner - vis(left) - keys.length)) + fg(T.sub) + keys + C.reset, inner));
   }
 
   // Compose bar: "+" button, rounded field (picture) and the typed text on top.
@@ -1186,7 +1187,7 @@ function drawThreadGfx(W: number, H: number): string {
   const shown = inLines.slice(-5);
   const canSend = !!(input.trim() || attached.length);
   const mode: "send" | "stop" | "mic" = canSend ? "send" : state.working ? "stop" : "mic";
-  const barRows = shown.length + (plain ? 3 : 2);
+  const barRows = shown.length + 2;
   const bar: string[] = [];
   const chipRows: string[] = [];
   // Photos waiting to be sent show as thumbnail cards above the field; other files as chips.
@@ -1227,12 +1228,12 @@ function drawThreadGfx(W: number, H: number): string {
       const note = lastStep || (live ? (live.text.split("\n").find((l) => l.trim()) || "") : "");
       st = fg(T.blue) + `${spin[tick % spin.length]} Working${el ? " · " + el : ""}${state.steps ? ` · ${state.steps} step${state.steps === 1 ? "" : "s"}` : ""}` + C.reset + (note ? "  " + fg(T.sub) + note + C.reset : "");
     } else st = fg(T.sub) + "● Ready" + C.reset;
+    if (W < 70 && (prompt || state.note)) st += "  " + fg(T.orange) + (prompt ? "needs you" : state.note) + C.reset;
     if (flash && Date.now() < flashUntil) st += "  " + fg(T.orange) + flash + C.reset;
     bar.unshift(fg(T.hair) + "─".repeat(inner) + C.reset, clip(st, inner));
-  } else bar.unshift(""); // the field's picture reaches half a row above and below the text
-  bar.push("");
+  } else { bar.unshift(""); bar.push(""); } // the field's picture reaches half a row above and below the text
 
-  const BOTTOM = W < 70 ? 2 : 0;
+  const BOTTOM = W < 70 && !plain ? 2 : 0;
   const top = nav.length;
   const footer = chipRows.length + barRows;
   const avail = Math.max(1, H - (top + footer + BOTTOM));
@@ -1305,7 +1306,7 @@ function drawThreadGfx(W: number, H: number): string {
   }
   placedLast.clear(); placedNow.clear(); pidCount.clear();
   out = frameText + (out !== lastImg ? ((lastImg = out), "\x1b_Ga=d,d=a,q=2\x1b\\" + out) : "");
-  const inputRow = rows.length - 1;
+  const inputRow = plain ? rows.length : rows.length - 1;
   const inputCol = margin + ind + 1 + (input ? vis(shown[shown.length - 1]) : 0);
   return out + `${E}${inputRow};${inputCol}H${E}?25h`;
 }
