@@ -4,7 +4,8 @@
 -- https://github.com/gabeperez/rex-chat
 local HOME = os.getenv("HOME")
 local VIEWER = os.getenv("REXCHAT_BIN") or (HOME .. "/.local/bin/rexchat")
--- The chat pane is labelled CHAT_LABEL (Rex's iPhone composer shows it as "Message Chat").
+-- The chat pane takes the agent's label so the sidebar name stays the same; CHAT_LABEL is the fallback.
+-- Rex's iPhone composer shows the label as "Message <label>".
 -- The hidden agent carries the link: its label becomes "chat-hidden:<chat block>|<old label>",
 -- so rescue only ever touches panes chat mode hid.
 local CHAT_LABEL = "Chat"
@@ -90,7 +91,7 @@ local function chat_on(sid, agent_id, agent_label)
     session_id = sid, anchor_id = agent_id, direction = "horizontal", side = "after", focus = false,
     layout = { block = {
       flavor = "com.superlogical.terminal.shell",
-      label = CHAT_LABEL,
+      label = (agent_label ~= nil and agent_label ~= "") and agent_label or CHAT_LABEL,
       options = { command = { VIEWER, "view", "--target", agent_id }, exit = { on_completion = true } },
     } },
   })

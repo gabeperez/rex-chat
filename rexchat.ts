@@ -583,7 +583,7 @@ function draw() {
   // Paint every row on the app background; resets fall back to it instead of the terminal's.
   const rows = [...nav, ...view, ...bar];
   const paint = (r: string) => BASE + pad + r.split(C.reset).join(C.reset + BASE);
-  let out = `\x1b]0;${state.agent}\x07`;
+  let out = `\x1b]0;${agentTitle || state.agent}\x07`;
   rows.forEach((r, i) => { out += `${E}${i + 1};1H${BASE}${E}2K${paint(r)}`; });
   for (let i = rows.length; i < H; i++) out += `${E}${i + 1};1H${BASE}${E}2K`;
   const inputRow = rows.length - 1;
@@ -678,8 +678,21 @@ process.stdout.on("resize", draw);
 process.on("SIGTERM", bye);
 process.on("SIGHUP", bye);
 
+// Mirror the agent pane's title (the task name Claude sets) so the sidebar entry doesn't change.
+let agentTitle = "", titleAt = 0;
+function refreshTitle() {
+  if (Date.now() - titleAt < 2000) return;
+  titleAt = Date.now();
+  try {
+    const r = Bun.spawnSync([REX, "block", "call", "-b", target, "title"]);
+    const t = JSON.parse(r.stdout.toString() || "{}").title;
+    if (typeof t === "string") agentTitle = t;
+  } catch {}
+}
+
 function loop() {
   tick++;
+  refreshTitle();
   try {
     refreshSource();
     if (source) state = source.poll();

@@ -63,9 +63,17 @@ mkdir -p "$SHARE" "$BIN" "$REXCONF"
 cp "$SRC/rexchat.ts" "$SRC/chat-hook.sh" "$SHARE/"
 chmod +x "$SHARE/chat-hook.sh"
 BUN=$(command -v bun)
+# The viewer runs under the agent's program name (claude, codex, agy) so Rex's
+# sidebar keeps showing that agent's icon instead of bun's.
 cat > "$BIN/rexchat" <<EOF
-#!/bin/sh
-exec "$BUN" "$SHARE/rexchat.ts" "\$@"
+#!/bin/zsh
+name=rexchat
+args=("\$@"); i=\${args[(i)--target]}; t=\${args[i+1]}
+if [[ -n \$t ]]; then
+  n=\$(rex block call -b "\$t" process 2>/dev/null | jq -r '.foreground.argv0 // empty' 2>/dev/null)
+  [[ -n \$n ]] && name=\${n:t}
+fi
+exec -a "\$name" "$BUN" "$SHARE/rexchat.ts" "\$@"
 EOF
 chmod +x "$BIN/rexchat"
 cp "$SRC/chatmode.lua" "$REXCONF/chatmode.lua"
