@@ -52,6 +52,8 @@ The thread shows one reply per turn. Each message has its sender and time above 
 
 Photos the agent names by path in a reply show under it. Several photos show as a row of thumbnails. Tapping one opens that photo in the device's own viewer (Quick Look on iPhone, Preview on a Mac); Ctrl+O opens the built-in viewer instead, and it takes over if the device can't open them. When the agent suggests a next prompt, it shows in the empty input; Tab or a tap fills it in.
 
+Messages, yours and the agent's, are formatted from Markdown: bold, italics, strikethrough, inline code, lists, checklists, quotes, code blocks and tables.
+
 Links show in the site's own colour with its icon in front; tap one to open it on the device you're using. The icon comes from the linked site itself and is cached for 30 days.
 
 Type `/imessage` for the iMessage look (bubbles, read receipts, a typing bubble) and `/plain` to go back; the choice is remembered. Type `/light`, `/dark` or `/auto` to pick the appearance; auto follows the terminal's background.

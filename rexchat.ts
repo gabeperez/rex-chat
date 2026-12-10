@@ -1119,7 +1119,8 @@ function agentLines(text: string, width: number): string[] {
   });
 }
 function userLines(text: string, width: number): string[] {
-  return memoize(`u|${width}|${text}`, () => { const out: string[] = []; if (text) for (const l of text.split("\n")) out.push(...wrap(l, width)); return out; });
+  // Your messages get the same Markdown formatting as the agent's (lists, bold, code, links).
+  return memoize(`u|${themeKey()}|${width}|${text}`, () => { const out: string[] = []; if (text) for (const l of prose(text)) out.push(...wrap(l, width)); return out; });
 }
 const plainOf = (m: { role: Role; text: string }) => memoize(`p|${m.role}|${m.text}`, () => m.role === "user" ? splitAttachments(m.text).text : prose(m.text).join("\n").replace(ESC_RE, "").replace(/[\u0002\u0004]/g, ""));
 const splitMemo = (text: string) => memoize(`s|${text}`, () => splitAttachments(text));
