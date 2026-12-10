@@ -48,9 +48,9 @@ cd rex-chat
 
 Type in the chat view and press Enter to send to the agent. PgUp and PgDn scroll.
 
-The thread shows one reply per turn. Each message has its sender and time above it: yours sit on the right, the agent's on the left. A status line above the input shows whether the agent is working, with the time elapsed, the step count and its latest step. Photos you attach show as thumbnails above the input before you send and as cards in the thread after. Click one (or press Ctrl+O) for a full-screen preview, then page with ← → or a tap on either side. Other files show as one line, such as `▸ 📄 1 file · 1.4 MB`.
+The thread shows one reply per turn. Each message has its sender and time above it: yours sit on the right, the agent's on the left. A status line above the input shows whether the agent is working, with the time elapsed, the step count and its latest step. Photos you attach show as thumbnails above the input before you send and as cards in the thread after. Click one to open it in the device's own viewer. Other files show as one line, such as `▸ 📄 1 file · 1.4 MB`.
 
-Photos the agent names by path in a reply show under it. In the full-screen viewer, swipe up for the next photo and down to go back or close (taps work too, but on a phone they also open the keyboard). When the agent suggests a next prompt, it shows in the empty input; Tab or a tap fills it in.
+Photos the agent names by path in a reply show under it. Tapping a photo opens it in the device's own viewer (Quick Look on iPhone, Preview on a Mac), with the rest of the set alongside; Ctrl+O opens the built-in viewer instead, and it takes over if the device can't open them. When the agent suggests a next prompt, it shows in the empty input; Tab or a tap fills it in.
 
 Links show in the site's own colour with its icon in front; tap one to open it on the device you're using. The icon comes from the linked site itself and is cached for 30 days.
 

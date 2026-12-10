@@ -2110,7 +2110,16 @@ function onMouse(b: number, x: number, y: number, press: boolean) {
   if (act) { act.fn(); lastFrame = ""; return; }
   if (clickText(x, y)) return;
   const h = hits.find((h) => y >= h.r0 && y <= h.r1 && x >= h.c0 && x <= h.c1);
-  if (h) preview = { imgs: h.imgs, idx: 0 };
+  if (h) openPhotos(h.imgs);
+}
+// Photos open in the device's own viewer (Quick Look on iPhone, Preview on a Mac): rex open
+// copies the files to whichever device is showing this pane. Ctrl+O keeps the built-in viewer.
+function openPhotos(imgs: Img[]) {
+  const files = imgs.map((im) => (existsSync(im.src) ? im.src : im.png)).filter((f) => existsSync(f));
+  if (!files.length) return;
+  const pr = Bun.spawn([REX, "open", ...files], { stdout: "ignore", stderr: "pipe" });
+  flash = files.length > 1 ? `Opening ${files.length} photos…` : "Opening photo…"; flashUntil = Date.now() + 2500;
+  pr.exited.then((code) => { if (code) { preview = { imgs, idx: 0 }; flash = ""; lastFrame = ""; draw(); } }).catch(() => {});
 }
 process.on("SIGTERM", bye);
 process.on("SIGHUP", bye);
