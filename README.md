@@ -76,3 +76,9 @@ These are internal formats, so an agent update can break a reader. If a chat vie
 ## License
 
 MIT
+
+### How it's drawn
+
+Rex supports the kitty graphics protocol, including images placed behind text. Chat mode uses that to draw the bubbles, the top bar, the compose field and photo stacks as smooth images, and puts every word on top as ordinary terminal text, so you can still select and copy anything. Photos you send show as rounded cards; several stack up, and a sideways swipe over a stack flips through it. Click a stack (or press Ctrl+O) for a full-screen viewer, where swiping pages through the photos.
+
+The images are drawn with [@napi-rs/canvas](https://github.com/Brooooooklyn/canvas), which `install.sh` installs. If it's missing, or the terminal doesn't report its cell size, chat mode falls back to drawing bubbles with text characters. Set `REXCHAT_TEXT=1` to force that.

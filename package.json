@@ -1,0 +1,8 @@
+{
+  "name": "rex-chat",
+  "private": true,
+  "description": "Chat mode for Rex",
+  "dependencies": {
+    "@napi-rs/canvas": "^1.2.1"
+  }
+}

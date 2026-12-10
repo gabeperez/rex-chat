@@ -563,18 +563,357 @@ function drawPreview(W: number, H: number) {
   const row = 3 + Math.floor((H - 5 - box.rows) / 2), col = 1 + Math.floor((W - box.cols) / 2);
   const rows = [head, ""];
   while (rows.length < H - 1) rows.push("");
-  const nav = pv.imgs.length > 1 ? "← → or tap a side to page · " : "";
-  rows[H - 2] = fg(T.sub) + center(`${img.name} · ${nav}Esc or tap the middle to close`, W - 2) + C.reset;
+  const hint = pv.imgs.length > 1 ? (W < 70 ? "Swipe to page · Esc closes" : "Swipe or ← → to page · Esc or click the middle closes") : W < 70 ? "Esc closes" : "Esc or click closes";
+  rows[H - 2] = fg(T.sub) + center(clip(hint, W - 4), W - 2) + C.reset;
   let out = paintFrame(rows, 1, agentTitle || state.agent, H);
   out += CLEAR_IMAGES + transmit(img) + place(img, row, col, box.cols, box.rows, 0, 9);
   hits = [];
-  return out + `${E}${H};1H`;
+  placedLast.clear();
+  return out + `${E}?25l`;
 }
+
+
+// ---------- graphics layer ----------
+// Rex draws kitty-protocol images, including images placed *behind* text (z < 0). So bubbles,
+// the navigation bar, the compose field and photo stacks are drawn as smooth images underneath,
+// while every word stays real terminal text that you can select and copy. Without the canvas
+// library or a reported cell size, the plain text renderer is used instead.
+let canvasMod: any = null;
+try { canvasMod = await import("@napi-rs/canvas"); } catch {}
+let cellW = 0, cellH = 0;
+const graphics = () => !!canvasMod && cellW > 0 && process.env.REXCHAT_TEXT !== "1";
+const PX = 3; // images are drawn at 3x the cell size so they stay sharp on Retina screens
+
+type Pic = { id: number; b64: string };
+const pics = new Map<string, Pic>();
+let picId = 6000;
+const picSent = new Set<number>();
+// Each placement is keyed "image id:placement id" so one image can be shown in several places.
+let placedLast = new Set<string>(), placedNow = new Set<string>();
+const pidCount = new Map<number, number>();
+function makePic(key: string, w: number, h: number, paint: (g: any, W: number, H: number) => void): Pic {
+  let pc = pics.get(key);
+  if (pc) return pc;
+  const c = canvasMod.createCanvas(Math.max(1, Math.round(w * PX)), Math.max(1, Math.round(h * PX)));
+  const g = c.getContext("2d");
+  g.scale(PX, PX);
+  try { paint(g, w, h); } catch (e: any) { try { require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `${new Date().toISOString()} ${key}: ${e?.stack || e}\n`); } catch {} }
+  pc = { id: picId++, b64: Buffer.from(c.toBuffer("image/png")).toString("base64") };
+  if (process.env.REXCHAT_DEBUG || existsSync(join(HOME, ".local/state/rex-chat/debug"))) { try { require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `${key} id=${pc.id} ${Math.round(w * PX)}x${Math.round(h * PX)} ${pc.b64.length}b\n`); require("fs").writeFileSync(join(HOME, ".local/state/rex-chat", `pic-${pc.id}.png`), Buffer.from(pc.b64, "base64")); } catch {} }
+  pics.set(key, pc);
+  return pc;
+}
+function sendPic(pc: Pic): string {
+  if (picSent.has(pc.id)) return "";
+  picSent.add(pc.id);
+  let out = "";
+  for (let i = 0; i < pc.b64.length; i += 4096) {
+    const more = i + 4096 < pc.b64.length ? 1 : 0;
+    out += i === 0 ? `\x1b_Gf=100,a=t,i=${pc.id},q=2,m=${more};${pc.b64.slice(i, i + 4096)}\x1b\\` : `\x1b_Gm=${more};${pc.b64.slice(i, i + 4096)}\x1b\\`;
+  }
+  return out;
+}
+// Place a picture that spans `rows` x `cols` cells starting at body row `row`, showing only the
+// rows between `from` and `to` (screen-clipped), behind text.
+function putPic(pc: Pic, screenRow: number, col: number, cols: number, rows: number, from: number, to: number, z = -1): string {
+  if (to <= from) return "";
+  const pid = (pidCount.get(pc.id) ?? 0) + 1;
+  pidCount.set(pc.id, pid);
+  placedNow.add(`${pc.id}:${pid}`);
+  // Source crop in image pixels.
+  const ih = rows * cellH * PX, y = Math.round((from / rows) * ih), h = Math.round(((to - from) / rows) * ih);
+  return sendPic(pc) + `${E}${screenRow + from};${col}H\x1b_Ga=p,i=${pc.id},p=${pid},x=0,y=${y},w=${Math.round(cols * cellW * PX)},h=${h},c=${cols},r=${to - from},C=1,z=${z},q=2\x1b\\`;
+}
+function retirePlacements(): string {
+  let out = "";
+  for (const k of placedLast) if (!placedNow.has(k)) { const [i, p] = k.split(":"); out += `\x1b_Ga=d,d=i,i=${i},p=${p},q=2\x1b\\`; }
+  placedLast = placedNow; placedNow = new Set(); pidCount.clear();
+  return out;
+}
+const hex = (c: string) => "#" + c.split(";").map((n) => Number(n).toString(16).padStart(2, "0")).join("");
+
+// iMessage bubble: text rows plus half a row of padding above and below; a tail on the last
+// bubble of a run. The picture spans n+2 rows; consecutive bubbles start n+1 rows apart.
+function bubblePic(textCols: number, n: number, fill: string, side: "left" | "right", tail: boolean): { pc: Pic; cols: number; textOff: number } {
+  const cols = textCols + 5, W = cols * cellW, H = (n + 2) * cellH;
+  const tailRoom = cellW;
+  const pad = 12;
+  const textX0 = (side === "left" ? 1 : 0) * tailRoom + 2 * cellW;
+  const x0 = textX0 - pad, x1 = textX0 + textCols * cellW + pad;
+  const y0 = cellH * 0.5, y1 = cellH * (n + 1.5) - 2;
+  const pc = makePic(`b|${textCols}|${n}|${fill}|${side}|${tail}|${cellW}x${cellH}`, W, H, (g) => {
+    g.fillStyle = hex(fill);
+    g.beginPath(); g.roundRect(x0, y0, x1 - x0, y1 - y0, Math.min(18, (y1 - y0) / 2)); g.fill();
+    if (tail) {
+      g.beginPath();
+      if (side === "right") { g.moveTo(x1 - 12, y1 - 16); g.quadraticCurveTo(x1 - 2, y1 - 2, x1 + 6, y1); g.quadraticCurveTo(x1 - 8, y1 + 1, x1 - 20, y1 - 6); }
+      else { g.moveTo(x0 + 12, y1 - 16); g.quadraticCurveTo(x0 + 2, y1 - 2, x0 - 6, y1); g.quadraticCurveTo(x0 + 8, y1 + 1, x0 + 20, y1 - 6); }
+      g.fill();
+    }
+  });
+  return { pc, cols, textOff: textX0 / cellW };
+}
+
+// Photo stack: the front photo with up to two cards peeking out behind its right edge.
+const stackFront = new Map<string, number>();
+async function noop() {}
+function stackPic(key: string, imgs: Img[], front: number, cols: number, rows: number): Pic | null {
+  const order = imgs.map((_, i) => imgs[(front + i) % imgs.length]);
+  // Photos decode in the background; draw the stack once they're ready.
+  if (!order.slice(0, 3).every((o) => { const im = loadCanvasImage(o.png); return im && im.complete && im.width > 0; })) return null;
+  return makePic(`s|${key}|${front}|${cols}x${rows}|${cellW}x${cellH}|${T.base}`, cols * cellW, rows * cellH, (g, W, H) => {
+    const peek = Math.min(order.length - 1, 2);
+    const pw = W - peek * 9, ph = H - 4;
+    if (existsSync(join(HOME, ".local/state/rex-chat/debug"))) require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `stack ${key} W=${W} H=${H} ` + order.map((o) => { const im = loadCanvasImage(o.png); return `${o.png.split("/").pop()}:${im?.width}x${im?.height}:${im?.complete}`; }).join(" ") + "\n");
+    for (let k = peek; k >= 1; k--) {
+      const im = loadCanvasImage(order[k].png);
+      g.save(); g.beginPath(); g.roundRect(k * 9, 2 + k * 6, pw, ph - k * 12, 16); g.clip();
+      if (im) { const sc = Math.max(pw / im.width, ph / im.height); g.drawImage(im, k * 9 + (pw - im.width * sc) / 2, 2 + (ph - im.height * sc) / 2, im.width * sc, im.height * sc); }
+      g.fillStyle = "rgba(0,0,0,0.35)"; g.fillRect(0, 0, W, H);
+      g.restore();
+    }
+    const im = loadCanvasImage(order[0].png);
+    g.save(); g.beginPath(); g.roundRect(0, 2, pw, ph, 16); g.clip();
+    if (im) { const sc = Math.max(pw / im.width, ph / im.height); g.drawImage(im, (pw - im.width * sc) / 2, 2 + (ph - im.height * sc) / 2, im.width * sc, im.height * sc); }
+    g.restore();
+  });
+}
+const canvasImgs = new Map<string, any>();
+function loadCanvasImage(path: string) {
+  if (canvasImgs.has(path)) return canvasImgs.get(path);
+  let im: any = null;
+  try {
+    im = new canvasMod.Image(); im.src = readFileSync(path);
+    // The first draw of a fresh image can come out empty; draw it once off screen first.
+    const warm = canvasMod.createCanvas(4, 4).getContext("2d"); warm.drawImage(im, 0, 0, 4, 4); warm.getImageData(0, 0, 1, 1);
+  } catch { im = null; }
+  canvasImgs.set(path, im);
+  return im;
+}
+
+// Avatar colours per agent.
+function avatarFor(agent: string): [string, string, string] {
+  if (/codex/i.test(agent)) return ["#3A3A3C", "#1C1C1E", "◎"];
+  if (/antigravity|agy|gemini/i.test(agent)) return ["#4C8DF6", "#9B72CB", "▲"];
+  return ["#F0A36B", "#D97757", "✳"];
+}
+function navPic(W: number): Pic {
+  const dark = T === DARK;
+  return makePic(`nav|${W}|${state.agent}|${dark}|${cellW}x${cellH}`, W * cellW, 3 * cellH, (g, w, h) => {
+    g.fillStyle = dark ? "#161618" : "#F6F6F6"; g.fillRect(0, 0, w, h);
+    g.fillStyle = dark ? "#38383A" : "#C6C6C8"; g.fillRect(0, h - 1, w, 1);
+    const [a, b, glyph] = avatarFor(state.agent);
+    const r = cellH * 0.95, cx = w / 2, cy = cellH * 1.05;
+    const gr = g.createLinearGradient(0, cy - r, 0, cy + r); gr.addColorStop(0, a); gr.addColorStop(1, b);
+    g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
+    // Glyphs are drawn as shapes so they don't depend on fonts.
+    g.strokeStyle = "#fff"; g.fillStyle = "#fff"; g.lineCap = "round"; g.lineWidth = Math.max(1.5, r * 0.16);
+    if (glyph === "✳") {
+      for (let k = 0; k < 8; k++) { const a = (k * Math.PI) / 4; g.beginPath(); g.moveTo(cx + Math.cos(a) * r * 0.12, cy + Math.sin(a) * r * 0.12); g.lineTo(cx + Math.cos(a) * r * 0.55, cy + Math.sin(a) * r * 0.55); g.stroke(); }
+    } else if (glyph === "◎") {
+      g.beginPath(); g.arc(cx, cy, r * 0.45, 0, Math.PI * 2); g.stroke();
+    } else {
+      g.beginPath(); g.moveTo(cx, cy - r * 0.5); g.lineTo(cx + r * 0.45, cy + r * 0.4); g.lineTo(cx - r * 0.45, cy + r * 0.4); g.closePath(); g.fill();
+    }
+  });
+}
+function composePic(cols: number, rows: number, canSend: boolean): Pic {
+  const dark = T === DARK;
+  return makePic(`cmp|${cols}|${rows}|${canSend}|${dark}|${cellW}x${cellH}`, cols * cellW, rows * cellH, (g, w, h) => {
+    const r = Math.min(h / 2 - 3, cellH * 0.95);
+    // "+" button
+    g.fillStyle = dark ? "#2C2C2E" : "#E9E9EB"; g.beginPath(); g.arc(cellW * 2, h - cellH, r, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = dark ? "#AEAEB2" : "#8E8E93"; g.lineWidth = 1.6; g.beginPath();
+    g.moveTo(cellW * 2 - r * 0.45, h - cellH); g.lineTo(cellW * 2 + r * 0.45, h - cellH); g.moveTo(cellW * 2, h - cellH - r * 0.45); g.lineTo(cellW * 2, h - cellH + r * 0.45); g.stroke();
+    // Field
+    const fx = cellW * 4, fw = w - fx - 2;
+    g.strokeStyle = dark ? "#3A3A3C" : "#C6C6C8"; g.lineWidth = 1; g.beginPath(); g.roundRect(fx + 0.5, 3.5, fw - 1, h - 7, Math.min(18, (h - 7) / 2)); g.stroke();
+    // Send button
+    const sx = w - cellW * 2 - 2, sy = h - cellH;
+    if (canSend) {
+      g.fillStyle = hex(T.blue); g.beginPath(); g.arc(sx, sy, r * 0.8, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = "#fff"; g.lineWidth = 2; g.lineCap = "round"; g.beginPath();
+      g.moveTo(sx, sy + r * 0.4); g.lineTo(sx, sy - r * 0.4); g.moveTo(sx - r * 0.35, sy - r * 0.05); g.lineTo(sx, sy - r * 0.4); g.lineTo(sx + r * 0.35, sy - r * 0.05); g.stroke();
+    } else {
+      g.strokeStyle = dark ? "#8E8E93" : "#8E8E93"; g.lineWidth = 1.6; g.lineCap = "round";
+      g.beginPath(); g.roundRect(sx - 3, sy - 7, 6, 10, 3); g.stroke();
+      g.beginPath(); g.arc(sx, sy - 1, 6, 0.1 * Math.PI, 0.9 * Math.PI); g.stroke();
+      g.beginPath(); g.moveTo(sx, sy + 5); g.lineTo(sx, sy + 8); g.stroke();
+    }
+  });
+}
+function typingPic(k: number): Pic {
+  return makePic(`typ|${k}|${T.gray}|${T.base}|${cellW}x${cellH}`, 9 * cellW, 3 * cellH, (g) => {
+    const x0 = cellW + 4, y0 = cellH * 0.5, bw = 7 * cellW - 4, bh = cellH * 2 - 2;
+    g.fillStyle = hex(T.gray);
+    g.beginPath(); g.roundRect(x0, y0, bw, bh, bh / 2); g.fill();
+    g.beginPath(); g.arc(x0 + 3, y0 + bh - 3, 6, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(x0 - 3, y0 + bh + 4, 3, 0, Math.PI * 2); g.fill();
+    for (let i = 0; i < 3; i++) {
+      g.fillStyle = i === k ? hex(T.text) : hex(T.sub);
+      g.beginPath(); g.arc(x0 + bw / 2 + (i - 1) * 11, y0 + bh / 2, 4, 0, Math.PI * 2); g.fill();
+    }
+  });
+}
+
+type Layer = { line: number; rows: number; col: number; cols: number; pc: Pic; z?: number };
+let stackHits: { r0: number; r1: number; c0: number; c1: number; key: string; imgs: Img[] }[] = [];
+
+function drawThreadGfx(W: number, H: number): string {
+  const margin = W > 166 ? Math.floor((W - 160) / 2) : W >= 100 ? 3 : 0;
+  const inner = Math.max(24, W - margin * 2);
+  const maxText = Math.max(10, Math.floor(inner * (W >= 100 ? 0.62 : 0.74)) - 6);
+  const msgs = state.msgs;
+  const live = state.working && msgs.length && msgs[msgs.length - 1].role === "agent" ? msgs[msgs.length - 1] : null;
+  pending = pending.filter((p) => !msgs.some((m) => m.role === "user" && (m.at ?? 0) >= p.at - 5000) && Date.now() - p.at < 120000);
+  type Item = { role: Role; text: string; at?: number; pending?: boolean };
+  const items: Item[] = msgs.filter((m) => m !== live).map((m) => ({ role: m.role, text: m.text, at: m.at }));
+  for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
+  const lastUser = items.map((m) => m.role).lastIndexOf("user");
+
+  const body: string[] = [];
+  const layers: Layer[] = [];
+  type Stack = { line: number; rows: number; col: number; cols: number; key: string; imgs: Img[] };
+  const stacks: Stack[] = [];
+  lastPhotos = [];
+  let prevAt = 0;
+  // A bubble: picture behind, text on top. Returns nothing; pushes rows.
+  const pushBubble = (lines: string[], side: "left" | "right", fill: string, ink: string, tail: boolean) => {
+    const textCols = Math.max(1, ...lines.map(vis));
+    const b = bubblePic(textCols, lines.length, fill, side, tail);
+    const col = side === "right" ? inner - b.cols : 0;
+    layers.push({ line: body.length, rows: lines.length + 2, col, cols: b.cols, pc: b.pc });
+    body.push("");
+    for (const l of lines) body.push(" ".repeat(col + b.textOff) + fg(ink) + l.split(C.reset).join(C.reset + fg(ink)) + C.reset);
+  };
+  const close = () => body.push(""); // room for the last bubble's lower half-row
+  items.forEach((m, i) => {
+    const next = items[i + 1], prev = items[i - 1];
+    if (m.at && (!prevAt || m.at - prevAt > 15 * 60 * 1000)) { body.push(""); body.push(fg(T.sub) + center(dayStamp(m.at), inner) + C.reset); }
+    if (m.at) prevAt = m.at;
+    if (prev && prev.role !== m.role) body.push("");
+    const runEnd = !next || next.role !== m.role;
+    if (m.role === "user") {
+      const { text, files } = splitAttachments(m.text);
+      const imgs = files.filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
+      const rest = files.filter((f) => !imgs.some((g) => g.src === f.path));
+      if (imgs.length) {
+        const key = imgs.map((x) => x.id).join(",");
+        const label = imgs.length > 1 ? `▦ ${imgs.length} photos` : "";
+        if (label) body.push(fg(T.blue) + rightAlign(label + " ", inner) + C.reset);
+        const peek = Math.min(imgs.length - 1, 2);
+        const box = fit(imgs[stackFront.get(key) ?? 0], Math.min(W >= 100 ? 36 : Math.floor(inner * 0.62), 44), 16);
+        const cols = box.cols + Math.ceil((peek * 9) / cellW);
+        stacks.push({ line: body.length, rows: box.rows, col: inner - cols - 1, cols, key, imgs });
+        for (let k = 0; k < box.rows; k++) body.push("");
+        lastPhotos = imgs;
+      }
+      if (rest.length) { pushBubble([attachLabel(rest)], "right", T.chip, T.text, false); }
+      const lines: string[] = [];
+      if (text) for (const l of text.split("\n")) lines.push(...wrap(l, maxText));
+      if (lines.length) pushBubble(lines, "right", T.blue, T.onBlue, runEnd);
+      if (lines.length || rest.length) close();
+      if (i === lastUser) {
+        const agentAfter = items.slice(i + 1).some((x) => x.role === "agent");
+        const receipt = m.pending ? "Sending…" : state.working || agentAfter ? "Read" : "Delivered";
+        body[body.length - 1] = fg(T.sub) + rightAlign(receipt + " ", inner) + C.reset;
+      }
+    } else {
+      const lines: string[] = [];
+      for (const l of prose(m.text)) lines.push(...wrap(l, maxText));
+      while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+      while (lines.length && !lines[0].trim()) lines.shift();
+      pushBubble(lines.length ? lines : [""], "left", T.gray, T.text, runEnd);
+      if (runEnd) close();
+    }
+  });
+  if (state.working) {
+    layers.push({ line: body.length, rows: 3, col: 0, cols: 9, pc: typingPic(tick % 3) });
+    const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
+    const note = live ? (live.text.split("\n").find((l) => l.trim()) || "") : "";
+    const meta = [el, state.steps ? `${state.steps} step${state.steps === 1 ? "" : "s"}` : "", note].filter(Boolean).join(" · ");
+    body.push("", " ".repeat(10) + fg(T.sub) + clip(meta, inner - 11) + C.reset, "");
+  }
+
+  // Navigation bar: avatar (picture), name and status (text), back chevron.
+  const status = state.note || (state.working ? "typing…" : "");
+  const nameTxt = `${state.agent} ›`;
+  const nav = [
+    fg(T.blue) + " ‹" + C.reset,
+    "",
+    center(fg(T.text) + nameTxt + C.reset + (status ? fg(state.note ? T.orange : T.sub) + "  " + status + C.reset : ""), inner + (status ? vis(status) + 2 : 0) - (status ? vis(status) + 2 : 0)),
+  ];
+  if (flash && Date.now() < flashUntil) nav[2] = fg(T.red) + center(flash, inner) + C.reset;
+
+  // Compose bar: "+" button, rounded field (picture) and the typed text on top.
+  const fieldCols = inner - 9;
+  const inLines = input ? wrapInput(input, fieldCols) : [""];
+  const shown = inLines.slice(-5);
+  const canSend = !!(input.trim() || attached.length);
+  const barRows = shown.length + 1;
+  const bar: string[] = [];
+  const chipRows: string[] = [];
+  if (attached.length) {
+    const chips = attached.map((f) => `${bg(T.chip)}${fg(T.text)} ${ICONS[f.kind]} ${f.name}${f.bytes !== undefined ? ` · ${fmtBytes(f.bytes)}` : ""} ${C.reset}`).join(" ");
+    chipRows.push("    " + clip(chips, inner - 16) + "  " + fg(T.sub) + "⌫ removes" + C.reset);
+  }
+  shown.forEach((l, i) => {
+    const content = input ? fg(T.text) + l + C.reset : fg(T.sub) + (W < 60 ? "iMessage" : lastPhotos.length ? "iMessage  ·  Ctrl+O photos  ·  Esc terminal" : "iMessage  ·  Esc for terminal") + C.reset;
+    bar.push(" ".repeat(6) + content);
+  });
+  // The field's picture is one row taller than the text; text sits on its upper rows.
+  bar.unshift("");
+
+  const BOTTOM = W < 70 ? 2 : 0;
+  const top = 3;
+  const footer = chipRows.length + barRows;
+  const avail = Math.max(1, H - (top + footer + BOTTOM));
+  const maxScroll = Math.max(0, body.length - avail);
+  scroll = Math.min(scroll, maxScroll);
+  const end = body.length - scroll, start = Math.max(0, end - avail);
+  const view = body.slice(start, end);
+  const padTop = avail - view.length;
+  while (view.length < avail) view.unshift("");
+  if (scroll) view[view.length - 1] = fg(T.blue) + center(`↓ ${scroll} lines below`, inner) + C.reset;
+
+  const rows = [...nav, ...view, ...chipRows, ...bar];
+  let out = paintFrame(rows, margin, agentTitle || state.agent, H);
+  out += retiredClear();
+  hits = []; stackHits = [];
+  // Pictures behind the text.
+  out += putPic(navPic(W), 1 - margin > 0 ? 1 : 1, 1, W, 3, 0, 3);
+  const firstRow = top + padTop + 1; // screen row of body[start]
+  const visLines = end - start;
+  for (const L of layers) {
+    const relTop = L.line - start;
+    const from = Math.max(0, -relTop), to = Math.min(L.rows, visLines - relTop);
+    out += putPic(L.pc, firstRow + relTop, margin + L.col + 1, L.cols, L.rows, from, to);
+  }
+  for (const st of stacks) {
+    const relTop = st.line - start;
+    const from = Math.max(0, -relTop), to = Math.min(st.rows, visLines - relTop);
+    if (to <= from) continue;
+    const pc = stackPic(st.key, st.imgs, stackFront.get(st.key) ?? 0, st.cols, st.rows);
+    if (pc) out += putPic(pc, firstRow + relTop, margin + st.col + 1, st.cols, st.rows, from, to, 0);
+    const r0 = firstRow + relTop + from, r1 = firstRow + relTop + to - 1, c0 = margin + st.col + 1, c1 = c0 + st.cols;
+    hits.push({ r0, r1, c0, c1, imgs: st.imgs.map((_, i) => st.imgs[((stackFront.get(st.key) ?? 0) + i) % st.imgs.length]) });
+    stackHits.push({ r0, r1, c0, c1, key: st.key, imgs: st.imgs });
+  }
+  const barTop = rows.length - barRows + 1;
+  out += putPic(composePic(inner, barRows, canSend), barTop, margin + 1, inner, barRows, 0, barRows);
+  out += retirePlacements();
+  const inputRow = rows.length;
+  const inputCol = margin + 7 + (input ? vis(shown[shown.length - 1]) : 0);
+  return out + `${E}${inputRow};${inputCol}H${E}?25h`;
+}
+// The text renderer's photo cards use their own placements; clear them when switching.
+function retiredClear() { return ""; }
 
 function draw() {
   const W = process.stdout.columns || 80, H = process.stdout.rows || 24;
   let out: string;
   if (preview) out = drawPreview(W, H);
+  else if (graphics()) out = drawThreadGfx(W, H);
   else out = drawThread(W, H);
   if (out === lastFrame) return;
   lastFrame = out;
@@ -704,7 +1043,7 @@ function drawThread(W: number, H: number): string {
   }
   const inputRow = rows.length - 1;
   const inputCol = margin + 3 + (input ? vis(shown[shown.length - 1]) : 0);
-  return out + `${E}${inputRow};${inputCol}H`;
+  return out + `${E}${inputRow};${inputCol}H${E}?25h`;
 }
 
 function send(text: string) {
@@ -761,7 +1100,7 @@ if (args[0] === "dump") {
   process.exit(0);
 }
 
-process.stdout.write(E + "?1049h" + E + "2J" + E + "?1000h" + E + "?1006h" + "\x1b]11;?\x07");
+process.stdout.write(E + "?1049h" + E + "2J" + E + "?1000h" + E + "?1006h" + "\x1b]11;?\x07" + E + "16t");
 process.stdin.setRawMode?.(true);
 process.stdin.resume();
 const PAGE = () => Math.max(1, (process.stdout.rows || 24) - 8);
@@ -778,6 +1117,8 @@ process.stdin.on("data", (d: Buffer) => {
       termIsLight = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2] > 0.5;
       applyTheme(); s = s.slice(osc[0].length); continue;
     }
+    const cell = s.match(/^\x1b\[6;(\d+);(\d+)t/);
+    if (cell) { cellH = +cell[1]; cellW = +cell[2]; pics.clear(); picSent.clear(); lastFrame = ""; s = s.slice(cell[0].length); continue; }
     const mouse = s.match(/^\x1b\[<(\d+);(\d+);(\d+)([Mm])/);
     if (mouse) { onMouse(+mouse[1], +mouse[2], +mouse[3], mouse[4] === "M"); s = s.slice(mouse[0].length); continue; }
     const seq = s.match(/^\x1b\[[0-9;]*[~A-Za-z]/);
@@ -804,14 +1145,27 @@ process.stdin.on("data", (d: Buffer) => {
   }
   draw();
 });
-process.stdout.on("resize", () => { lastFrame = ""; draw(); });
+process.stdout.on("resize", () => { lastFrame = ""; process.stdout.write(E + "16t"); draw(); });
 
+// Trackpads and phones send a burst of scroll events per swipe; page once per burst.
+let lastSwipe = 0;
+function swipePage(fwd: boolean) {
+  if (!preview || Date.now() - lastSwipe < 350) return;
+  lastSwipe = Date.now();
+  const n = preview.imgs.length;
+  preview.idx = (preview.idx + (fwd ? 1 : n - 1)) % n;
+}
 function onMouse(b: number, x: number, y: number, press: boolean) {
   if (!press) return;
   const W = process.stdout.columns || 80;
-  if (b === 64) { if (!preview) scroll += 3; return; }
-  if (b === 65) { if (!preview) scroll = Math.max(0, scroll - 3); return; }
-  if (b === 66 || b === 67) { if (preview) preview.idx = (preview.idx + (b === 67 ? 1 : preview.imgs.length - 1)) % preview.imgs.length; return; }
+  if (b >= 64 && b <= 67) {
+    const fwd = b === 65 || b === 67;
+    if (preview) { swipePage(fwd); return; }
+    const st = stackHits.find((h) => y >= h.r0 && y <= h.r1 && x >= h.c0 && x <= h.c1);
+    if (st && (b === 66 || b === 67)) { const n = st.imgs.length; stackFront.set(st.key, ((stackFront.get(st.key) ?? 0) + (fwd ? 1 : n - 1)) % n); return; }
+    if (b === 64) scroll += 3; else if (b === 65) scroll = Math.max(0, scroll - 3);
+    return;
+  }
   if (b !== 0) return;
   if (preview) {
     if (y <= 1 && x <= 10) { preview = null; return; }

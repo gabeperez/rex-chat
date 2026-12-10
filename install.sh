@@ -60,7 +60,9 @@ need bun
 need jq
 
 mkdir -p "$SHARE" "$BIN" "$REXCONF"
-cp "$SRC/rexchat.ts" "$SRC/chat-hook.sh" "$SHARE/"
+cp "$SRC/rexchat.ts" "$SRC/chat-hook.sh" "$SRC/package.json" "$SHARE/"
+# The canvas library draws the bubbles; without it chat mode falls back to plain text.
+( cd "$SHARE" && bun install --production --silent ) || echo "note: couldn't install @napi-rs/canvas; chat mode will use the text renderer"
 chmod +x "$SHARE/chat-hook.sh"
 BUN=$(command -v bun)
 # The viewer runs under the agent's program name (claude, codex, agy) so Rex's
