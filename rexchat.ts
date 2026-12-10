@@ -1128,6 +1128,12 @@ const widest = (lines: string[]) => memoize(`w|${lines.join("\u0000")}`, () => M
 const agentPhotos = (text: string): Img[] => memoize(`ap|${text}`, () =>
   [...new Set(text.match(PATH_RE) || [])].map((p) => p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME))
     .filter((p) => IMAGE_EXT.test(p) && existsSync(p)).map((p) => loadImg(p)).filter(Boolean) as Img[]);
+// The reply's text without the paths of photos shown as thumbnails under it.
+const withoutPhotoPaths = (text: string): string => memoize(`np|${text}`, () =>
+  text.replace(PATH_RE, (p) => {
+    const f = p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME);
+    return IMAGE_EXT.test(f) && existsSync(f) ? "" : p;
+  }).replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim());
 function drawThreadGfx(W: number, H: number): string {
   const plain = chatStyle === "plain";
   // The plain look keeps lines to a readable 110 columns, centred.
@@ -1238,8 +1244,8 @@ function drawThreadGfx(W: number, H: number): string {
         pushPlain(userLines(text, Math.max(16, Math.floor(inner * 0.8)) - 2), "right");
       } else {
         body.push(label(state.agent, T.orange, m.at));
-        pushPlain(agentLines(m.text, inner - 2), "left");
         const shown = agentPhotos(m.text);
+        pushPlain(agentLines(shown.length ? withoutPhotoPaths(m.text) : m.text, inner - 2), "left");
         if (shown.length) { body.push(""); pushPhotos(shown, "left"); }
         if (!next || next.role !== "agent") pushSteps(m);
       }
