@@ -1322,8 +1322,19 @@ function drawThreadGfx(W: number, H: number): string {
   }
   // Slash-command menu above the field.
   const menu = slashMatches();
+  // The plain look draws the menu as a tinted panel set off from the thread by an empty row.
+  if (plain && menu.length) chipRows.push("");
   const menuTop = chipRows.length;
-  menu.forEach((c, k) => {
+  if (plain) menu.forEach((c, k) => {
+    const on = k === menuSel, w = inner - ind;
+    const panel = on ? bg(T.blue) : bg(T.gray);
+    const nameW = Math.min(18, Math.max(...menu.map((m) => m.name.length)));
+    const name = (on ? fg(T.onBlue) + C.bold : fg(T.blue) + C.bold) + c.name + "\x1b[22m" + " ".repeat(Math.max(0, nameW - c.name.length));
+    const desc = c.desc ? "  " + (on ? fg(T.onBlue) : fg(T.sub)) + c.desc : "";
+    const row = clip(" " + name + desc, w - 1);
+    chipRows.push(" ".repeat(ind) + panel + row.split(C.reset).join(C.reset + panel) + panel + " ".repeat(Math.max(0, w - vis(row))) + C.reset);
+  });
+  else menu.forEach((c, k) => {
     const row = clip(`${c.name}${c.desc ? "  " + fg(T.sub) + c.desc : ""}`, inner - 10);
     chipRows.push(" ".repeat(ind) + (k === menuSel ? `\x1b[${T === DARK ? "48;2;44;44;46" : "48;2;229;229;234"}m` : "") + fg(T.text) + " " + row + " " + C.reset);
   });
@@ -1442,10 +1453,14 @@ function drawThreadGfx(W: number, H: number): string {
 function retiredClear() { return ""; }
 
 const PROF = process.env.REXCHAT_PROF;
-let lastKind = "", lastOverlay = "", lastCursor = "";
+let lastKind = "", lastOverlay = "", lastCursor = "", lastSize = "";
 function draw() {
   const t0 = performance.now();
-  const W = process.stdout.columns || 80, H = process.stdout.rows || 24;
+  // Read the size fresh every frame: a resize signal can go missing (the iPhone keyboard
+  // closing, say), which left the old, shorter frame on screen.
+  let W = process.stdout.columns || 80, H = process.stdout.rows || 24;
+  try { const ws = process.stdout.getWindowSize?.(); if (ws?.[0] && ws?.[1]) [W, H] = ws; } catch {}
+  if (`${W}x${H}` !== lastSize) { if (lastSize) { lastFrame = ""; process.stdout.write(E + "16t"); } lastSize = `${W}x${H}`; }
   const kind = preview ? "preview" : graphics() ? "gfx" : "text";
   // lastFrame = "" anywhere means "repaint everything" (resize, theme, errors, new cell size).
   if (lastFrame === "" || kind !== lastKind) { painted = []; paintedTitle = ""; lastImg = ""; lastOverlay = ""; }
