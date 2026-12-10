@@ -1227,10 +1227,14 @@ function drawThreadGfx(W: number, H: number): string {
       const lastStep = live?.steps?.length ? live.steps[live.steps.length - 1] : "";
       const note = lastStep || (live ? (live.text.split("\n").find((l) => l.trim()) || "") : "");
       st = fg(T.blue) + `${spin[tick % spin.length]} Working${el ? " · " + el : ""}${state.steps ? ` · ${state.steps} step${state.steps === 1 ? "" : "s"}` : ""}` + C.reset + (note ? "  " + fg(T.sub) + note + C.reset : "");
-    } else st = fg(T.sub) + "● Ready" + C.reset;
+    } else st = prompt ? fg(T.orange) + "● Waiting for your answer" + C.reset : fg(T.sub) + "● Ready" + C.reset;
     if (W < 70 && (prompt || state.note)) st += "  " + fg(T.orange) + (prompt ? "needs you" : state.note) + C.reset;
     if (flash && Date.now() < flashUntil) st += "  " + fg(T.orange) + flash + C.reset;
-    bar.unshift(fg(T.hair) + "─".repeat(inner) + C.reset, clip(st, inner));
+    // A tappable stop at the right end while the agent works (phones have no Ctrl+C).
+    const stopLab = state.working ? "■ Stop" : "";
+    st = clip(st, inner - (stopLab ? stopLab.length + 2 : 0));
+    if (stopLab) st += " ".repeat(Math.max(2, inner - vis(st) - stopLab.length)) + fg(T.red) + stopLab + C.reset;
+    bar.unshift(fg(T.hair) + "─".repeat(inner) + C.reset, st);
   } else { bar.unshift(""); bar.push(""); } // the field's picture reaches half a row above and below the text
 
   const BOTTOM = W < 70 && !plain ? 2 : 0;
@@ -1275,6 +1279,7 @@ function drawThreadGfx(W: number, H: number): string {
   const menuRow0 = rows.length - barRows - chipRows.length + 1 + menuTop;
   menu.forEach((c, k) => rowActs.push({ row: menuRow0 + k, c0: margin + 1, c1: margin + inner, fn: () => { input = c.name + " "; menuSel = 0; } }));
   // Send / stop button at the right end of the field's last text row.
+  if (plain && state.working) rowActs.push({ row: rows.length - shown.length, c0: margin + inner - 6, c1: margin + inner, fn: stopAgent });
   if (!plain) rowActs.push({ row: rows.length - 1, c0: margin + inner - 5, c1: margin + inner, fn: () => {
     if (input.trim() || attached.length) { const t = input; input = ""; send(t); } else if (state.working) stopAgent();
   } });
@@ -1634,7 +1639,8 @@ process.stdin.on("data", (d: Buffer) => {
     const nl = s.match(/^(\x1b\r|\x1b\n|\x1b\[13;\d+u|\x1b\[27;\d+;13~|\n)/);
     if (nl && !preview) { input += "\n"; s = s.slice(nl[0].length); continue; }
     const ch = [...s][0]; s = s.slice(ch.length);
-    if (ch === "\x1b") { if (escape()) continue; return quit(); }
+    // A lone Esc leaves; an escape sequence we don't know is dropped rather than read as Esc.
+    if (ch === "\x1b") { if (s.length) { s = s.replace(/^[[O]?[^A-Za-z~]*[A-Za-z~]?/, ""); continue; } if (escape()) continue; return quit(); }
     if (preview) { if (ch === "\r" || ch === "q" || ch === " ") preview = null; continue; }
     if (ch === "\x0f") { if (lastPhotos.length) preview = { imgs: lastPhotos, idx: 0 }; continue; }
     if (ch === "\x06") { searchMode = !searchMode; search.q = ""; search.idx = 0; continue; }
@@ -1865,7 +1871,8 @@ function copyText(t: string) {
   // pbcopy covers the Mac in case the terminal ignores OSC 52.
   process.stdout.write(`\x1b]52;c;${Buffer.from(t).toString("base64")}\x07`);
   if (process.platform === "darwin") { try { Bun.spawnSync(["pbcopy"], { stdin: Buffer.from(t) }); } catch {} }
-  flash = t.length > 40 ? `Copied ${t.split("\n").length > 1 ? t.split("\n").length + " lines" : t.length + " characters"}` : `Copied “${t}”`;
+  const n = t.split("\n").length;
+  flash = n > 1 ? `Copied ${n} lines` : t.length > 40 ? `Copied ${t.length} characters` : `Copied “${t}”`;
   flashUntil = Date.now() + 1800;
 }
 // A click on a code/table card copies it; a click on a link opens it on the device you're using.
