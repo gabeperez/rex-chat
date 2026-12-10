@@ -292,9 +292,39 @@ class AgySource {
 
 // ---------- rendering ----------
 const E = "\x1b[";
-const C = { youBg: E + "48;5;236m" + E + "38;5;255m", reset: E + "0m", dim: E + "2m", bold: E + "1m", you: E + "38;5;75m", agent: E + "38;5;214m", work: E + "38;5;114m", gray: E + "38;5;244m", inv: E + "7m" };
+const C = { chip: E + "48;5;24m" + E + "38;5;255m", youBg: E + "48;5;236m" + E + "38;5;255m", reset: E + "0m", dim: E + "2m", bold: E + "1m", you: E + "38;5;75m", agent: E + "38;5;214m", work: E + "38;5;114m", gray: E + "38;5;244m", inv: E + "7m" };
 const ESC_RE = /\x1b\[[0-9;]*m/g;
-const vis = (s: string) => [...s.replace(ESC_RE, "")].length;
+const WIDE = /\p{Extended_Pictographic}/u;
+const vis = (s: string) => { let n = 0; for (const ch of s.replace(ESC_RE, "")) n += WIDE.test(ch) ? 2 : ch === "\uFE0F" ? 0 : 1; return n; };
+
+// ---------- attachments ----------
+// Pasted file paths (backslash-escaped spaces allowed), file:// URLs and Claude's [Image #N] markers.
+const PATH_RE = /(?:file:\/\/)?(?:~|\/(?:Users|private|tmp|var|Volumes|home))(?:\\ |[^\s\\])+?\.[A-Za-z0-9]{1,8}(?=$|[\s,;:)\]'"])/g;
+const IMAGE_EXT = /\.(png|jpe?g|gif|heic|heif|webp|bmp|tiff?|svg)$/i;
+const VIDEO_EXT = /\.(mov|mp4|m4v|webm|avi|mkv)$/i;
+type Attach = { kind: "image" | "video" | "file"; name: string };
+function splitAttachments(text: string): { text: string; files: Attach[] } {
+  const files: Attach[] = [];
+  let t = text.replace(/\[Image #\d+\]/g, () => { files.push({ kind: "image", name: "" }); return " "; });
+  t = t.replace(PATH_RE, (m) => {
+    const path = m.replace(/^file:\/\//, "").replace(/\\ /g, " ");
+    const name = path.split("/").pop() || path;
+    files.push({ kind: IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : "file", name });
+    return " ";
+  });
+  return { text: t.replace(/[ \t]{2,}/g, " ").replace(/^\s+|\s+$/g, ""), files };
+}
+const ICON = { image: "🖼", video: "🎬", file: "📄" } as const;
+// One attachment shows its name; several show a count per kind: "🖼 3 images · 📄 2 files".
+function attachLabel(files: Attach[]): string {
+  if (files.length === 1) { const f = files[0]; return `${ICON[f.kind]} ${f.name || "Image"}`; }
+  const parts: string[] = [];
+  for (const k of ["image", "video", "file"] as const) {
+    const n = files.filter((f) => f.kind === k).length;
+    if (n) parts.push(`${ICON[k]} ${n} ${k}${n === 1 ? "" : "s"}`);
+  }
+  return parts.join(" · ");
+}
 
 // Hide code: fenced blocks become one dim line; keep prose and lists.
 function prose(text: string): string[] {
@@ -404,16 +434,22 @@ function draw() {
   // Sent from this view but not in the transcript yet.
   const recentUser = msgs.filter((m) => m.role === "user").slice(-5).map((m) => m.text.trim());
   pending = pending.filter((p) => !recentUser.includes(p.text.trim()) && Date.now() - p.at < 120000);
-  const userBlock = (text: string, tag = "", at?: number) => {
+  const userBlock = (raw: string, tag = "", at?: number) => {
     const w = Math.max(16, Math.floor(inner * 0.8));
+    const { text, files } = splitAttachments(raw);
     body.push("");
     const label = `${C.you}${C.bold}You${C.reset}${at ? `${C.dim} · ${stamp(at)}${C.reset}` : ""}${tag}`;
     body.push(" ".repeat(Math.max(0, inner - vis(label))) + label);
-    for (const l of text.split("\n")) for (const x of wrap(l, w - 2)) {
+    if (files.length) {
+      const chip = ` ${clip(attachLabel(files), w - 2)} `;
+      body.push(" ".repeat(Math.max(0, inner - vis(chip))) + C.chip + chip + C.reset);
+    }
+    if (text) for (const l of text.split("\n")) for (const x of wrap(l, w - 2)) {
       const cell = ` ${x} `;
       body.push(" ".repeat(Math.max(0, inner - vis(cell))) + C.youBg + cell + C.reset);
     }
   };
+
   for (const m of msgs) {
     if (m === live) continue;
     if (m.role === "user") { userBlock(m.text, "", m.at); continue; }
@@ -438,10 +474,12 @@ function draw() {
   // The input box wraps and grows upward, showing at most its last 5 lines.
   const iw = Math.max(8, inner - 2);
   // Wrap at spaces like the messages do; a word longer than the line still splits.
-  const inLines = input ? wrapInput(input, iw) : [""];
+  const typed = splitAttachments(input);
+  const shownInput = typed.files.length ? `[${attachLabel(typed.files)}] ${typed.text}${/\s$/.test(input) ? " " : ""}` : input;
+  const inLines = shownInput ? wrapInput(shownInput, iw) : [""];
   const shown = inLines.slice(-5);
   // Two empty rows at the bottom keep the input clear of overlays such as Rex's iPhone message box.
-  const BOTTOM = 2;
+  const BOTTOM = W < 70 ? 4 : 2;
   const avail = Math.max(1, H - (3 + shown.length + BOTTOM));
   const maxScroll = Math.max(0, body.length - avail);
   scroll = Math.min(scroll, maxScroll);
@@ -454,7 +492,7 @@ function draw() {
   rows.forEach((r, i) => { out += `${E}${i + 1};1H${E}2K${pad}${r}`; });
   for (let i = rows.length; i < H; i++) out += `${E}${i + 1};1H${E}2K`;
   const inputRow = rows.length;
-  const inputCol = pad.length + 3 + [...shown[shown.length - 1]].length;
+  const inputCol = pad.length + 3 + vis(shown[shown.length - 1]);
   out += `${E}${inputRow};${inputCol}H`;
   process.stdout.write(out);
 }
