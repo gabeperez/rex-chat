@@ -3,19 +3,25 @@
 Chat mode for [Rex](https://www.superlogical.com/rex). It shows a Claude Code, Codex or Antigravity pane as a plain conversation: your messages and the agent's replies, with code and tool output hidden. While the agent works you see a status line and the time elapsed.
 
 ```
-  You
-    Write a 3-line python hello world in a code block, then say done.
-
-  Codex
-      ⟨code hidden · 1 line⟩
-
-    done
-  ──────────────────────────────────────────────────────────
-  ● Ready
-  ›
+                     ● Claude
+                    typing…
+ ───────────────────────────────────────────────────
+                   Today 21:58
+             ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+               What is in this picture? Short answer.
+             ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+                                ▸ 📎 1 image · 2 KB
+                                               Read
+  ▗▄▄▄▄▄▄▄▖
+    ● ● ●
+ ▝▀▀▀▀▀▀▀▀▘
+  8s · 1 step · on it
+  ╭─────────────────────────────────────────────────╮
+  │ Message  ·  Esc for terminal                  ⬆ │
+  ╰─────────────────────────────────────────────────╯
 ```
 
-While the agent is busy, the status line reads `⠼ Working · 2m 14s · 18 steps`.
+Your messages are blue bubbles on the right and the agent's are gray on the left, as in Messages. Code blocks inside replies collapse to `⟨code hidden · 14 lines⟩`.
 
 Toggle it on and off at any point in a session. The agent keeps running underneath, so switching back shows the full terminal exactly as it was.
 
@@ -42,7 +48,7 @@ cd rex-chat
 
 Type in the chat view and press Enter to send to the agent. PgUp and PgDn scroll.
 
-The thread shows one reply per turn: while the agent works, its latest note sits in the status line instead of piling up. Every message has a timestamp. Attached files collapse into one line under the message, such as `▸ 📎 2 images, 1 file · 1.4 MB`.
+The thread shows one reply per turn. While the agent works you see a typing bubble with the time elapsed, the step count and its latest note, and your last message reads Delivered, then Read. Time dividers appear when a conversation picks up again after 15 minutes. Attached files collapse into one line under the message, such as `▸ 📎 2 images, 1 file · 1.4 MB`.
 
 Permission prompts and multiple-choice questions only appear in the terminal, so switch back to answer them.
 

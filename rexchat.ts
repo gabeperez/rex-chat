@@ -138,7 +138,8 @@ class ClaudeSource {
     }
     const st = String(meta.status || "");
     const working = st === "busy";
-    const note = st && st !== "busy" && st !== "idle" ? st : "";
+    // Other statuses (e.g. a background shell) aren't problems; only surface waiting-for-you states.
+    const note = /wait|permission|input|approv/i.test(st) ? "Waiting for you · Esc to answer in the terminal" : "";
     return { agent: this.name, msgs: this.msgs, working, since: this.lastPrompt, steps: this.steps, note };
   }
   mark(e: any) { this.lastPrompt = e.timestamp ? Date.parse(e.timestamp) : Date.now(); this.steps = 0; }
@@ -430,77 +431,149 @@ function refreshSource() {
   source = k === "claude" ? new ClaudeSource(p.pid) : k === "codex" ? new CodexSource(p.pid, p.cwd) : new AgySource(p.pid);
 }
 
+// ---------- iMessage-style rendering ----------
+const rgb = (r: number, g: number, b: number) => `${r};${g};${b}`;
+const T = {
+  blue: rgb(10, 132, 255),     // iMessage blue
+  gray: rgb(58, 58, 60),       // iOS dark gray bubble
+  onBlue: rgb(255, 255, 255),
+  onGray: rgb(242, 242, 247),
+  sub: rgb(142, 142, 147),     // iOS secondary label
+  field: rgb(72, 72, 74),
+};
+const fg = (c: string) => `${E}38;2;${c}m`;
+const bg = (c: string) => `${E}48;2;${c}m`;
+
+// A bubble: half-block caps for rounded ends, body rows on the bubble colour, and an
+// iMessage tail on the last bubble of a run (bottom-right for you, bottom-left for the agent).
+function bubble(lines: string[], side: "left" | "right", fill: string, ink: string, tail: boolean, inner: number): string[] {
+  const textW = Math.max(1, ...lines.map(vis));
+  const bw = textW + 4;
+  const indent = side === "right" ? Math.max(0, inner - bw - 1) : 1;
+  const sp = " ".repeat(indent);
+  const cap = fg(fill);
+  const out: string[] = [];
+  out.push(sp + cap + "▗" + "▄".repeat(bw - 2) + "▖" + C.reset);
+  for (const l of lines) {
+    const body = l.split(C.reset).join(C.reset + bg(fill) + fg(ink));
+    out.push(sp + bg(fill) + fg(ink) + "  " + body + " ".repeat(textW - vis(l)) + "  " + C.reset);
+  }
+  if (tail && side === "right") out.push(sp + cap + "▝" + "▀".repeat(bw - 1) + "▘" + C.reset);
+  else if (tail && side === "left") out.push(sp.slice(1) + cap + "▝" + "▀".repeat(bw - 1) + "▘" + C.reset);
+  else out.push(sp + cap + "▝" + "▀".repeat(bw - 2) + "▘" + C.reset);
+  return out;
+}
+function centered(text: string, inner: number): string {
+  return " ".repeat(Math.max(0, Math.floor((inner - vis(text)) / 2))) + text;
+}
+function dayStamp(ms: number): string {
+  const d = new Date(ms), now = new Date();
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === now.toDateString()) return `Today ${hm}`;
+  if (d.toDateString() === y.toDateString()) return `Yesterday ${hm}`;
+  return `${d.toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric" })} ${hm}`;
+}
+
 function draw() {
   const W = process.stdout.columns || 80, H = process.stdout.rows || 24;
-  const inner = Math.max(20, Math.min(W - 4, 110));
+  const inner = Math.max(24, Math.min(W - 2, 100));
   const pad = " ".repeat(Math.max(0, Math.floor((W - inner) / 2)));
-  const body: string[] = [];
+  const maxText = Math.max(10, Math.floor(inner * 0.72) - 4);
   const msgs = state.msgs;
-  // While the agent works, its in-progress turn shows only as a note in the status line.
+  // While the agent works, its in-progress turn is the typing bubble, not a message.
   const live = state.working && msgs.length && msgs[msgs.length - 1].role === "agent" ? msgs[msgs.length - 1] : null;
-  // Sent from this view but not in the transcript yet.
   const recentUser = msgs.filter((m) => m.role === "user").slice(-5).map((m) => m.text.trim());
   pending = pending.filter((p) => !recentUser.includes(p.text.trim()) && Date.now() - p.at < 120000);
-  const userBlock = (raw: string, tag = "", at?: number) => {
-    const w = Math.max(16, Math.floor(inner * 0.8));
-    const { text, files } = splitAttachments(raw);
-    body.push("");
-    const label = `${C.you}${C.bold}You${C.reset}${at ? `${C.dim} · ${stamp(at)}${C.reset}` : ""}${tag}`;
-    body.push(" ".repeat(Math.max(0, inner - vis(label))) + label);
-    if (text) for (const l of text.split("\n")) for (const x of wrap(l, w - 2)) {
-      const cell = ` ${x} `;
-      body.push(" ".repeat(Math.max(0, inner - vis(cell))) + C.youBg + cell + C.reset);
-    }
-    if (files.length) {
-      const note = `▸ ${clip(attachLabel(files), w - 3)} `;
-      body.push(" ".repeat(Math.max(0, inner - vis(note))) + C.dim + note + C.reset);
-    }
-  };
 
-  for (const m of msgs) {
-    if (m === live) continue;
-    if (m.role === "user") { userBlock(m.text, "", m.at); continue; }
-    body.push("");
-    body.push(`${C.agent}${C.bold}${state.agent}${C.reset}${m.at ? `${C.dim} · ${stamp(m.at)}${C.reset}` : ""}`);
-    for (const l of prose(m.text)) for (const w of wrap(l, inner - 2)) body.push("  " + w);
-  }
-  for (const p of pending) userBlock(p.text, `${C.dim} · sending${C.reset}`, p.at);
-  let status: string;
+  type Item = { role: Role; text: string; at?: number; pending?: boolean };
+  const items: Item[] = msgs.filter((m) => m !== live).map((m) => ({ role: m.role, text: m.text, at: m.at }));
+  for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
+  const lastUser = items.map((m) => m.role).lastIndexOf("user");
+
+  const body: string[] = [];
+  let prevAt = 0;
+  items.forEach((m, i) => {
+    const next = items[i + 1];
+    // Centred time divider when a conversation resumes after 15 minutes, as in Messages.
+    if (m.at && (!prevAt || m.at - prevAt > 15 * 60 * 1000)) { body.push(""); body.push(C.dim + centered(dayStamp(m.at), inner) + C.reset); }
+    if (m.at) prevAt = m.at;
+    const runEnds = !next || next.role !== m.role;
+    const prev = items[i - 1];
+    if (prev && prev.role !== m.role) body.push("");
+    if (m.role === "user") {
+      const { text, files } = splitAttachments(m.text);
+      const lines: string[] = [];
+      for (const l of (text || "").split("\n")) if (l || text) lines.push(...wrap(l, maxText));
+      if (files.length) {
+        const note = `${fg(T.sub)}▸ ${attachLabel(files)}${C.reset}`;
+        if (lines.length && text) body.push(...bubble(lines, "right", T.blue, T.onBlue, runEnds, inner));
+        body.push(" ".repeat(Math.max(0, inner - vis(note) - 2)) + note);
+      } else body.push(...bubble(lines.length ? lines : [""], "right", T.blue, T.onBlue, runEnds, inner));
+      if (i === lastUser) {
+        const agentAfter = items.slice(i + 1).some((x) => x.role === "agent");
+        const receipt = m.pending ? "Sending…" : state.working || agentAfter ? "Read" : "Delivered";
+        body.push(fg(T.sub) + " ".repeat(Math.max(0, inner - vis(receipt) - 2)) + receipt + C.reset);
+      }
+    } else {
+      const lines: string[] = [];
+      for (const l of prose(m.text)) lines.push(...wrap(l, maxText));
+      body.push(...bubble(lines, "left", T.gray, T.onGray, runEnds, inner));
+    }
+  });
+  // Typing indicator: a gray bubble with three pulsing dots, plus elapsed time and the agent's latest note.
   if (state.working) {
+    if (items.length && items[items.length - 1].role !== "agent") body.push("");
+    const k = tick % 3;
+    const dots = [0, 1, 2].map((d) => (d === k ? fg(T.onGray) : fg(T.sub)) + "●").join(" ");
+    body.push(...bubble([dots + C.reset], "left", T.gray, T.onGray, true, inner));
     const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
-    status = `${C.work}${spin[tick % spin.length]} Working${el ? " · " + el : ""}${state.steps ? ` · ${state.steps} step${state.steps === 1 ? "" : "s"}` : ""}${C.reset}`;
-    if (live) status += `  ${C.dim}${live.text.split("\n").find((l) => l.trim()) || ""}${C.reset}`;
-  } else status = `${C.gray}● Ready${C.reset}`;
-  if (state.note) status += `  ${C.agent}${state.note}${C.reset}`;
-  if (flash && Date.now() < flashUntil) status += `  ${C.dim}${flash}${C.reset}`;
-  const hintText = inner >= 70 ? "Esc or /code: terminal · PgUp/PgDn: scroll" : inner >= 40 ? "Esc: terminal · PgUp/PgDn" : "Esc: terminal";
-  const title = `${state.agent} · chat`;
-  const up = scroll ? ` · ↑ ${scroll}` : "";
-  const gap = Math.max(1, inner - vis(title + up) - vis(hintText));
-  const head = clip(`${C.dim}${title}${up}${" ".repeat(gap)}${hintText}${C.reset}`, inner);
-  // The input box wraps and grows upward, showing at most its last 5 lines.
-  const iw = Math.max(8, inner - 2);
-  // Wrap at spaces like the messages do; a word longer than the line still splits.
+    const note = live ? (live.text.split("\n").find((l) => l.trim()) || "") : "";
+    const meta = [el, state.steps ? `${state.steps} step${state.steps === 1 ? "" : "s"}` : "", note].filter(Boolean).join(" · ");
+    if (meta) body.push(" " + fg(T.sub) + clip(meta, inner - 2) + C.reset);
+  }
+
+  // Header: avatar dot, name, and "typing…" / "Active", centred like a Messages thread.
+  const name = `${fg(rgb(255, 159, 10))}●${C.reset} ${C.bold}${state.agent}${C.reset}`;
+  const subText = state.note ? state.note : state.working ? "typing…" : "Active";
+  const sub = (state.note ? fg(rgb(255, 159, 10)) : fg(T.sub)) + subText + C.reset;
+
+  // Input field: rounded, grows to 5 lines, placeholder, send arrow turns blue when there's text.
+  const fw = Math.max(12, inner - 2);
+  const iw = fw - 6;
   const typed = splitAttachments(input);
-  const shownInput = typed.files.length ? `[${attachLabel(typed.files)}] ${typed.text}${/\s$/.test(input) ? " " : ""}` : input;
+  const shownInput = typed.files.length ? `${attachLabel(typed.files)}  ${typed.text}${/\s$/.test(input) ? " " : ""}` : input;
   const inLines = shownInput ? wrapInput(shownInput, iw) : [""];
   const shown = inLines.slice(-5);
-  // Two empty rows at the bottom keep the input clear of overlays such as Rex's iPhone message box.
-  const BOTTOM = W < 70 ? 4 : 2;
-  const avail = Math.max(1, H - (3 + shown.length + BOTTOM));
+  const placeholder = fg(T.sub) + (W < 50 ? "Message" : "Message  ·  Esc for terminal") + C.reset;
+  const arrow = (input.trim() ? fg(T.blue) : fg(T.field)) + "⬆" + C.reset;
+  const border = fg(T.field);
+  const field: string[] = [" " + border + "╭" + "─".repeat(fw - 2) + "╮" + C.reset];
+  shown.forEach((l, i) => {
+    const content = input ? l : placeholder;
+    const last = i === shown.length - 1;
+    const tailW = last ? 2 : 0;
+    field.push(" " + border + "│" + C.reset + " " + content + " ".repeat(Math.max(0, fw - 4 - vis(content) - tailW)) + (last ? " " + arrow : "") + " " + border + "│" + C.reset);
+  });
+  field.push(" " + border + "╰" + "─".repeat(fw - 2) + "╯" + C.reset);
+
+  const BOTTOM = W < 70 ? 3 : 1;
+  const top = [centered(name, inner), centered(sub, inner), fg(T.field) + "─".repeat(inner) + C.reset];
+  const avail = Math.max(1, H - (top.length + field.length + BOTTOM));
   const maxScroll = Math.max(0, body.length - avail);
   scroll = Math.min(scroll, maxScroll);
   const end = body.length - scroll; const view = body.slice(Math.max(0, end - avail), end);
   while (view.length < avail) view.unshift("");
+  if (scroll) view[view.length - 1] = C.dim + centered(`↓ ${scroll} lines below · PgDn`, inner) + C.reset;
   // Every row is placed explicitly, so nothing scrolls the screen.
-  const rows = [head, ...view, `${C.dim}${"─".repeat(inner)}${C.reset}`, clip(status, inner),
-    ...shown.map((l, i) => (i === 0 ? `${C.you}›${C.reset} ` : "  ") + l)];
-  let out = `\x1b]0;${state.agent} · chat\x07`;
+  const rows = [...top, ...view, ...field];
+  let out = `\x1b]0;${state.agent}\x07`;
   rows.forEach((r, i) => { out += `${E}${i + 1};1H${E}2K${pad}${r}`; });
   for (let i = rows.length; i < H; i++) out += `${E}${i + 1};1H${E}2K`;
-  const inputRow = rows.length;
-  const inputCol = pad.length + 3 + vis(shown[shown.length - 1]);
+  const inputRow = rows.length - 1;
+  const inputCol = pad.length + 4 + (input ? vis(shown[shown.length - 1]) : 0);
   out += `${E}${inputRow};${inputCol}H`;
+  if (flash && Date.now() < flashUntil) out += `${E}${top.length};1H${pad}${fg(rgb(255, 69, 58))}${centered(flash, inner)}${C.reset}${E}${inputRow};${inputCol}H`;
   process.stdout.write(out);
 }
 
