@@ -1123,6 +1123,10 @@ function userLines(text: string, width: number): string[] {
 const plainOf = (m: { role: Role; text: string }) => memoize(`p|${m.role}|${m.text}`, () => m.role === "user" ? splitAttachments(m.text).text : prose(m.text).join("\n").replace(ESC_RE, "").replace(/[\u0002\u0004]/g, ""));
 const splitMemo = (text: string) => memoize(`s|${text}`, () => splitAttachments(text));
 const widest = (lines: string[]) => memoize(`w|${lines.join("\u0000")}`, () => Math.max(1, ...lines.map(vis)));
+// Photos the agent names by path in a reply (a screenshot it took, images it made) show under it.
+const agentPhotos = (text: string): Img[] => memoize(`ap|${text}`, () =>
+  [...new Set(text.match(PATH_RE) || [])].map((p) => p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME))
+    .filter((p) => IMAGE_EXT.test(p) && existsSync(p)).map((p) => loadImg(p)).filter(Boolean) as Img[]);
 function drawThreadGfx(W: number, H: number): string {
   const plain = chatStyle === "plain";
   // The plain look keeps lines to a readable 110 columns, centred.
@@ -1178,14 +1182,14 @@ function drawThreadGfx(W: number, H: number): string {
   };
   const label = (who: string, colour: string, at?: number, tag = "") =>
     `${fg(colour)}${C.bold}${who}${C.reset}${at ? `${fg(T.sub)} · ${stamp(at)}${C.reset}` : ""}${tag ? `${fg(T.sub)} · ${tag}${C.reset}` : ""}`;
-  const pushPhotos = (imgs: Img[]) => {
+  const pushPhotos = (imgs: Img[], side: "left" | "right" = "right") => {
     const key = imgs.map((x) => x.id).join(",");
     const lab = imgs.length > 1 ? `▦ ${imgs.length} photos` : "";
-    if (lab) body.push(fg(T.blue) + rightAlign(lab + " ", inner) + C.reset);
+    if (lab) body.push(side === "left" ? "  " + fg(T.blue) + lab + C.reset : fg(T.blue) + rightAlign(lab + " ", inner) + C.reset);
     const peek = Math.min(imgs.length - 1, 2);
     const box = fit(imgs[stackFront.get(key) ?? 0], Math.min(W >= 100 ? 36 : Math.floor(inner * 0.62), 44), 16);
     const cols = box.cols + Math.ceil((peek * 9) / cellW);
-    stacks.push({ line: body.length, rows: box.rows, col: inner - cols - 1, cols, key, imgs });
+    stacks.push({ line: body.length, rows: box.rows, col: side === "left" ? 2 : inner - cols - 1, cols, key, imgs });
     for (let k = 0; k < box.rows; k++) body.push("");
     lastPhotos = imgs;
   };
@@ -1220,6 +1224,8 @@ function drawThreadGfx(W: number, H: number): string {
       } else {
         body.push(label(state.agent, T.orange, m.at));
         pushPlain(agentLines(m.text, inner - 2), "left");
+        const shown = agentPhotos(m.text);
+        if (shown.length) { body.push(""); pushPhotos(shown, "left"); }
         if (!next || next.role !== "agent") pushSteps(m);
       }
       return;
@@ -1347,7 +1353,9 @@ function drawThreadGfx(W: number, H: number): string {
   shown.forEach((l, i) => {
     const content = searchMode
       ? fg(T.text) + "Search: " + search.q + C.reset + fg(T.sub) + (search.q ? `   ${search.count ? `${(search.idx % search.count) + 1} of ${search.count}` : "no matches"}  ·  Enter older  ·  Esc done` : "   type to find in this chat  ·  Esc done") + C.reset
-      : input ? fg(T.text) + l + C.reset : fg(T.sub) + hintIdle + C.reset;
+      : input ? fg(T.text) + l + C.reset
+      : suggestion && !state.working && !prompt ? fg(T.sub) + clip(suggestion, fieldCols - 8) + "  " + fg(T.hair) + "Tab" + C.reset
+      : fg(T.sub) + hintIdle + C.reset;
     bar.push(plain ? (i === 0 ? fg(T.blue) + "›" + C.reset + " " : "  ") + content : " ".repeat(6) + content);
   });
   if (plain) {
@@ -1416,6 +1424,8 @@ function drawThreadGfx(W: number, H: number): string {
   const menuRow0 = rows.length - barRows - chipRows.length + 1 + menuTop;
   menu.forEach((c, k) => rowActs.push({ row: menuRow0 + k, c0: margin + 1, c1: margin + inner, fn: () => { input = c.name + " "; menuSel = 0; } }));
   // Send / stop button at the right end of the field's last text row.
+  // Tapping a suggestion fills it in.
+  if (!input && suggestion && !state.working && !prompt && !searchMode) rowActs.push({ row: plain ? rows.length - padBottom - shown.length + 1 : rows.length - 1, c0: margin + 1, c1: margin + inner - 6, fn: () => { input = suggestion; } });
   if (plain && state.working) rowActs.push({ row: rows.length - padBottom - shown.length - 1, c0: margin + inner - 6, c1: margin + inner, fn: stopAgent });
   if (!plain) rowActs.push({ row: rows.length - 1, c0: margin + inner - 5, c1: margin + inner, fn: () => {
     if (input.trim() || attached.length) { const t = input; input = ""; send(t); } else if (state.working) stopAgent();
@@ -1797,6 +1807,7 @@ process.stdin.on("data", (d: Buffer) => {
     if (prompt && !input && /^[1-9]$/.test(ch) && +ch <= prompt.options.length) { choosePrompt(+ch - 1); continue; }
     const menu = slashMatches();
     if (menu.length && ch === "\t") { input = menu[menuSel].name + " "; menuSel = 0; continue; }
+    if (ch === "\t" && !input && suggestion && !state.working) { input = suggestion; continue; }
     if (ch === "\x03") { if (input) input = ""; else if (state.working) stopAgent(); else { flash = "Nothing to stop · Esc leaves chat mode"; flashUntil = Date.now() + 2000; } }
     else if (ch === "\r") {
       // In the slash menu, Enter sends the highlighted command unless you already typed one exactly.
@@ -1878,11 +1889,28 @@ function parsePrompt(screen: string): Prompt | null {
   }
   return { question, options: opts.map(({ n, label, desc }) => ({ n, label, desc })), cur: Math.max(0, opts.findIndex((o) => o.marked)) };
 }
+// Claude's suggested next prompt: grey text in its empty input line (Tab accepts it there).
+let suggestion = "";
+function readSuggestion(vt: string): string {
+  const rows = vt.replace(/\r/g, "").split("\n").slice(-12);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const m = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "").match(/^[❯›][\u00a0 ](.*)$/);
+    if (!m) continue;
+    // Typed text starts plain; a suggestion starts styled (the cursor block, then grey).
+    if (!/^\x1b\[/.test(m[1])) return "";
+    const text = m[1].replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ").trim();
+    return text.length > 1 ? text : "";
+  }
+  return "";
+}
 function pollPrompt() {
   if (capBusy || Date.now() - lastCap < 900 || !target) return;
   capBusy = true; lastCap = Date.now();
-  const pr = Bun.spawn([REX, "capture", "-b", target, "--trim"], { stdout: "pipe", stderr: "ignore" });
-  new Response(pr.stdout).text().then((t) => {
+  const pr = Bun.spawn([REX, "capture", "-b", target, "--format", "vt", "--trim"], { stdout: "pipe", stderr: "ignore" });
+  new Response(pr.stdout).text().then((vt) => {
+    const t = vt.replace(/\r/g, "").replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ");
+    const sg = readSuggestion(vt);
+    if (sg !== suggestion) { suggestion = sg; lastFrame = ""; }
     const np = Date.now() < promptHold ? null : parsePrompt(t);
     if (JSON.stringify(np) !== JSON.stringify(prompt)) {
       if (np && !prompt) notify(`${state.agent} needs you`, np.question[0] || np.options.map((o) => o.label).join(" / "));
