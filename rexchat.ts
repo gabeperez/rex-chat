@@ -292,7 +292,7 @@ class AgySource {
 
 // ---------- rendering ----------
 const E = "\x1b[";
-const C = { chip: E + "48;5;24m" + E + "38;5;255m", youBg: E + "48;5;236m" + E + "38;5;255m", reset: E + "0m", dim: E + "2m", bold: E + "1m", you: E + "38;5;75m", agent: E + "38;5;214m", work: E + "38;5;114m", gray: E + "38;5;244m", inv: E + "7m" };
+const C = { youBg: E + "48;5;236m" + E + "38;5;255m", reset: E + "0m", dim: E + "2m", bold: E + "1m", you: E + "38;5;75m", agent: E + "38;5;214m", work: E + "38;5;114m", gray: E + "38;5;244m", inv: E + "7m" };
 const ESC_RE = /\x1b\[[0-9;]*m/g;
 const WIDE = /\p{Extended_Pictographic}/u;
 const vis = (s: string) => { let n = 0; for (const ch of s.replace(ESC_RE, "")) n += WIDE.test(ch) ? 2 : ch === "\uFE0F" ? 0 : 1; return n; };
@@ -302,28 +302,35 @@ const vis = (s: string) => { let n = 0; for (const ch of s.replace(ESC_RE, "")) 
 const PATH_RE = /(?:file:\/\/)?(?:~|\/(?:Users|private|tmp|var|Volumes|home))(?:\\ |[^\s\\])+?\.[A-Za-z0-9]{1,8}(?=$|[\s,;:)\]'"])/g;
 const IMAGE_EXT = /\.(png|jpe?g|gif|heic|heif|webp|bmp|tiff?|svg)$/i;
 const VIDEO_EXT = /\.(mov|mp4|m4v|webm|avi|mkv)$/i;
-type Attach = { kind: "image" | "video" | "file"; name: string };
+type Attach = { kind: "image" | "video" | "file"; name: string; bytes?: number };
 function splitAttachments(text: string): { text: string; files: Attach[] } {
   const files: Attach[] = [];
   let t = text.replace(/\[Image #\d+\]/g, () => { files.push({ kind: "image", name: "" }); return " "; });
   t = t.replace(PATH_RE, (m) => {
     const path = m.replace(/^file:\/\//, "").replace(/\\ /g, " ");
     const name = path.split("/").pop() || path;
-    files.push({ kind: IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : "file", name });
+    let bytes: number | undefined;
+    try { bytes = statSync(path.replace(/^~/, HOME)).size; } catch {}
+    files.push({ kind: IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : "file", name, bytes });
     return " ";
   });
   return { text: t.replace(/[ \t]{2,}/g, " ").replace(/^\s+|\s+$/g, ""), files };
 }
-const ICON = { image: "🖼", video: "🎬", file: "📄" } as const;
-// One attachment shows its name; several show a count per kind: "🖼 3 images · 📄 2 files".
+// Styled after Antigravity's CLI: "📎 1 image · 130 KB", "📎 2 images, 1 file · 1.4 MB".
 function attachLabel(files: Attach[]): string {
-  if (files.length === 1) { const f = files[0]; return `${ICON[f.kind]} ${f.name || "Image"}`; }
   const parts: string[] = [];
   for (const k of ["image", "video", "file"] as const) {
     const n = files.filter((f) => f.kind === k).length;
-    if (n) parts.push(`${ICON[k]} ${n} ${k}${n === 1 ? "" : "s"}`);
+    if (n) parts.push(`${n} ${k}${n === 1 ? "" : "s"}`);
   }
-  return parts.join(" · ");
+  const sized = files.filter((f) => f.bytes !== undefined);
+  const total = sized.reduce((t, f) => t + (f.bytes || 0), 0);
+  return `📎 ${parts.join(", ")}${sized.length ? ` · ${fmtBytes(total)}` : ""}`;
+}
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
 // Hide code: fenced blocks become one dim line; keep prose and lists.
@@ -440,13 +447,13 @@ function draw() {
     body.push("");
     const label = `${C.you}${C.bold}You${C.reset}${at ? `${C.dim} · ${stamp(at)}${C.reset}` : ""}${tag}`;
     body.push(" ".repeat(Math.max(0, inner - vis(label))) + label);
-    if (files.length) {
-      const chip = ` ${clip(attachLabel(files), w - 2)} `;
-      body.push(" ".repeat(Math.max(0, inner - vis(chip))) + C.chip + chip + C.reset);
-    }
     if (text) for (const l of text.split("\n")) for (const x of wrap(l, w - 2)) {
       const cell = ` ${x} `;
       body.push(" ".repeat(Math.max(0, inner - vis(cell))) + C.youBg + cell + C.reset);
+    }
+    if (files.length) {
+      const note = `▸ ${clip(attachLabel(files), w - 3)} `;
+      body.push(" ".repeat(Math.max(0, inner - vis(note))) + C.dim + note + C.reset);
     }
   };
 

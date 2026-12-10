@@ -42,6 +42,8 @@ cd rex-chat
 
 Type in the chat view and press Enter to send to the agent. PgUp and PgDn scroll.
 
+The thread shows one reply per turn: while the agent works, its latest note sits in the status line instead of piling up. Every message has a timestamp. Attached files collapse into one line under the message, such as `▸ 📎 2 images, 1 file · 1.4 MB`.
+
 Permission prompts and multiple-choice questions only appear in the terminal, so switch back to answer them.
 
 ## How it works
