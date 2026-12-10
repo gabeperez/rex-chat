@@ -2,7 +2,7 @@
 // rexchat: a chat-only view of a Claude Code, Codex or Antigravity CLI running in a Rex pane.
 // It reads the agent's own transcript, so the agent keeps running untouched underneath.
 import { Database } from "bun:sqlite";
-import { existsSync, readFileSync, readdirSync, statSync, openSync, readSync, closeSync } from "fs";
+import { existsSync, readFileSync, readdirSync, statSync, openSync, readSync, closeSync, mkdirSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 
@@ -312,7 +312,7 @@ function splitAttachments(text: string): { text: string; files: Attach[] } {
     const name = path.split("/").pop() || path;
     let bytes: number | undefined;
     try { bytes = statSync(path.replace(/^~/, HOME)).size; } catch {}
-    files.push({ kind: IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : "file", name, bytes, path: m });
+    files.push({ kind: IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : "file", name, bytes, path: path.replace(/^~/, HOME) });
     return " ";
   });
   return { text: t.replace(/[ \t]{2,}/g, " ").replace(/^\s+|\s+$/g, ""), files };
@@ -434,37 +434,105 @@ function refreshSource() {
   source = k === "claude" ? new ClaudeSource(p.pid) : k === "codex" ? new CodexSource(p.pid, p.cwd) : new AgySource(p.pid);
 }
 
+// ---------- images (kitty graphics protocol) ----------
+// Rex draws kitty-protocol images. Each picture is converted once to a PNG thumbnail with sips,
+// sent to the terminal once under an id, then placed wherever its card lands on screen.
+const THUMBS = join(HOME, ".cache", "rex-chat", "thumbs");
+type Img = { id: number; src: string; png: string; w: number; h: number; name: string };
+const imgCache = new Map<string, Img | null>();
+let nextImgId = 4100;
+const transmitted = new Set<number>();
+function loadImg(src: string): Img | null {
+  if (imgCache.has(src)) return imgCache.get(src)!;
+  let img: Img | null = null;
+  try {
+    const st = statSync(src);
+    mkdirSync(THUMBS, { recursive: true });
+    const png = join(THUMBS, `${Bun.hash(src + st.mtimeMs).toString(16)}.png`);
+    if (!existsSync(png)) Bun.spawnSync(["sips", "-s", "format", "png", "-Z", "1400", src, "--out", png], { stdout: "ignore", stderr: "ignore" });
+    const info = Bun.spawnSync(["sips", "-g", "pixelWidth", "-g", "pixelHeight", png]).stdout.toString();
+    const w = Number(info.match(/pixelWidth: (\d+)/)?.[1]), h = Number(info.match(/pixelHeight: (\d+)/)?.[1]);
+    if (w && h) img = { id: nextImgId++, src, png, w, h, name: src.split("/").pop() || src };
+  } catch {}
+  imgCache.set(src, img);
+  return img;
+}
+function transmit(img: Img): string {
+  if (transmitted.has(img.id)) return "";
+  transmitted.add(img.id);
+  const data = readFileSync(img.png).toString("base64");
+  let out = "";
+  for (let i = 0; i < data.length; i += 4096) {
+    const more = i + 4096 < data.length ? 1 : 0;
+    out += i === 0 ? `\x1b_Gf=100,a=t,i=${img.id},q=2,m=${more};${data.slice(i, i + 4096)}\x1b\\` : `\x1b_Gm=${more};${data.slice(i, i + 4096)}\x1b\\`;
+  }
+  return out;
+}
+const place = (img: Img, row: number, col: number, cols: number, rows: number, z = 0, pid = 1) =>
+  `${E}${row};${col}H\x1b_Ga=p,i=${img.id},p=${pid},c=${cols},r=${rows},C=1,z=${z},q=2\x1b\\`;
+const CLEAR_IMAGES = "\x1b_Ga=d,d=a,q=2\x1b\\";
+// Fit an image into a box of terminal cells; cells are about twice as tall as they are wide.
+function fit(img: Img, maxCols: number, maxRows: number) {
+  let cols = maxCols, rows = Math.max(1, Math.round((cols * img.h) / img.w / 2));
+  if (rows > maxRows) { rows = maxRows; cols = Math.max(1, Math.round((rows * 2 * img.w) / img.h)); }
+  return { cols, rows };
+}
+
+// Full-screen preview of a message's photos; ← → or a tap on either side pages through them.
+let preview: { imgs: Img[]; idx: number } | null = null;
+type Hit = { r0: number; r1: number; c0: number; c1: number; imgs: Img[] };
+let hits: Hit[] = [];
+let lastPhotos: Img[] = [];
+let lastFrame = "";
+
 // ---------- iOS-style rendering ----------
-// Dark-mode iOS palette. The whole pane is painted, so it reads as an app rather than a terminal.
 const rgb = (r: number, g: number, b: number) => `${r};${g};${b}`;
-const T = {
-  base: rgb(0, 0, 0),           // systemBackground (dark)
-  text: rgb(255, 255, 255),
-  prose: rgb(229, 229, 234),    // agent replies
-  blue: rgb(10, 132, 255),      // systemBlue / iMessage
-  chip: rgb(44, 44, 46),        // secondarySystemBackground
-  sub: rgb(142, 142, 147),      // secondaryLabel
-  hair: rgb(56, 56, 58),        // separator
-  field: rgb(28, 28, 30),
-  orange: rgb(255, 159, 10),
-  red: rgb(255, 69, 58),
+// iOS system colours for dark and light appearance.
+const DARK = {
+  base: rgb(0, 0, 0), text: rgb(255, 255, 255), onBlue: rgb(255, 255, 255),
+  blue: rgb(10, 132, 255), gray: rgb(38, 38, 41), chip: rgb(44, 44, 46),
+  sub: rgb(142, 142, 147), hair: rgb(56, 56, 58), orange: rgb(255, 159, 10), red: rgb(255, 69, 58),
 };
+const LIGHT = {
+  base: rgb(255, 255, 255), text: rgb(0, 0, 0), onBlue: rgb(255, 255, 255),
+  blue: rgb(0, 122, 255), gray: rgb(233, 233, 235), chip: rgb(242, 242, 247),
+  sub: rgb(142, 142, 147), hair: rgb(198, 198, 200), orange: rgb(255, 149, 0), red: rgb(255, 59, 48),
+};
+// Appearance: "auto" follows the terminal's background colour; /light and /dark pin it.
+const THEME_FILE = join(HOME, ".config", "rex-chat", "theme");
+let themePref: "auto" | "light" | "dark" = (() => { try { const t = readFileSync(THEME_FILE, "utf8").trim(); return t === "light" || t === "dark" ? t : "auto"; } catch { return "auto"; } })();
+let termIsLight = false;
+let T = DARK;
+let BASE = "";
+function applyTheme() {
+  T = themePref === "light" || (themePref === "auto" && termIsLight) ? LIGHT : DARK;
+  BASE = bg(T.base) + fg(T.text);
+  lastFrame = "";
+}
+function setTheme(t: "auto" | "light" | "dark") {
+  themePref = t;
+  try { mkdirSync(join(HOME, ".config", "rex-chat"), { recursive: true }); Bun.write(THEME_FILE, t + "\n"); } catch {}
+  applyTheme();
+}
 const fg = (c: string) => `${E}38;2;${c}m`;
 const bg = (c: string) => `${E}48;2;${c}m`;
-const BASE = bg(T.base) + fg(T.text);
+applyTheme();
 
-// A rounded bubble: half-block caps for soft ends, an iMessage tail on the last bubble of a run.
-function bubble(lines: string[], fill: string, ink: string, tail: boolean, right: number): string[] {
+// A rounded bubble with an iMessage tail on the last bubble of a run. `edge` is the right edge
+// for your bubbles and the left edge for the agent's.
+function bubble(lines: string[], fill: string, ink: string, tail: boolean, side: "left" | "right", edge: number): string[] {
   const textW = Math.max(1, ...lines.map(vis));
   const bw = textW + 4;
-  const sp = " ".repeat(Math.max(0, right - bw));
+  const sp = " ".repeat(Math.max(0, side === "right" ? edge - bw : edge));
   const cap = fg(fill);
   const out = [sp + cap + "▗" + "▄".repeat(bw - 2) + "▖" + C.reset];
   for (const l of lines) {
     const body = l.split(C.reset).join(C.reset + bg(fill) + fg(ink));
     out.push(sp + bg(fill) + fg(ink) + "  " + body + " ".repeat(textW - vis(l)) + "  " + C.reset);
   }
-  out.push(sp + cap + "▝" + "▀".repeat(tail ? bw - 1 : bw - 2) + (tail ? "▘" : "▘") + C.reset);
+  if (!tail) out.push(sp + cap + "▝" + "▀".repeat(bw - 2) + "▘" + C.reset);
+  else if (side === "right") out.push(sp + cap + "▝" + "▀".repeat(bw - 1) + "▘" + C.reset);
+  else out.push(sp.slice(1) + cap + "▝" + "▀".repeat(bw - 1) + "▘" + C.reset);
   return out;
 }
 const center = (text: string, w: number) => " ".repeat(Math.max(0, Math.floor((w - vis(text)) / 2))) + text;
@@ -477,21 +545,47 @@ function dayStamp(ms: number): string {
   if (d.toDateString() === y.toDateString()) return `Yesterday ${hm}`;
   return `${d.toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric" })} ${hm}`;
 }
-// One attachment chip per message, like an iMessage attachment bubble.
-function fileChip(files: Attach[], right: number): string[] {
-  const label = attachLabel(files);
-  return bubble([fg(T.text) + label + C.reset], T.chip, T.text, false, right);
+
+function paintFrame(rows: string[], margin: number, title: string, H: number) {
+  const pad = " ".repeat(margin);
+  const paint = (r: string) => BASE + pad + r.split(C.reset).join(C.reset + BASE);
+  let out = `\x1b]0;${title}\x07`;
+  rows.forEach((r, i) => { out += `${E}${i + 1};1H${BASE}${E}2K${paint(r)}`; });
+  for (let i = rows.length; i < H; i++) out += `${E}${i + 1};1H${BASE}${E}2K`;
+  return out;
+}
+
+function drawPreview(W: number, H: number) {
+  const pv = preview!;
+  const img = pv.imgs[pv.idx];
+  const head = `${fg(T.blue)}‹ Back${C.reset}` + " ".repeat(Math.max(1, Math.floor((W - 2) / 2) - 6 - Math.floor(vis(`${pv.idx + 1} of ${pv.imgs.length}`) / 2))) + `${C.bold}${pv.idx + 1} of ${pv.imgs.length}${C.reset}`;
+  const box = fit(img, W - 6, H - 5);
+  const row = 3 + Math.floor((H - 5 - box.rows) / 2), col = 1 + Math.floor((W - box.cols) / 2);
+  const rows = [head, ""];
+  while (rows.length < H - 1) rows.push("");
+  const nav = pv.imgs.length > 1 ? "← → or tap a side to page · " : "";
+  rows[H - 2] = fg(T.sub) + center(`${img.name} · ${nav}Esc or tap the middle to close`, W - 2) + C.reset;
+  let out = paintFrame(rows, 1, agentTitle || state.agent, H);
+  out += CLEAR_IMAGES + transmit(img) + place(img, row, col, box.cols, box.rows, 0, 9);
+  hits = [];
+  return out + `${E}${H};1H`;
 }
 
 function draw() {
   const W = process.stdout.columns || 80, H = process.stdout.rows || 24;
-  // Use the whole width with small margins; bubbles stay narrower so lines remain easy to read.
+  let out: string;
+  if (preview) out = drawPreview(W, H);
+  else out = drawThread(W, H);
+  if (out === lastFrame) return;
+  lastFrame = out;
+  process.stdout.write(out);
+}
+
+function drawThread(W: number, H: number): string {
   // Very wide windows cap at 160 columns, centred, so your bubbles and the replies stay within one glance.
   const margin = W > 166 ? Math.floor((W - 160) / 2) : W >= 100 ? 3 : 1;
   const inner = Math.max(24, W - margin * 2);
-  const pad = " ".repeat(margin);
   const bubbleText = Math.max(12, Math.floor(inner * (W >= 100 ? 0.62 : 0.78)) - 4);
-  const proseW = Math.min(inner - 2, 110);
   const msgs = state.msgs;
   const live = state.working && msgs.length && msgs[msgs.length - 1].role === "agent" ? msgs[msgs.length - 1] : null;
   // A send is confirmed once any user message at or after it reaches the transcript.
@@ -503,6 +597,9 @@ function draw() {
   const lastUser = items.map((m) => m.role).lastIndexOf("user");
 
   const body: string[] = [];
+  type Card = { line: number; rows: number; cols: number; x: number; fan: number; imgs: Img[] };
+  const cards: Card[] = [];
+  lastPhotos = [];
   let prevAt = 0;
   items.forEach((m, i) => {
     const next = items[i + 1], prev = items[i - 1];
@@ -511,61 +608,67 @@ function draw() {
     if (prev && prev.role !== m.role) body.push("");
     if (m.role === "user") {
       const { text, files } = splitAttachments(m.text);
-      if (files.length) body.push(...fileChip(files, inner));
+      const imgs = files.filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
+      const rest = files.filter((f) => !imgs.some((g) => g.src === f.path));
+      if (imgs.length) {
+        // Photo card; several photos fan out behind the first, as in Messages.
+        const fan = Math.min(imgs.length - 1, 2);
+        const maxCols = Math.min(W >= 100 ? 34 : Math.floor(inner * 0.6), 40);
+        const box = fit(imgs[0], maxCols, 14);
+        const x = Math.max(0, inner - box.cols - fan * 2 - 1);
+        cards.push({ line: body.length, rows: box.rows, cols: box.cols, x, fan, imgs });
+        for (let k = 0; k < box.rows + fan; k++) body.push("");
+        const cap = imgs.length > 1 ? `🖼 ${imgs.length} photos · click to view` : `🖼 ${imgs[0].name} · click to view`;
+        body.push(fg(T.sub) + rightAlign(cap + " ", inner) + C.reset);
+        lastPhotos = imgs;
+      }
+      if (rest.length) body.push(...bubble([attachLabel(rest)], T.chip, T.text, false, "right", inner));
       const lines: string[] = [];
       if (text) for (const l of text.split("\n")) lines.push(...wrap(l, bubbleText));
-      if (lines.length) body.push(...bubble(lines, T.blue, T.text, !next || next.role !== "user", inner));
+      if (lines.length) body.push(...bubble(lines, T.blue, T.onBlue, !next || next.role !== "user", "right", inner));
       if (i === lastUser) {
         const agentAfter = items.slice(i + 1).some((x) => x.role === "agent");
         const receipt = m.pending ? "Sending…" : state.working || agentAfter ? "Read" : "Delivered";
         body.push(fg(T.sub) + rightAlign(receipt + " ", inner) + C.reset);
       }
     } else {
-      // Replies read like the Claude and ChatGPT iOS apps: plain text, no bubble.
-      let first = true;
-      for (const l of prose(m.text)) {
-        if (!l.trim()) { body.push(""); continue; }
-        for (const w of wrap(l, proseW)) body.push(" " + fg(T.prose) + w.split(C.reset).join(C.reset + fg(T.prose)) + C.reset);
-        first = false;
-      }
-      if (first) body.push("");
+      const lines: string[] = [];
+      for (const l of prose(m.text)) lines.push(...wrap(l, bubbleText));
+      while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+      body.push(...bubble(lines.length ? lines : [""], T.gray, T.text, !next || next.role !== "agent", "left", 1));
     }
   });
   if (state.working) {
     body.push("");
     const k = tick % 3;
     const dots = [0, 1, 2].map((d) => (d === k ? fg(T.text) : fg(T.sub)) + "●").join(" ");
-    body.push(...bubble([dots + C.reset], T.chip, T.text, true, 11));
+    body.push(...bubble([dots + C.reset], T.gray, T.text, true, "left", 1));
     const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
     const note = live ? (live.text.split("\n").find((l) => l.trim()) || "") : "";
     const meta = [el, state.steps ? `${state.steps} step${state.steps === 1 ? "" : "s"}` : "", note].filter(Boolean).join(" · ");
-    if (meta) body.push(" " + fg(T.sub) + clip(meta, inner - 2) + C.reset);
+    if (meta) body.push("  " + fg(T.sub) + clip(meta, inner - 3) + C.reset);
   }
 
-  // Navigation bar: "‹ Terminal" back button, centred title and status, hairline.
+  // Navigation bar: "‹ Terminal", centred name and status, hairline.
   const back = fg(T.blue) + "‹ Terminal" + C.reset;
-  const title = C.bold + fg(T.text) + state.agent + C.reset;
+  const titleRow = back + " ".repeat(Math.max(1, Math.floor((inner - vis(state.agent)) / 2) - vis("‹ Terminal"))) + C.bold + state.agent + C.reset;
   const subText = state.note || (state.working ? "typing…" : "Active");
-  const sub = fg(state.note ? T.orange : T.sub) + subText + C.reset;
-  const titleRow = back + " ".repeat(Math.max(1, Math.floor((inner - vis(state.agent)) / 2) - vis("‹ Terminal"))) + title;
-  const nav = [titleRow, center(sub, inner), fg(T.hair) + "─".repeat(inner) + C.reset];
+  const nav = [titleRow, center(fg(state.note ? T.orange : T.sub) + subText + C.reset, inner), fg(T.hair) + "─".repeat(inner) + C.reset];
 
-  // Input bar: attachment chips, a rounded field, placeholder, and a blue send button.
-  const fw = inner;
-  const iw = fw - 7;
+  // Input bar: attachment chips, a rounded field, placeholder, and a send button.
+  const fw = inner, iw = fw - 7;
   const inLines = input ? wrapInput(input, iw) : [""];
   const shown = inLines.slice(-5);
-  const canSend = !!(input.trim() || attached.length);
-  const arrow = (canSend ? fg(T.blue) : fg(T.hair)) + "⬆" + C.reset;
+  const arrow = (input.trim() || attached.length ? fg(T.blue) : fg(T.hair)) + "⬆" + C.reset;
   const edge = fg(T.hair);
   const bar: string[] = [];
   if (attached.length) {
     const chips = attached.map((f) => `${bg(T.chip)}${fg(T.text)} ${ICONS[f.kind]} ${f.name}${f.bytes !== undefined ? ` · ${fmtBytes(f.bytes)}` : ""} ${C.reset}`).join(" ");
-    bar.push(" " + clip(chips, fw - 2) + "  " + fg(T.sub) + "⌫ removes" + C.reset);
+    bar.push(" " + clip(chips, fw - 14) + "  " + fg(T.sub) + "⌫ removes" + C.reset);
   }
   bar.push(edge + "╭" + "─".repeat(fw - 2) + "╮" + C.reset);
   shown.forEach((l, i) => {
-    const content = input ? fg(T.text) + l + C.reset : fg(T.sub) + "Message" + C.reset;
+    const content = input ? l : fg(T.sub) + (lastPhotos.length ? "Message  ·  Ctrl+O views photos" : "Message") + C.reset;
     const last = i === shown.length - 1;
     bar.push(edge + "│" + C.reset + " " + content + " ".repeat(Math.max(0, fw - 4 - vis(content) - (last ? 2 : 0))) + (last ? arrow + " " : "") + edge + "│" + C.reset);
   });
@@ -575,26 +678,40 @@ function draw() {
   const avail = Math.max(1, H - (nav.length + bar.length + BOTTOM));
   const maxScroll = Math.max(0, body.length - avail);
   scroll = Math.min(scroll, maxScroll);
-  const end = body.length - scroll; const view = body.slice(Math.max(0, end - avail), end);
+  const end = body.length - scroll, start = Math.max(0, end - avail);
+  const view = body.slice(start, end);
+  const padTop = avail - view.length;
   while (view.length < avail) view.unshift("");
   if (scroll) view[view.length - 1] = fg(T.blue) + center(`↓ ${scroll} lines below · PgDn`, inner) + C.reset;
   if (flash && Date.now() < flashUntil) nav[1] = fg(T.red) + center(flash, inner) + C.reset;
 
-  // Paint every row on the app background; resets fall back to it instead of the terminal's.
   const rows = [...nav, ...view, ...bar];
-  const paint = (r: string) => BASE + pad + r.split(C.reset).join(C.reset + BASE);
-  let out = `\x1b]0;${agentTitle || state.agent}\x07`;
-  rows.forEach((r, i) => { out += `${E}${i + 1};1H${BASE}${E}2K${paint(r)}`; });
-  for (let i = rows.length; i < H; i++) out += `${E}${i + 1};1H${BASE}${E}2K`;
+  let out = paintFrame(rows, margin, agentTitle || state.agent, H);
+  // Photo cards: only those fully on screen are drawn.
+  out += CLEAR_IMAGES;
+  hits = [];
+  const rowOf = (line: number) => nav.length + padTop + (line - start) + 1;
+  let pid = 1;
+  for (const c of cards) {
+    if (c.line < start || c.line + c.rows + c.fan > end - (scroll ? 1 : 0)) continue;
+    const top = rowOf(c.line), left = margin + c.x + 1;
+    for (let k = c.fan; k >= 1; k--) {
+      const im = c.imgs[k];
+      out += transmit(im) + place(im, top + c.fan - k, left + k * 2, c.cols, c.rows, -k, pid++);
+    }
+    out += transmit(c.imgs[0]) + place(c.imgs[0], top + c.fan, left, c.cols, c.rows, 0, pid++);
+    hits.push({ r0: top, r1: top + c.fan + c.rows, c0: left, c1: left + c.cols + c.fan * 2, imgs: c.imgs });
+  }
   const inputRow = rows.length - 1;
   const inputCol = margin + 3 + (input ? vis(shown[shown.length - 1]) : 0);
-  out += `${E}${inputRow};${inputCol}H`;
-  process.stdout.write(out);
+  return out + `${E}${inputRow};${inputCol}H`;
 }
 
 function send(text: string) {
   if (!text.trim() && !attached.length) return;
   if (!attached.length && /^\/(code|terminal|exit-chat)$/.test(text.trim())) return quit();
+  const th = text.trim().match(/^\/(light|dark|auto)$/);
+  if (!attached.length && th) { setTheme(th[1] as any); flash = `Appearance: ${th[1]}`; flashUntil = Date.now() + 2500; return; }
   // Attachments go first as escaped paths, the way a terminal drop would type them.
   const paths = attached.map((f) => (f.path || "").replace(/ /g, "\\ ")).filter(Boolean);
   const full = [...paths, text.trim()].filter(Boolean).join(" ");
@@ -633,7 +750,7 @@ function quit() {
   bye();
 }
 function bye() {
-  process.stdout.write(E + "?1049l" + E + "?25h");
+  process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + E + "?1000l" + E + "?1006l" + E + "?1049l" + E + "?25h");
   process.exit(0);
 }
 
@@ -644,28 +761,41 @@ if (args[0] === "dump") {
   process.exit(0);
 }
 
-process.stdout.write(E + "?1049h" + E + "2J");
+process.stdout.write(E + "?1049h" + E + "2J" + E + "?1000h" + E + "?1006h" + "\x1b]11;?\x07");
 process.stdin.setRawMode?.(true);
 process.stdin.resume();
 const PAGE = () => Math.max(1, (process.stdout.rows || 24) - 8);
 // Input can arrive batched (typed text plus Enter in one read), so walk it key by key.
 process.stdin.on("data", (d: Buffer) => {
   let s = d.toString("utf8");
-  if (s === "\x1b" || s === "\x1b\x1b") return quit();
+  if (s === "\x1b" || s === "\x1b\x1b") { if (preview) { preview = null; draw(); return; } return quit(); }
   while (s.length) {
     const paste = s.match(/^\x1b\[200~([\s\S]*?)(\x1b\[201~|$)/);
     if (paste) { takePaste(paste[1]); s = s.slice(paste[0].length); continue; }
+    const osc = s.match(/^\x1b\]11;rgb:([0-9a-f]+)\/([0-9a-f]+)\/([0-9a-f]+)(\x07|\x1b\\)/i);
+    if (osc) {
+      const v = osc.slice(1, 4).map((h) => parseInt(h, 16) / (16 ** h.length - 1));
+      termIsLight = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2] > 0.5;
+      applyTheme(); s = s.slice(osc[0].length); continue;
+    }
+    const mouse = s.match(/^\x1b\[<(\d+);(\d+);(\d+)([Mm])/);
+    if (mouse) { onMouse(+mouse[1], +mouse[2], +mouse[3], mouse[4] === "M"); s = s.slice(mouse[0].length); continue; }
     const seq = s.match(/^\x1b\[[0-9;]*[~A-Za-z]/);
     if (seq) {
       const k = seq[0];
-      if (k === "\x1b[5~") scroll += PAGE();
+      if (preview) {
+        if (k === "\x1b[D") preview.idx = (preview.idx + preview.imgs.length - 1) % preview.imgs.length;
+        else if (k === "\x1b[C") preview.idx = (preview.idx + 1) % preview.imgs.length;
+      } else if (k === "\x1b[5~") scroll += PAGE();
       else if (k === "\x1b[6~") scroll = Math.max(0, scroll - PAGE());
       else if (k === "\x1b[A") scroll += 1;
       else if (k === "\x1b[B") scroll = Math.max(0, scroll - 1);
       s = s.slice(k.length); continue;
     }
     const ch = [...s][0]; s = s.slice(ch.length);
-    if (ch === "\x1b") return quit();
+    if (ch === "\x1b") { if (preview) { preview = null; continue; } return quit(); }
+    if (preview) { if (ch === "\r" || ch === "q" || ch === " ") preview = null; continue; }
+    if (ch === "\x0f") { if (lastPhotos.length) preview = { imgs: lastPhotos, idx: 0 }; continue; }
     if (ch === "\x03") { if (input) input = ""; else return quit(); }
     else if (ch === "\r" || ch === "\n") { const t = input; input = ""; send(t); }
     else if (ch === "\x7f" || ch === "\b") { if (input) input = [...input].slice(0, -1).join(""); else attached.pop(); }
@@ -674,7 +804,26 @@ process.stdin.on("data", (d: Buffer) => {
   }
   draw();
 });
-process.stdout.on("resize", draw);
+process.stdout.on("resize", () => { lastFrame = ""; draw(); });
+
+function onMouse(b: number, x: number, y: number, press: boolean) {
+  if (!press) return;
+  const W = process.stdout.columns || 80;
+  if (b === 64) { if (!preview) scroll += 3; return; }
+  if (b === 65) { if (!preview) scroll = Math.max(0, scroll - 3); return; }
+  if (b === 66 || b === 67) { if (preview) preview.idx = (preview.idx + (b === 67 ? 1 : preview.imgs.length - 1)) % preview.imgs.length; return; }
+  if (b !== 0) return;
+  if (preview) {
+    if (y <= 1 && x <= 10) { preview = null; return; }
+    if (preview.imgs.length > 1 && x < W / 3) preview.idx = (preview.idx + preview.imgs.length - 1) % preview.imgs.length;
+    else if (preview.imgs.length > 1 && x > (W * 2) / 3) preview.idx = (preview.idx + 1) % preview.imgs.length;
+    else preview = null;
+    return;
+  }
+  if (y === 1 && x <= 14) return quit();
+  const h = hits.find((h) => y >= h.r0 && y <= h.r1 && x >= h.c0 && x <= h.c1);
+  if (h) preview = { imgs: h.imgs, idx: 0 };
+}
 process.on("SIGTERM", bye);
 process.on("SIGHUP", bye);
 

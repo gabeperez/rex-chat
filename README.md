@@ -48,7 +48,7 @@ cd rex-chat
 
 Type in the chat view and press Enter to send to the agent. PgUp and PgDn scroll.
 
-The thread shows one reply per turn. While the agent works you see a typing bubble with the time elapsed, the step count and its latest note, and your last message reads Delivered, then Read. Time dividers appear when a conversation picks up again after 15 minutes. Attached files collapse into one line under the message, such as `▸ 📎 2 images, 1 file · 1.4 MB`.
+The thread shows one reply per turn. While the agent works you see a typing bubble with the time elapsed, the step count and its latest note, and your last message reads Delivered, then Read. Time dividers appear when a conversation picks up again after 15 minutes. Photos you attach show as cards in the thread; several fan out behind the first. Click a card (or press Ctrl+O) for a full-screen preview, then page with ← → or a tap on either side. Other files show as one chip, such as `📄 1 file · 1.4 MB`. Type `/light`, `/dark` or `/auto` to pick the appearance; auto follows the terminal's background.
 
 Permission prompts and multiple-choice questions only appear in the terminal, so switch back to answer them.
 
