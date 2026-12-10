@@ -447,8 +447,9 @@ function inline(t: string): string {
     .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\*)/g, (_m, p, a) => `${p}\x1b[3m${a}\x1b[23m`)
     .replace(/(^|\W)_([^_\s][^_]*?)_(?=\W|$)/g, (_m, p, a) => `${p}\x1b[3m${a}\x1b[23m`)
     .replace(/~~([^~]+)~~/g, "\x1b[9m$1\x1b[29m")
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, x, u) => { links.set(x, u); return `\x1b[4m${x}\x1b[24m`; })
-    .replace(/\[([^\]]+)\]\((?:file:\/\/)?[^)]+\)/g, "$1");
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, x, u) => { links.set(x, u); return linkText(x, u); })
+    .replace(/\[([^\]]+)\]\((?:file:\/\/)?[^)]+\)/g, "$1")
+    .replace(/(^|[\s(])(https?:\/\/[^\s)\]>"'\x1b]+[^\s)\]>"'.,;:\x1b])/g, (_m, p, u) => p + linkText(u, u));
   return t.replace(/\u0003(\d+)\u0003/g, (_m, k) => `${chipBg()}${spans[+k]}\x1b[49m`);
 }
 // A light touch of colour in code: comments dimmed, strings tinted.
@@ -797,6 +798,117 @@ function sendPic(pc: Pic): string {
 }
 // Place a picture that spans `rows` x `cols` cells starting at body row `row`, showing only the
 // rows between `from` and `to` (screen-clipped), behind text.
+// ---------- smart links: the site's icon in front, its brand colour on the text ----------
+// Icons come from the linked site itself (never a third-party icon service) and are cached
+// for 30 days, so a site is contacted once when one of its links first shows up.
+type Fav = { img: any; rgb: string | null; dark: boolean };
+const favs = new Map<string, Fav | null | "loading">();
+const FAV_DIR = join(HOME, ".cache", "rex-chat", "favicons");
+const hostOf = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
+function fav(url: string): Fav | null {
+  const h = hostOf(url);
+  if (!h || !canvasMod) return null;
+  const f = favs.get(h);
+  if (f === undefined) { favs.set(h, "loading"); loadFav(h); return null; }
+  return f === "loading" ? null : f;
+}
+async function fetchIcon(h: string): Promise<Buffer | null> {
+  const get = async (u: string) => {
+    const r = await fetch(u, { signal: AbortSignal.timeout(4000), headers: { "User-Agent": "Mozilla/5.0 (Macintosh) rex-chat" }, redirect: "follow" });
+    return r.ok ? r : null;
+  };
+  const tries: string[] = [];
+  try {
+    const page = await get(`https://${h}/`);
+    if (page) {
+      const html = (await page.text()).slice(0, 200000);
+      const found: { href: string; score: number }[] = [];
+      for (const tag of html.match(/<link\b[^>]*>/gi) || []) {
+        const rel = tag.match(/\brel=["']?([^"'>]+)/i)?.[1]?.toLowerCase() || "";
+        const href = tag.match(/\bhref=["']?([^"'\s>]+)/i)?.[1];
+        if (!href || !/icon/.test(rel) || /mask-icon/.test(rel)) continue;
+        const score = (/apple-touch/.test(rel) ? 3 : 0) + (/\.svg/i.test(href) ? 2 : /\.png/i.test(href) ? 1 : 0);
+        found.push({ href: new URL(href.replace(/&amp;/g, "&"), page.url).href, score });
+      }
+      found.sort((a, b) => b.score - a.score);
+      tries.push(...found.map((f) => f.href));
+    }
+  } catch {}
+  tries.push(`https://${h}/favicon.ico`);
+  for (const u of tries.slice(0, 4)) {
+    try { const r = await get(u); if (r) { const b = Buffer.from(await r.arrayBuffer()); if (b.length > 50) return b; } } catch {}
+  }
+  return null;
+}
+async function loadFav(h: string) {
+  const file = join(FAV_DIR, h.replace(/[^a-z0-9.-]/gi, "_") + ".img");
+  let bytes: Buffer | null = null;
+  try { if (existsSync(file) && Date.now() - statSync(file).mtimeMs < 30 * 864e5) bytes = readFileSync(file); } catch {}
+  if (!bytes) {
+    bytes = await fetchIcon(h);
+    try { mkdirSync(FAV_DIR, { recursive: true }); await Bun.write(file, bytes || ""); } catch {}
+  }
+  let out: Fav | null = null;
+  if (bytes && bytes.length) {
+    try {
+      const img = await canvasMod.loadImage(bytes);
+      // Brand colour: the average of the icon's clearly coloured pixels, if it has enough of them.
+      const c = canvasMod.createCanvas(24, 24), g = c.getContext("2d");
+      g.drawImage(img, 0, 0, 24, 24);
+      const d = g.getImageData(0, 0, 24, 24).data;
+      let r = 0, gg = 0, b = 0, n = 0, lumSum = 0, opaque = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] > 160) { opaque++; lumSum += (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255; }
+        const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
+        if (d[i + 3] > 160 && mx > 40 && (mx - mn) / mx > 0.35) { r += d[i]; gg += d[i + 1]; b += d[i + 2]; n++; }
+      }
+      out = { img, rgb: n >= 12 ? rgb(Math.round(r / n), Math.round(gg / n), Math.round(b / n)) : null, dark: opaque > 0 && lumSum / opaque < 0.3 };
+    } catch {}
+  }
+  favs.set(h, out);
+  memo.clear(); lastFrame = "";
+}
+// The brand colour nudged until it reads on this background; grey icons get the usual link blue.
+function linkColour(c: string | null): string {
+  if (!c) return T.blue;
+  let [r, g, b] = c.split(";").map(Number);
+  const lum = () => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  const dark = T === DARK, to = dark ? 255 : 0;
+  for (let k = 0; k < 14 && (dark ? lum() < 0.5 : lum() > 0.42); k++) { r += (to - r) * 0.15; g += (to - g) * 0.15; b += (to - b) * 0.15; }
+  return rgb(Math.round(r), Math.round(g), Math.round(b));
+}
+// A link as text: two spaces for the icon when there is one, then the text in its colour.
+function linkText(text: string, url: string): string {
+  const f = fav(url);
+  const slot = f?.img && graphics() ? "  " : "";
+  return `${slot}\x1b[4m${fg(linkColour(f?.rgb ?? null))}${text}\x1b[24m${fg(T.text)}`;
+}
+function favPic(h: string, f: Fav): Pic {
+  // A dark logo (GitHub's, say) on a dark background sits on a small white tile so it shows.
+  const tile = f.dark && T === DARK;
+  return makePic(`fav|${h}|${cellW}x${cellH}|${tile}`, cellW * 2, cellH, (g, w, hh) => {
+    const s = Math.min(hh * 0.82, w * 0.62), x = (w - s) / 2 - w * 0.12, y = (hh - s) / 2;
+    g.save(); g.beginPath(); g.roundRect(x, y, s, s, s * 0.22); g.clip();
+    if (tile) { g.fillStyle = "#fff"; g.fillRect(x, y, s, s); const p = s * 0.14; g.drawImage(f.img, x + p, y + p, s - 2 * p, s - 2 * p); }
+    else g.drawImage(f.img, x, y, s, s);
+    g.restore();
+  });
+}
+// Place each visible link's icon in the two blank cells in front of it.
+function linkIcons(): string {
+  let out = "";
+  screenCells.forEach((cells, ri) => {
+    const row = cells.map((c) => (c === "" ? "\u0001" : c)).join("");
+    const place = (i: number, url: string) => {
+      const f = fav(url);
+      if (!f?.img || i < 2 || row[i - 1] !== " " || row[i - 2] !== " ") return;
+      out += putPic(favPic(hostOf(url), f), ri + 1, i - 1, 2, 1, 0, 1, 0);
+    };
+    for (const [text, url] of links) { let i = row.indexOf(text); while (i >= 0) { place(i, url); i = row.indexOf(text, i + 1); } }
+    for (const m of row.matchAll(/https?:\/\/[^\s\u0001)\]>"']+/g)) place(m.index!, m[0].replace(/[.,;:]+$/, ""));
+  });
+  return out;
+}
 // Bubble images sit above cell backgrounds, so anything that needs a background inside a bubble
 // (code panels, inline code, selection, search hits) is drawn as a stretched colour swatch at
 // z=-1, between the bubble (z=-2) and the text.
@@ -1309,6 +1421,7 @@ function drawThreadGfx(W: number, H: number): string {
     hits.push({ r0, r1, c0, c1, imgs: st.imgs.map((_, i) => st.imgs[((stackFront.get(st.key) ?? 0) + i) % st.imgs.length]) });
     stackHits.push({ r0, r1, c0, c1, key: st.key, imgs: st.imgs });
   }
+  out += linkIcons();
   const barTop = rows.length - barRows + 1;
   if (!plain) out += putPic(composePic(inner, barRows, mode), barTop, margin + 1, inner, barRows, 0, barRows, -2);
   if (trayImgs.length) {
