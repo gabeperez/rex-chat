@@ -433,6 +433,33 @@ function chip(label: string, content: string): string {
 }
 // Markdown link text -> URL, so a click on the text opens it.
 const links = new Map<string, string>();
+// Markdown to styled terminal lines. Two private markers tell wrap() a line must not wrap:
+// \u0002 = a code line (drawn on a darker panel, cut to width), \u0004 = a table row (cut to width).
+const CODE_MARK = "\u0002", ROW_MARK = "\u0004";
+const panelBg = () => (T === DARK ? "\x1b[48;2;24;24;26m" : "\x1b[48;2;250;250;252m");
+const chipBg = () => (T === DARK ? "\x1b[48;2;58;58;62m" : "\x1b[48;2;214;214;219m");
+// Inline markdown: code spans, bold, italic, strikethrough, links.
+function inline(t: string): string {
+  const spans: string[] = [];
+  t = t.replace(/`([^`]+)`/g, (_m, c) => { spans.push(c); return `\u0003${spans.length - 1}\u0003`; });
+  t = t
+    .replace(/\*\*([^*]+)\*\*|__([^_]+)__/g, (_m, a, b) => `\x1b[1m${a ?? b}\x1b[22m`)
+    .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\*)/g, (_m, p, a) => `${p}\x1b[3m${a}\x1b[23m`)
+    .replace(/(^|\W)_([^_\s][^_]*?)_(?=\W|$)/g, (_m, p, a) => `${p}\x1b[3m${a}\x1b[23m`)
+    .replace(/~~([^~]+)~~/g, "\x1b[9m$1\x1b[29m")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, x, u) => { links.set(x, u); return `\x1b[4m${x}\x1b[24m`; })
+    .replace(/\[([^\]]+)\]\((?:file:\/\/)?[^)]+\)/g, "$1");
+  return t.replace(/\u0003(\d+)\u0003/g, (_m, k) => `${chipBg()}${spans[+k]}\x1b[49m`);
+}
+// A light touch of colour in code: comments dimmed, strings tinted.
+function codeColor(l: string): string {
+  const str = T === DARK ? "\x1b[38;2;152;195;121m" : "\x1b[38;2;60;120;40m";
+  const com = fg(T.sub);
+  const m = l.match(/^(.*?)(\s(?:#|\/\/)\s.*|^\s*(?:#|\/\/).*)$/);
+  let code = m ? m[1] : l, comment = m ? m[2] : "";
+  code = code.replace(/("[^"]*"|'[^']*'|`[^`]*`)/g, `${str}$1${fg(T.text)}`);
+  return fg(T.text) + code + (comment ? com + comment + fg(T.text) : "");
+}
 function prose(text: string): string[] {
   const out: string[] = [];
   const lines = text.replace(/\r/g, "").split("\n");
@@ -443,35 +470,62 @@ function prose(text: string): string[] {
       const lang = l.trim().slice(3).trim().split(/\s/)[0];
       const code: string[] = []; i++;
       while (i < lines.length && !lines[i].trimStart().startsWith(fence[1])) { code.push(lines[i]); i++; }
-      const n = code.length;
-      out.push(`${fg(T.sub)}  ${chip(`▤ ${lang || "code"} · ${n} line${n === 1 ? "" : "s"} · click to copy`, code.join("\n"))}${C.reset}`);
+      const n = code.length, MAX = 14;
+      out.push(`${fg(T.sub)}${chip(`▤ ${lang || "code"} · ${n} line${n === 1 ? "" : "s"} · click to copy`, code.join("\n"))}${C.reset}`);
+      for (const c of code.slice(0, MAX)) out.push(CODE_MARK + panelBg() + " " + codeColor(c.replace(/\t/g, "  ")));
+      if (n > MAX) out.push(CODE_MARK + panelBg() + " " + fg(T.sub) + `… ${n - MAX} more lines`);
       continue;
     }
-    if (/^\s*\|.*\|\s*$/.test(l)) { // collapse markdown tables
-      const rows: string[] = [];
-      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { rows.push(lines[i]); i++; } i--;
-      out.push(`${fg(T.sub)}  ${chip(`▦ table · ${rows.length} rows · click to copy`, rows.join("\n"))}${C.reset}`);
+    if (/^\s*\|.*\|\s*$/.test(l)) {
+      const raw: string[] = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { raw.push(lines[i]); i++; } i--;
+      const rows = raw.filter((r) => !/^\s*\|?\s*:?-{2,}/.test(r)).map((r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim())));
+      const cols = Math.max(...rows.map((r) => r.length));
+      const w = Array.from({ length: cols }, (_, k) => Math.max(...rows.map((r) => vis(r[k] || ""))));
+      const pad = (c: string, k: number) => c + " ".repeat(Math.max(0, w[k] - vis(c)));
+      rows.forEach((r, k) => {
+        const cells = Array.from({ length: cols }, (_, j) => pad(r[j] || "", j));
+        out.push(ROW_MARK + (k === 0 ? "\x1b[1m" + cells.join("   ") + "\x1b[22m" : cells.join("   ")));
+        if (k === 0) out.push(ROW_MARK + fg(T.hair) + w.map((n) => "─".repeat(n)).join("───") + C.reset);
+      });
+      out.push(`${fg(T.sub)}${chip(`▦ table · ${rows.length - 1} rows · click to copy`, raw.join("\n"))}${C.reset}`);
       continue;
     }
-    let s = l
-      .replace(/^#{1,6}\s+(.*)$/, `${C.bold}$1${C.reset}`)
-      .replace(/\*\*([^*]+)\*\*/g, `${C.bold}$1${C.reset}`)
-      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, t, u) => { links.set(t, u); return `\x1b[4m${t}\x1b[24m`; })
-      .replace(/\[([^\]]+)\]\((?:file:\/\/)?[^)]+\)/g, "$1")
-      .replace(/`([^`]+)`/g, `${C.gray}$1${C.reset}`);
-    out.push(s);
+    let m: RegExpMatchArray | null;
+    if ((m = l.match(/^(#{1,6})\s+(.*)$/))) { out.push(`\x1b[1m${inline(m[2])}\x1b[22m`); continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push(fg(T.hair) + "─".repeat(24) + C.reset); continue; }
+    if ((m = l.match(/^\s*>\s?(.*)$/))) { out.push(`${fg(T.sub)}▎ \x1b[3m${inline(m[1])}\x1b[23m${C.reset}`); continue; }
+    if ((m = l.match(/^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/))) { out.push(`${m[1]}${m[2] === " " ? "☐" : "☑"} ${inline(m[3])}`); continue; }
+    if ((m = l.match(/^(\s*)[-*+]\s+(.*)$/))) { out.push(`${m[1]}${fg(T.sub)}${m[1].length >= 2 ? "◦" : "•"}${C.reset} ${inline(m[2])}`); continue; }
+    if ((m = l.match(/^(\s*)(\d+)[.)]\s+(.*)$/))) { out.push(`${m[1]}${fg(T.sub)}${m[2]}.${C.reset} ${inline(m[3])}`); continue; }
+    out.push(inline(l));
   }
   return out;
 }
+// Styles still open at the end of a line, so a wrapped line keeps its bold/italic/colour.
+function sgrOpen(s: string): string {
+  let open = "";
+  for (const m of s.matchAll(/\x1b\[([0-9;]*)m/g)) open = m[1] === "0" || m[1] === "" ? "" : open + m[0];
+  return open;
+}
 function wrap(line: string, width: number): string[] {
-  if (vis(line) <= width) return [line];
-  const words = line.split(/(\s+)/); const out: string[] = []; let cur = "";
-  for (const w of words) {
-    if (vis(cur + w) > width && vis(cur.trim())) { out.push(cur.trimEnd()); cur = w.trimStart(); }
-    else cur += w;
-    while (vis(cur) > width) { const ch = [...cur]; out.push(ch.slice(0, width).join("")); cur = ch.slice(width).join(""); }
+  if (line.startsWith(CODE_MARK)) {
+    const body = clip(line.slice(1), width);
+    return [body + " ".repeat(Math.max(0, width - vis(body))) + "\x1b[49m" + C.reset];
   }
-  if (cur.trim()) out.push(cur);
+  if (line.startsWith(ROW_MARK)) return [clip(line.slice(1), width)];
+  if (vis(line) <= width) return [line];
+  // List items and quotes wrap under their text, not under the bullet.
+  const lead = line.replace(ESC_RE, "").match(/^(\s*(?:[•◦☐☑▎] |\d+\. ))/);
+  const hang = lead ? " ".repeat(vis(lead[1])) : "";
+  const words = line.split(/(\s+)/); const out: string[] = []; let cur = "";
+  const next = (done: string) => { out.push(done.trimEnd()); return hang + sgrOpen(done); };
+  for (const w of words) {
+    if (vis(cur + w) > width && vis(cur.trim())) { cur = next(cur) + w.trimStart(); }
+    else cur += w;
+    while (vis(cur) > width) { const ch = [...cur]; const head = ch.slice(0, width).join(""); cur = next(head) + ch.slice(width).join(""); }
+  }
+  if (cur.replace(ESC_RE, "").trim()) out.push(cur);
   return out;
 }
 // Cut a styled line to `width` visible columns so fixed rows never wrap.
@@ -658,13 +712,18 @@ function toCells(s: string): string[] {
   for (const ch of s.replace(ESC_RE, "")) { if (ch === "\uFE0F") continue; out.push(ch); if (WIDE.test(ch)) out.push(""); }
   return out;
 }
+// What each screen row holds now, so a frame only rewrites the rows that changed.
+let painted: string[] = [], paintedTitle = "", lastImg = "";
 function paintFrame(rows: string[], margin: number, title: string, H: number) {
   const pad = " ".repeat(margin);
   screenCells = rows.map((r) => toCells(pad + r));
   const paint = (r: string) => BASE + pad + r.split(C.reset).join(C.reset + BASE);
-  let out = `\x1b]0;${title}\x07`;
-  rows.forEach((r, i) => { out += `${E}${i + 1};1H${BASE}${E}2K${paint(r)}`; });
-  for (let i = rows.length; i < H; i++) out += `${E}${i + 1};1H${BASE}${E}2K`;
+  let out = title !== paintedTitle ? ((paintedTitle = title), `\x1b]0;${title}\x07`) : "";
+  for (let i = 0; i < H; i++) {
+    const seg = i < rows.length ? `${E}${i + 1};1H${BASE}${E}2K${paint(rows[i])}` : `${E}${i + 1};1H${BASE}${E}2K`;
+    if (painted[i] !== seg) { out += seg; painted[i] = seg; }
+  }
+  painted.length = H;
   return out;
 }
 
@@ -730,6 +789,22 @@ function sendPic(pc: Pic): string {
 }
 // Place a picture that spans `rows` x `cols` cells starting at body row `row`, showing only the
 // rows between `from` and `to` (screen-clipped), behind text.
+// Bubble images sit above cell backgrounds, so anything that needs a background inside a bubble
+// (code panels, inline code, selection, search hits) is drawn as a stretched colour swatch at
+// z=-1, between the bubble (z=-2) and the text.
+function swatch(rgb: string): Pic {
+  return makePic(`sw|${rgb}`, 4, 4, (g, w, h) => { g.fillStyle = hex(rgb); g.fillRect(0, 0, w, h); });
+}
+function fillRect(rgb: string, row: number, col: number, cols: number, rows = 1, z = -1): string {
+  if (cols <= 0 || rows <= 0) return "";
+  const pc = swatch(rgb);
+  const pid = (pidCount.get(pc.id) ?? 0) + 1; pidCount.set(pc.id, pid);
+  return sendPic(pc) + `${E}${row};${col}H\x1b_Ga=p,i=${pc.id},p=${pid},c=${cols},r=${rows},C=1,z=${z},q=2\x1b\\`;
+}
+const PANEL = () => (T === DARK ? rgb(24, 24, 26) : rgb(250, 250, 252));
+const INLINE = () => (T === DARK ? rgb(58, 58, 62) : rgb(214, 214, 219));
+const SELECT = () => (T === DARK ? rgb(38, 79, 140) : rgb(179, 215, 255));
+const FOUND = () => rgb(255, 214, 10);
 function putPic(pc: Pic, screenRow: number, col: number, cols: number, rows: number, from: number, to: number, z = -1): string {
   if (to <= from) return "";
   const pid = (pidCount.get(pc.id) ?? 0) + 1;
@@ -899,6 +974,30 @@ function typingPic(k: number): Pic {
 type Layer = { line: number; rows: number; col: number; cols: number; pc: Pic; z?: number };
 let stackHits: { r0: number; r1: number; c0: number; c1: number; key: string; imgs: Img[] }[] = [];
 
+// Laying out a message (markdown, wrapping, widths) is the costly part of a frame, and a sent
+// message never changes, so each one is laid out once per width and theme.
+const memo = new Map<string, any>();
+function memoize<T>(key: string, make: () => T): T {
+  if (memo.has(key)) return memo.get(key);
+  if (memo.size > 4000) memo.clear();
+  const v = make(); memo.set(key, v); return v;
+}
+const themeKey = () => (T === DARK ? "d" : "l");
+function agentLines(text: string, width: number): string[] {
+  return memoize(`a|${themeKey()}|${width}|${text}`, () => {
+    const lines: string[] = [];
+    for (const l of prose(text)) lines.push(...wrap(l, width));
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    while (lines.length && !lines[0].trim()) lines.shift();
+    return lines.length ? lines : [""];
+  });
+}
+function userLines(text: string, width: number): string[] {
+  return memoize(`u|${width}|${text}`, () => { const out: string[] = []; if (text) for (const l of text.split("\n")) out.push(...wrap(l, width)); return out; });
+}
+const plainOf = (m: { role: Role; text: string }) => memoize(`p|${m.role}|${m.text}`, () => m.role === "user" ? splitAttachments(m.text).text : prose(m.text).join("\n").replace(ESC_RE, "").replace(/[\u0002\u0004]/g, ""));
+const splitMemo = (text: string) => memoize(`s|${text}`, () => splitAttachments(text));
+const widest = (lines: string[]) => memoize(`w|${lines.join("\u0000")}`, () => Math.max(1, ...lines.map(vis)));
 function drawThreadGfx(W: number, H: number): string {
   const margin = W > 166 ? Math.floor((W - 160) / 2) : W >= 100 ? 3 : 0;
   const inner = Math.max(24, W - margin * 2);
@@ -920,19 +1019,29 @@ function drawThreadGfx(W: number, H: number): string {
   lastPhotos = [];
   let prevAt = 0;
   // A bubble: picture behind, text on top. Returns nothing; pushes rows.
+  const fills: { line: number; col: number; cols: number; rgb: string }[] = [];
   const pushBubble = (lines: string[], side: "left" | "right", fill: string, ink: string, tail: boolean) => {
-    const textCols = Math.max(1, ...lines.map(vis));
+    const textCols = widest(lines);
     const b = bubblePic(textCols, lines.length, fill, side, tail);
     const col = side === "right" ? inner - b.cols : 0;
-    layers.push({ line: body.length, rows: lines.length + 2, col, cols: b.cols, pc: b.pc });
+    layers.push({ line: body.length, rows: lines.length + 2, col, cols: b.cols, pc: b.pc, z: -2 });
     body.push("");
-    for (const l of lines) body.push(" ".repeat(col + b.textOff) + fg(ink) + l.split(C.reset).join(C.reset + fg(ink)) + C.reset);
+    for (const l of lines) {
+      const x0 = col + b.textOff;
+      if (l.startsWith(panelBg())) fills.push({ line: body.length, col: x0 - 1, cols: textCols + 2, rgb: PANEL() });
+      // Inline code spans: their columns, from the text before each span.
+      for (const m of l.matchAll(new RegExp(chipBg().replace(/[\[\]]/g, "\\$&") + "([^\\x1b]*)\\x1b\\[49m", "g"))) {
+        fills.push({ line: body.length, col: x0 + vis(l.slice(0, m.index)), cols: vis(m[1]), rgb: INLINE() });
+      }
+      body.push(" ".repeat(x0) + fg(ink) + l.split(C.reset).join(C.reset + fg(ink)) + C.reset);
+    }
   };
   const close = () => body.push(""); // room for the last bubble's lower half-row
   const lineMsg: string[] = [];
+  const T0 = performance.now();
   items.forEach((m, i) => {
     const from = body.length;
-    try { renderItem(m, i); } finally { for (let k = from; k < body.length; k++) lineMsg[k] = m.role === "user" ? splitAttachments(m.text).text : prose(m.text).join("\n").replace(ESC_RE, ""); }
+    try { renderItem(m, i); } finally { const t = plainOf(m); for (let k = from; k < body.length; k++) lineMsg[k] = t; }
   });
   function renderItem(m: Item, i: number) {
     const next = items[i + 1], prev = items[i - 1];
@@ -941,7 +1050,7 @@ function drawThreadGfx(W: number, H: number): string {
     if (prev && prev.role !== m.role) body.push("");
     const runEnd = !next || next.role !== m.role;
     if (m.role === "user") {
-      const { text, files } = splitAttachments(m.text);
+      const { text, files } = splitMemo(m.text);
       const imgs = files.filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
       const rest = files.filter((f) => !imgs.some((g) => g.src === f.path));
       if (imgs.length) {
@@ -956,8 +1065,7 @@ function drawThreadGfx(W: number, H: number): string {
         lastPhotos = imgs;
       }
       if (rest.length) { pushBubble([attachLabel(rest)], "right", T.chip, T.text, false); }
-      const lines: string[] = [];
-      if (text) for (const l of text.split("\n")) lines.push(...wrap(l, maxText));
+      const lines = userLines(text, maxText);
       if (lines.length) pushBubble(lines, "right", T.blue, T.onBlue, runEnd);
       if (lines.length || rest.length) close();
       if (i === lastUser) {
@@ -967,11 +1075,7 @@ function drawThreadGfx(W: number, H: number): string {
         body.push(fg(T.sub) + rightAlign(receipt + "  ", inner) + C.reset);
       }
     } else {
-      const lines: string[] = [];
-      for (const l of prose(m.text)) lines.push(...wrap(l, maxText));
-      while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-      while (lines.length && !lines[0].trim()) lines.shift();
-      pushBubble(lines.length ? lines : [""], "left", T.gray, T.text, runEnd);
+      pushBubble(agentLines(m.text, maxText), "left", T.gray, T.text, runEnd);
       if (runEnd) close();
       if (runEnd && m.steps?.length) {
         const key = `${m.at}|${m.steps[0]}`;
@@ -1017,6 +1121,7 @@ function drawThreadGfx(W: number, H: number): string {
   // Navigation bar: avatar (picture), name and status (text), back chevron.
   const status = prompt ? "needs you" : state.note || (state.working ? "typing…" : "");
   const nameTxt = `${state.agent} ›`;
+  if (PROF) require("fs").appendFileSync(PROF, `  items ${(performance.now() - T0).toFixed(1)}ms n=${items.length}\n`);
   const nav = [
     fg(T.blue) + " ‹" + C.reset,
     "",
@@ -1091,13 +1196,14 @@ function drawThreadGfx(W: number, H: number): string {
   if (scroll) view[view.length - 1] = fg(T.blue) + center(`↓ ${scroll} lines below`, inner) + C.reset;
 
   const rows = [...nav, ...view, ...chipRows, ...bar];
+  if (PROF) require("fs").appendFileSync(PROF, `  layout ${(performance.now() - T0).toFixed(1)}ms body=${body.length}\n`);
   let out = paintFrame(rows, margin, agentTitle || state.agent, H);
-  // Clear every image position (not the image data) and place them all fresh: moving an
-  // existing placement left stale copies behind when the layout shifted.
-  out += "\x1b_Ga=d,d=a,q=2\x1b\\";
+  // Images are collected separately and only touched when they change. Then every position is
+  // cleared (not the image data) and placed fresh: moving a placement left stale copies behind.
+  const frameText = out; out = "";
   hits = []; stackHits = [];
   // Pictures behind the text.
-  out += putPic(navPic(W), 1 - margin > 0 ? 1 : 1, 1, W, 3, 0, 3);
+  out += putPic(navPic(W), 1, 1, W, 3, 0, 3, -2);
   const firstRow = top + padTop + 1; // screen row of body[start]
   rowMsg = new Map();
   for (let k = start; k < end; k++) if (lineMsg[k]) rowMsg.set(firstRow + (k - start), lineMsg[k]);
@@ -1113,8 +1219,9 @@ function drawThreadGfx(W: number, H: number): string {
   for (const L of layers) {
     const relTop = L.line - start;
     const from = Math.max(0, -relTop), to = Math.min(L.rows, visLines - relTop);
-    out += putPic(L.pc, firstRow + relTop, margin + L.col + 1, L.cols, L.rows, from, to);
+    out += putPic(L.pc, firstRow + relTop, margin + L.col + 1, L.cols, L.rows, from, to, L.z ?? -1);
   }
+  for (const f of fills) if (f.line >= start && f.line < end) out += fillRect(f.rgb, firstRow + (f.line - start), margin + 1 + f.col, f.cols);
   for (const st of stacks) {
     const relTop = st.line - start;
     const from = Math.max(0, -relTop), to = Math.min(st.rows, visLines - relTop);
@@ -1126,7 +1233,7 @@ function drawThreadGfx(W: number, H: number): string {
     stackHits.push({ r0, r1, c0, c1, key: st.key, imgs: st.imgs });
   }
   const barTop = rows.length - barRows + 1;
-  out += putPic(composePic(inner, barRows, mode), barTop, margin + 1, inner, barRows, 0, barRows);
+  out += putPic(composePic(inner, barRows, mode), barTop, margin + 1, inner, barRows, 0, barRows, -2);
   if (trayImgs.length) {
     const trayTop = rows.length - barRows - chipRows.length + 2, c0 = margin + 1 + 6;
     const cols = trayImgs.length * (tileCols + 1);
@@ -1135,6 +1242,7 @@ function drawThreadGfx(W: number, H: number): string {
     trayImgs.forEach((im, i) => hits.push({ r0: trayTop, r1: trayTop + TRAY_ROWS - 1, c0: c0 + i * (tileCols + 1), c1: c0 + i * (tileCols + 1) + tileCols - 1, imgs: [...trayImgs.slice(i), ...trayImgs.slice(0, i)] }));
   }
   placedLast.clear(); placedNow.clear(); pidCount.clear();
+  out = frameText + (out !== lastImg ? ((lastImg = out), "\x1b_Ga=d,d=a,q=2\x1b\\" + out) : "");
   const inputRow = rows.length - 1;
   const inputCol = margin + 7 + (input ? vis(shown[shown.length - 1]) : 0);
   return out + `${E}${inputRow};${inputCol}H${E}?25h`;
@@ -1142,16 +1250,32 @@ function drawThreadGfx(W: number, H: number): string {
 // The text renderer's photo cards use their own placements; clear them when switching.
 function retiredClear() { return ""; }
 
+const PROF = process.env.REXCHAT_PROF;
+let lastKind = "", lastOverlay = "", lastCursor = "";
 function draw() {
+  const t0 = performance.now();
   const W = process.stdout.columns || 80, H = process.stdout.rows || 24;
-  let out: string;
-  if (preview) out = drawPreview(W, H);
-  else if (graphics()) out = drawThreadGfx(W, H);
-  else out = drawThread(W, H);
-  out += selectionOverlay();
-  if (out === lastFrame) return;
-  lastFrame = out;
-  process.stdout.write(out);
+  const kind = preview ? "preview" : graphics() ? "gfx" : "text";
+  // lastFrame = "" anywhere means "repaint everything" (resize, theme, errors, new cell size).
+  if (lastFrame === "" || kind !== lastKind) { painted = []; paintedTitle = ""; lastImg = ""; lastOverlay = ""; }
+  lastKind = kind; lastFrame = "drawn";
+  const render = () => (kind === "preview" ? drawPreview(W, H) : kind === "gfx" ? drawThreadGfx(W, H) : drawThread(W, H));
+  let out = render();
+  // A highlight (selection, search) sits on top of rows; when it changes, repaint rows under it.
+  let ov = selectionOverlay();
+  if (ov !== lastOverlay) {
+    painted = [];
+    out = `\x1b_Ga=d,d=i,i=${swatch(SELECT()).id},q=2\x1b\\\x1b_Ga=d,d=i,i=${swatch(FOUND()).id},q=2\x1b\\` + out.replace(/\x1b\[\d+;\d+H\x1b\[\?25[hl]$/, "") + render();
+    ov = selectionOverlay(); lastOverlay = ov;
+  }
+  // The cursor sequence ends every frame; split it off so an unchanged frame writes nothing.
+  const cur = out.match(/\x1b\[\d+;\d+H\x1b\[\?25[hl]$/)?.[0] || "";
+  const body = cur ? out.slice(0, -cur.length) : out;
+  if (!body && cur === lastCursor) { if (PROF) require("fs").appendFileSync(PROF, `same ${(performance.now() - t0).toFixed(1)}ms\n`); return; }
+  lastCursor = cur;
+  // Synchronized update: Rex shows the whole frame at once, so nothing flickers mid-draw.
+  process.stdout.write("\x1b[?2026h" + body + (body && ov ? ov : "") + cur + "\x1b[?2026l");
+  if (PROF) require("fs").appendFileSync(PROF, `draw ${(performance.now() - t0).toFixed(1)}ms ${body.length}b\n`);
 }
 
 function drawThread(W: number, H: number): string {
@@ -1317,16 +1441,21 @@ function addAttach(p: string) {
 }
 // Pasted text that names existing files becomes attachments; the rest stays as typed text.
 function takePaste(raw: string) {
-  const text = raw.replace(/\r?\n/g, " ").trim();
+  const norm = raw.replace(/\r\n?/g, "\n");
   const isFile = isFilePath;
   const add = addAttach;
-  if (isFile(text)) { add(text); return; }               // one path, spaces unescaped
-  let rest = "";
-  for (const tok of text.split(/(?<!\\) +/)) {            // split on unescaped spaces
-    if (tok && isFile(tok)) add(tok); else rest += (rest ? " " : "") + tok;
-  }
-  rest = rest.replace(PATH_RE, (m) => (isFile(m) ? (add(m), " ") : m)).replace(/ {2,}/g, " ").trim();
-  if (rest) input += (input && !input.endsWith(" ") ? " " : "") + rest;
+  if (isFile(norm.trim())) { add(norm.trim()); return; }  // one path, spaces unescaped
+  // Line by line, so pasted text keeps its line breaks; file paths inside become attachments.
+  const kept = norm.split("\n").map((line) => {
+    if (!/[~\/]/.test(line)) return line;
+    let rest = "";
+    for (const tok of line.split(/(?<!\\) +/)) {        // split on unescaped spaces
+      if (tok && isFile(tok)) add(tok); else rest += (rest ? " " : "") + tok;
+    }
+    return rest.replace(PATH_RE, (m) => (isFile(m) ? (add(m), " ") : m)).replace(/ {2,}/g, " ");
+  });
+  const rest = kept.join("\n").replace(/^\n+|\n+$/g, "");
+  if (rest.trim()) input += (input && !/[\s]$/.test(input) && !rest.startsWith("\n") ? " " : "") + rest;
 }
 
 // Swap the agent back into this pane's place; the action closes this pane.
@@ -1369,7 +1498,7 @@ function returnDraft() {
 }
 function bye() {
   returnDraft();
-  process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + E + "<u" + E + "?1004l" + E + "?1002l" + E + "?1000l" + E + "?1006l" + E + "?1049l" + E + "?25h");
+  process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + E + "<u" + E + "?2004l" + E + "?1004l" + E + "?1002l" + E + "?1000l" + E + "?1006l" + E + "?1049l" + E + "?25h");
   process.exit(0);
 }
 
@@ -1380,7 +1509,7 @@ if (args[0] === "dump") {
   process.exit(0);
 }
 
-process.stdout.write(E + "?1049h" + E + "2J" + E + "?1002h" + E + "?1006h" + E + "?1004h" + E + ">1u" + "\x1b]11;?\x07" + E + "16t");
+process.stdout.write(E + "?1049h" + E + "2J" + E + "?1002h" + E + "?1006h" + E + "?1004h" + E + "?2004h" + E + ">1u" + "\x1b]11;?\x07" + E + "16t");
 process.stdin.setRawMode?.(true);
 process.stdin.resume();
 const PAGE = () => Math.max(1, (process.stdout.rows || 24) - 8);
@@ -1648,7 +1777,7 @@ function searchOverlay(): string {
     const cells = screenCells[y - 1]; if (!cells) continue;
     const row = cells.map((c) => (c === "" ? "\u0001" : c)).join("").toLowerCase();
     for (let i = row.indexOf(q); i >= 0; i = row.indexOf(q, i + q.length))
-      out += `${E}${y};${i + 1}H\x1b[48;2;255;214;10m\x1b[38;2;0;0;0m${cells.slice(i, i + q.length).join("")}${C.reset}`;
+      out += fillRect(FOUND(), y, i + 1, q.length) + `${E}${y};${i + 1}H\x1b[48;2;255;214;10m\x1b[38;2;0;0;0m${cells.slice(i, i + q.length).join("")}${C.reset}`;
   }
   return out;
 }
@@ -1661,7 +1790,7 @@ function selectionOverlay(): string {
     const cells = screenCells[y - 1] || [];
     const a = y === y0 ? x0 : 1, b = Math.min(y === y1 ? x1 : cells.length, cells.length);
     if (b < a) continue;
-    out += `${E}${y};${a}H\x1b[${hi}m${fg(T.text)}${cells.slice(a - 1, b).map((c) => c || "").join("")}${C.reset}`;
+    out += fillRect(SELECT(), y, a, b - a + 1) + `${E}${y};${a}H\x1b[${hi}m${fg(T.text)}${cells.slice(a - 1, b).map((c) => c || "").join("")}${C.reset}`;
   }
   return out + searchOverlay() + `${E}?25l`;
 }
@@ -1692,7 +1821,7 @@ function onMouse(b: number, x: number, y: number, press: boolean) {
   // Left button: press starts a possible selection, motion extends it, release copies or clicks.
   if (!preview && (b === 0 || b === 32)) {
     if (b === 0 && press) { drag = { x, y, moved: false }; if (sel) { sel = null; lastFrame = ""; } return; }
-    if (b === 32 && drag) { if (x !== drag.x || y !== drag.y) drag.moved = true; if (drag.moved) sel = { ax: drag.x, ay: drag.y, bx: x, by: y }; return; }
+    if (b === 32 && drag) { if (Math.abs(x - drag.x) >= 2 || y !== drag.y) drag.moved = true; if (drag.moved) sel = { ax: drag.x, ay: drag.y, bx: x, by: y }; return; }
     if (b === 0 && !press) {
       const d = drag; drag = null;
       if (d?.moved && sel) { copyText(selText(sel)); return; }
@@ -1750,11 +1879,8 @@ let agentTitle = "", titleAt = 0;
 function refreshTitle() {
   if (Date.now() - titleAt < 2000) return;
   titleAt = Date.now();
-  try {
-    const r = Bun.spawnSync([REX, "block", "call", "-b", target, "title"]);
-    const t = JSON.parse(r.stdout.toString() || "{}").title;
-    if (typeof t === "string") agentTitle = t;
-  } catch {}
+  const pr = Bun.spawn([REX, "block", "call", "-b", target, "title"], { stdout: "pipe", stderr: "ignore" });
+  new Response(pr.stdout).text().then((o) => { const t = JSON.parse(o || "{}").title; if (typeof t === "string") agentTitle = t; }).catch(() => {});
 }
 
 function loop() {
