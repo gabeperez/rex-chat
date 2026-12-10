@@ -28,6 +28,25 @@ local function agent_for(list, chat_id, chat_label)
   if (chat_label or ""):sub(1, #LEGACY) == LEGACY then return chat_label:sub(#LEGACY + 1) end
 end
 
+-- One line per action run, so a palette tap that "does nothing" can be diagnosed.
+local LOG = (os.getenv("XDG_STATE_HOME") or (HOME .. "/.local/state")) .. "/rex-chat/actions.log"
+local function log(msg)
+  rex.exec({ "mkdir", "-p", LOG:match("(.*)/") })
+  local f = io.open(LOG, "a")
+  if f then f:write(os.date("%Y-%m-%d %H:%M:%S "), msg, "\n"); f:close() end
+end
+-- Run an action body with its context and outcome logged; errors still reach the caller.
+local function logged(name, body)
+  return function(ctx, args)
+    local where = string.format("%s session=%s block=%s origin=%s client=%s", name,
+      tostring(ctx.session_id), tostring(ctx.block_id), tostring(ctx.origin), tostring(ctx.client_id))
+    local ok, res = pcall(body, ctx, args)
+    if ok then log(where .. " -> " .. (type(res) == "table" and tostring(res.mode or res.restored) or tostring(res)))
+    else log(where .. " ERROR " .. tostring(res)); error(res, 0) end
+    return res
+  end
+end
+
 local function call(method, args)
   local r, err = rex.call(method, args)
   if r == nil then error("Chat mode: " .. method .. ": " .. tostring(err)) end
@@ -111,7 +130,7 @@ rex.action {
   description = "Show the agent in this pane as a plain chat, with code hidden",
   category = "Agents",
   keywords = "chat hide code focus claude codex antigravity",
-  run = toggle,
+  run = logged("toggle", toggle),
 }
 
 -- Safety net: if a chat view died and left its agent detached, put the agent back
@@ -121,7 +140,7 @@ rex.action {
   title = "Chat mode: bring back hidden agent panes",
   category = "Agents",
   keywords = "chat restore detached lost agent",
-  run = function(ctx)
+  run = logged("rescue", function(ctx)
     local list = blocks(ctx.session_id)
     local n = 0
     for _, b in ipairs(list) do
@@ -135,7 +154,7 @@ rex.action {
       end
     end
     return { restored = n }
-  end,
+  end),
 }
 
 rex.bind("ctrl+a>c", "chat_mode")
