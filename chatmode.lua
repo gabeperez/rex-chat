@@ -139,6 +139,45 @@ rex.action {
   run = logged("toggle", toggle),
 }
 
+-- Leaving chat from inside the chat view. Given the agent, it puts the agent back and closes
+-- the chat view; it never opens one, so a confused caller can't spawn a second chat view.
+-- focus=false leaves focus alone (tests).
+rex.action {
+  name = "chat_mode_exit",
+  title = "Chat mode: leave",
+  category = "Agents",
+  keywords = "chat leave exit terminal",
+  run = logged("exit", function(ctx, args)
+    local sid = ctx.session_id
+    local agent_id = args and args.agent
+    if type(agent_id) ~= "string" then error("Chat mode: leave needs agent=<block>") end
+    local list = blocks(sid)
+    local a = find(list, agent_id)
+    if not a then return { mode = "terminal", note = "agent gone" } end
+    local chat_id, old = parse_hidden(a.label)
+    if chat_id and find(list, chat_id) then
+      if args.focus == false then
+        -- restore() without the final focus
+        if a.placement == "detached" then
+          call("session.move_block", { session_id = sid, block_id = agent_id, anchor_block_id = chat_id, direction = "horizontal", side = "after" })
+        end
+        call("session.swap_blocks", { session_id = sid, block_id = agent_id, other_block_id = chat_id })
+        call("block.close", { session_id = sid, block_id = chat_id })
+        call("session.set_block_label", { session_id = sid, block_id = agent_id, label = (old and old ~= "") and old or "shell" })
+        return { mode = "terminal" }
+      end
+      return restore(sid, chat_id, agent_id)
+    end
+    -- The chat view is already gone: just make sure the agent is visible and labelled as before.
+    if a.placement == "detached" and ctx.block_id and ctx.block_id ~= agent_id and find(list, ctx.block_id) then
+      call("session.move_block", { session_id = sid, block_id = agent_id, anchor_block_id = ctx.block_id, direction = "horizontal", side = "after" })
+    end
+    if chat_id then call("session.set_block_label", { session_id = sid, block_id = agent_id, label = (old and old ~= "") and old or "shell" }) end
+    if args.focus ~= false then call("session.focus_block", { session_id = sid, block_id = agent_id }) end
+    return { mode = "terminal" }
+  end),
+}
+
 -- Safety net: if a chat view died and left its agent detached, put the agent back
 -- beside the focused pane. Only panes chat mode hid are touched.
 rex.action {

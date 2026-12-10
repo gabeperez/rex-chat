@@ -1867,16 +1867,8 @@ function takePaste(raw: string) {
 // Swap the agent back into this pane's place; the action closes this pane.
 function quit() {
   returnDraft();
-  // This view's own pane, read from the hidden agent's label: REX_BLOCK can name the agent instead.
-  let me = process.env.REX_BLOCK;
-  try {
-    const r = Bun.spawnSync([REX, "api", "call", "-s", target, "session.list_blocks", "{}"], { stdout: "pipe", stderr: "ignore" });
-    const t = (JSON.parse(r.stdout.toString()).blocks || []).find((b: any) => b.block_id === target);
-    const m = (t?.label || "").match(/^chat-hidden:([^|]+)\|/);
-    if (m) me = m[1];
-  } catch {}
-  if (me) rexRun(["do", "chat_mode", "-s", me, "-b", me]);
-  else rexRun(["focus", target]);
+  // Leaving goes through its own action, which only ever puts the agent back.
+  if (!rexRun(["do", "chat_mode_exit", "-s", target, "--args", JSON.stringify({ agent: target })])) rexRun(["focus", target]);
   bye();
 }
 // ----- your draft follows you between the terminal and chat mode -----
