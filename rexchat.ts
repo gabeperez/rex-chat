@@ -1279,7 +1279,7 @@ function drawThreadGfx(W: number, H: number): string {
   const items: Item[] = msgs.filter((m) => m !== live && !(m.role === "user" && /^\[Request interrupted by user/.test(m.text.trim()))).map((m) => ({ role: m.role, text: m.text, at: m.at, steps: m.steps, trail: m.trail }));
   for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
   // With thinking shown, the turn in progress appears as it happens.
-  if (plain && showThinking && state.working && state.trail?.length) items.push({ role: "agent", text: "", trail: state.trail, live: true });
+  if (showThinking && state.working && state.trail?.length) items.push({ role: "agent", text: "", trail: state.trail, live: true });
   const lastUser = items.map((m) => m.role).lastIndexOf("user");
 
   const body: string[] = [];
@@ -1324,7 +1324,7 @@ function drawThreadGfx(W: number, H: number): string {
     `${fg(colour)}${C.bold}${who}${C.reset}${at ? `${fg(T.sub)} · ${stamp(at)}${C.reset}` : ""}${tag ? `${fg(T.sub)} · ${tag}${C.reset}` : ""}`;
   const pushPhotos = (imgs: Img[], side: "left" | "right" = "right") => {
     // Plain look: several photos are separate thumbnails, each opening on its own.
-    if (plain && imgs.length > 1) {
+    if (imgs.length > 1) {
       const TR = W < 70 ? 5 : 7, tc = Math.max(4, Math.round((TR * cellH) / cellW) - 1);
       const perRow = Math.max(1, Math.floor((inner - 2) / (tc + 1)));
       for (let k = 0; k < imgs.length; k += perRow) {
@@ -1357,7 +1357,8 @@ function drawThreadGfx(W: number, H: number): string {
   };
   const lineMsg: string[] = [];
   const T0 = performance.now();
-  const first = searchMode ? 0 : Math.max(0, items.length - tailN);
+  if (searchMode) tailN = Number.MAX_SAFE_INTEGER; // and stays laid out after, until you're back at the bottom
+  const first = Math.max(0, items.length - tailN);
   prevAt = items[first - 1]?.at || 0;
   items.forEach((m, i) => {
     if (i < first) return;
@@ -1413,9 +1414,16 @@ function drawThreadGfx(W: number, H: number): string {
         body.push(fg(T.sub) + rightAlign(receipt + "  ", inner) + C.reset);
       }
     } else {
-      pushBubble(agentLines(m.text, maxText), "left", T.gray, T.text, runEnd);
+      if (showThinking && m.trail?.length) {
+        const wl = workLines(m.trail, m.live ? -1 : m.trail.map((e) => e.k).lastIndexOf("note"), Math.min(inner - 4, maxText + 6));
+        for (const l of wl) body.push("  " + l);
+        if (m.live) return;
+      }
+      const shown = agentPhotos(m.text);
+      pushBubble(agentLines(shown.length ? withoutPhotoPaths(m.text) : m.text, maxText), "left", T.gray, T.text, runEnd && !shown.length);
+      if (shown.length) { body.push(""); pushPhotos(shown, "left"); }
       if (runEnd) close();
-      if (runEnd && m.steps?.length) { pushSteps(m); body.push(""); }
+      if (runEnd && !showThinking && m.steps?.length) { pushSteps(m); body.push(""); }
     }
   }
   if (prompt) {
@@ -1450,13 +1458,14 @@ function drawThreadGfx(W: number, H: number): string {
   }
 
   // Navigation bar: avatar (picture), name and status (text), back chevron.
-  const status = prompt ? "needs you" : state.note || (state.working ? "typing…" : "");
+  const errShown = !prompt && !state.note && !state.working && !!agentError;
+  const status = prompt ? "needs you" : state.note || (state.working ? "typing…" : errShown ? short(agentError, Math.max(20, inner - 20)) : "");
   const nameTxt = `${state.agent} ›`;
   if (PROF) require("fs").appendFileSync(PROF, `  items ${(performance.now() - T0).toFixed(1)}ms n=${items.length}\n`);
   const nav = [
     fg(T.blue) + " ‹" + C.reset,
     "",
-    center(fg(T.text) + nameTxt + C.reset + (status ? fg(state.note ? T.orange : T.sub) + "  " + status + C.reset : ""), inner + (status ? vis(status) + 2 : 0) - (status ? vis(status) + 2 : 0)),
+    center(fg(T.text) + nameTxt + C.reset + (status ? fg(errShown ? T.red : state.note ? T.orange : T.sub) + "  " + status + C.reset : ""), inner + (status ? vis(status) + 2 : 0) - (status ? vis(status) + 2 : 0)),
   ];
   if (flash && Date.now() < flashUntil) nav[2] = fg(T.red) + center(flash, inner) + C.reset;
   if (plain) {
@@ -1691,7 +1700,8 @@ function drawThread(W: number, H: number): string {
   const cards: Card[] = [];
   lastPhotos = [];
   let prevAt = 0;
-  const first = searchMode ? 0 : Math.max(0, items.length - tailN);
+  if (searchMode) tailN = Number.MAX_SAFE_INTEGER; // and stays laid out after, until you're back at the bottom
+  const first = Math.max(0, items.length - tailN);
   prevAt = items[first - 1]?.at || 0;
   items.forEach((m, i) => {
     if (i < first) return;
