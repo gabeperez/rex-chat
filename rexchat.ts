@@ -1063,10 +1063,10 @@ function composePic(cols: number, rows: number, mode: "send" | "stop" | "mic"): 
   });
 }
 // Thumbnails of photos about to be sent: rounded cards with a small remove badge.
-function trayPic(imgs: Img[], tileCols: number, rows: number): Pic | null {
+function trayPic(imgs: Img[], tileCols: number, rows: number, badge = true): Pic | null {
   if (!imgs.every((o) => { const im = loadCanvasImage(o.png); return im && im.width > 0; })) return null;
   const dark = T === DARK;
-  return makePic(`tray|${imgs.map((i) => i.id).join(",")}|${tileCols}x${rows}|${dark}|${cellW}x${cellH}`, imgs.length * (tileCols + 1) * cellW, rows * cellH, (g, _w, h) => {
+  return makePic(`tray|${imgs.map((i) => i.id).join(",")}|${tileCols}x${rows}|${dark}|${cellW}x${cellH}|${badge}`, imgs.length * (tileCols + 1) * cellW, rows * cellH, (g, _w, h) => {
     const tw = tileCols * cellW;
     imgs.forEach((o, i) => {
       const im = loadCanvasImage(o.png); const x = i * (tileCols + 1) * cellW;
@@ -1075,6 +1075,7 @@ function trayPic(imgs: Img[], tileCols: number, rows: number): Pic | null {
       g.drawImage(im, x + (tw - im.width * sc) / 2, (h - im.height * sc) / 2, im.width * sc, im.height * sc);
       g.restore();
       g.strokeStyle = dark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.15)"; g.lineWidth = 1; g.beginPath(); g.roundRect(x + 1.5, 1.5, tw - 3, h - 3, 10); g.stroke();
+      if (!badge) return;
       const bx = x + tw - 11, by = 11;
       g.fillStyle = "rgba(0,0,0,0.6)"; g.beginPath(); g.arc(bx, by, 7, 0, Math.PI * 2); g.fill();
       g.strokeStyle = "#fff"; g.lineWidth = 1.5; g.lineCap = "round"; g.beginPath();
@@ -1149,6 +1150,7 @@ function drawThreadGfx(W: number, H: number): string {
   const lineActs: { line: number; c0: number; c1: number; fn: () => void }[] = [];
   type Stack = { line: number; rows: number; col: number; cols: number; key: string; imgs: Img[] };
   const stacks: Stack[] = [];
+  const strips: { line: number; rows: number; col: number; tc: number; imgs: Img[] }[] = [];
   lastPhotos = [];
   let prevAt = 0;
   // A bubble: picture behind, text on top. Returns nothing; pushes rows.
@@ -1183,6 +1185,19 @@ function drawThreadGfx(W: number, H: number): string {
   const label = (who: string, colour: string, at?: number, tag = "") =>
     `${fg(colour)}${C.bold}${who}${C.reset}${at ? `${fg(T.sub)} · ${stamp(at)}${C.reset}` : ""}${tag ? `${fg(T.sub)} · ${tag}${C.reset}` : ""}`;
   const pushPhotos = (imgs: Img[], side: "left" | "right" = "right") => {
+    // Plain look: several photos are separate thumbnails, each opening on its own.
+    if (plain && imgs.length > 1) {
+      const TR = W < 70 ? 5 : 7, tc = Math.max(4, Math.round((TR * cellH) / cellW) - 1);
+      const perRow = Math.max(1, Math.floor((inner - 2) / (tc + 1)));
+      for (let k = 0; k < imgs.length; k += perRow) {
+        const row = imgs.slice(k, k + perRow), cols = row.length * (tc + 1);
+        strips.push({ line: body.length, rows: TR, col: side === "left" ? 2 : inner - cols, tc, imgs: row });
+        for (let r = 0; r < TR; r++) body.push("");
+        if (k + perRow < imgs.length) body.push("");
+      }
+      lastPhotos = imgs;
+      return;
+    }
     const key = imgs.map((x) => x.id).join(",");
     const lab = imgs.length > 1 ? `▦ ${imgs.length} photos` : "";
     if (lab) body.push(side === "left" ? "  " + fg(T.blue) + lab + C.reset : fg(T.blue) + rightAlign(lab + " ", inner) + C.reset);
@@ -1447,6 +1462,14 @@ function drawThreadGfx(W: number, H: number): string {
     hits.push({ r0, r1, c0, c1, imgs: st.imgs.map((_, i) => st.imgs[((stackFront.get(st.key) ?? 0) + i) % st.imgs.length]) });
     stackHits.push({ r0, r1, c0, c1, key: st.key, imgs: st.imgs });
   }
+  for (const sp of strips) {
+    const relTop = sp.line - start;
+    if (relTop < 0 || relTop + sp.rows > visLines) continue; // only whole rows of thumbnails
+    const r0 = firstRow + relTop, c0 = margin + 1 + sp.col;
+    const tp = trayPic(sp.imgs, sp.tc, sp.rows, false);
+    if (tp) out += putPic(tp, r0, c0, sp.imgs.length * (sp.tc + 1), sp.rows, 0, sp.rows, 0);
+    sp.imgs.forEach((im, i) => hits.push({ r0, r1: r0 + sp.rows - 1, c0: c0 + i * (sp.tc + 1), c1: c0 + i * (sp.tc + 1) + sp.tc - 1, imgs: [im] }));
+  }
   out += linkIcons();
   const barTop = rows.length - barRows + 1;
   if (!plain) out += putPic(composePic(inner, barRows, mode), barTop, margin + 1, inner, barRows, 0, barRows, -2);
@@ -1683,7 +1706,14 @@ function takePaste(raw: string) {
 // Swap the agent back into this pane's place; the action closes this pane.
 function quit() {
   returnDraft();
-  const me = process.env.REX_BLOCK;
+  // This view's own pane, read from the hidden agent's label: REX_BLOCK can name the agent instead.
+  let me = process.env.REX_BLOCK;
+  try {
+    const r = Bun.spawnSync([REX, "api", "call", "-s", target, "session.list_blocks", "{}"], { stdout: "pipe", stderr: "ignore" });
+    const t = (JSON.parse(r.stdout.toString()).blocks || []).find((b: any) => b.block_id === target);
+    const m = (t?.label || "").match(/^chat-hidden:([^|]+)\|/);
+    if (m) me = m[1];
+  } catch {}
   if (me) rexRun(["do", "chat_mode", "-s", me, "-b", me]);
   else rexRun(["focus", target]);
   bye();
@@ -2113,56 +2143,15 @@ function onMouse(b: number, x: number, y: number, press: boolean) {
   if (h) openPhotos(h.imgs);
 }
 // Photos open in the device's own viewer (Quick Look on iPhone, Preview on a Mac): rex open
-// copies the file to whichever device is showing this pane. Several photos go as one PDF, a
-// photo per page, because iOS only shows the last of several files; a PDF pages by swiping.
+// copies the file to whichever device is showing this pane.
 // Ctrl+O keeps the built-in viewer, which also takes over if the device can't open them.
 async function openPhotos(imgs: Img[]) {
   const files = imgs.map((im) => (existsSync(im.src) ? im.src : im.png)).filter((f) => existsSync(f));
   if (!files.length) return;
-  flash = files.length > 1 ? `Opening ${files.length} photos…` : "Opening photo…"; flashUntil = Date.now() + 3000;
-  let file = files[0];
-  if (files.length > 1) { try { file = await photoPdf(files); } catch { file = files[0]; } }
-  const pr = Bun.spawn([REX, "open", file], { stdout: "ignore", stderr: "ignore" });
+  flash = "Opening photo…"; flashUntil = Date.now() + 3000;
+  // One photo at a time: iOS shows only the last of several files, so the tapped one goes alone.
+  const pr = Bun.spawn([REX, "open", files[0]], { stdout: "ignore", stderr: "ignore" });
   if (await pr.exited) { preview = { imgs, idx: 0 }; flash = ""; lastFrame = ""; draw(); }
-}
-async function photoPdf(files: string[]): Promise<string> {
-  const dir = join(HOME, ".cache", "rex-chat", "albums");
-  mkdirSync(dir, { recursive: true });
-  const out = join(dir, `photos-${Bun.hash(files.join("|")).toString(16)}.pdf`);
-  if (existsSync(out)) return out;
-  const parts: Buffer[] = [];
-  const offsets: number[] = [];
-  let size = 0;
-  const add = (b: Buffer | string) => { const buf = typeof b === "string" ? Buffer.from(b, "binary") : b; parts.push(buf); size += buf.length; };
-  const obj = (n: number, body: (Buffer | string)[]) => { offsets[n] = size; add(`${n} 0 obj\n`); body.forEach(add); add("\nendobj\n"); };
-  add("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n");
-  const pages: number[] = [];
-  let n = 3;
-  for (const [i, f] of files.entries()) {
-    // JPEG copies, at most 2000px on a side, embed directly (DCTDecode).
-    const jpg = join(dir, `p-${Bun.hash(f).toString(16)}-${i}.jpg`);
-    await Bun.spawn(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", "2000", f, "--out", jpg], { stdout: "ignore", stderr: "ignore" }).exited;
-    const info = await new Response(Bun.spawn(["sips", "-g", "pixelWidth", "-g", "pixelHeight", jpg], { stdout: "pipe" }).stdout).text();
-    const w = Number(info.match(/pixelWidth: (\d+)/)?.[1]), h = Number(info.match(/pixelHeight: (\d+)/)?.[1]);
-    if (!w || !h) continue;
-    const data = readFileSync(jpg);
-    const sc = 800 / Math.max(w, h), pw = Math.round(w * sc), ph = Math.round(h * sc);
-    const pageN = n++, contN = n++, imgN = n++;
-    const stream = `q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
-    obj(pageN, [`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 ${imgN} 0 R >> >> /Contents ${contN} 0 R >>`]);
-    obj(contN, [`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`]);
-    obj(imgN, [`<< /Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${data.length} >>\nstream\n`, data, "\nendstream"]);
-    pages.push(pageN);
-  }
-  if (!pages.length) throw new Error("no pages");
-  obj(1, ["<< /Type /Catalog /Pages 2 0 R >>"]);
-  obj(2, [`<< /Type /Pages /Kids [${pages.map((p) => `${p} 0 R`).join(" ")}] /Count ${pages.length} >>`]);
-  const xref = size;
-  add(`xref\n0 ${n}\n0000000000 65535 f \n`);
-  for (let k = 1; k < n; k++) add(`${String(offsets[k] ?? 0).padStart(10, "0")} 00000 n \n`);
-  add(`trailer\n<< /Size ${n} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
-  await Bun.write(out, Buffer.concat(parts));
-  return out;
 }
 process.on("SIGTERM", bye);
 process.on("SIGHUP", bye);

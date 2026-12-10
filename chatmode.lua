@@ -111,6 +111,11 @@ local function toggle(ctx)
   local me = find(list, id)
   local label = me and me.label or ""
 
+  -- Handed the hidden agent itself (a chat view's REX_BLOCK can name its agent rather than
+  -- the view): swap back to it. Without this, leaving chat opened a second chat view.
+  local hid_chat = parse_hidden(label)
+  if hid_chat and find(list, hid_chat) then return restore(sid, hid_chat, id) end
+
   -- Focus is on a chat pane: go back to its agent.
   local agent_id = agent_for(list, id, label)
   if agent_id then return restore(sid, id, agent_id) end
