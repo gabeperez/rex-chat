@@ -9,11 +9,13 @@ import { join } from "path";
 const HOME = homedir();
 const REX = process.env.REX_BIN || "rex";
 
-type Role = "user" | "agent";
+type Role = "user" | "agent" | "event"; // event: a line across the thread, like "Conversation compacted"
 // What the agent did in a turn, in order: what it said between steps, the steps, and its thinking.
 type Trail = { k: "note" | "step" | "think"; s: string }[];
 type Msg = { role: Role; text: string; parts?: string[]; at?: number; steps?: string[]; trail?: Trail };
-type State = { agent: string; msgs: Msg[]; working: boolean; since: number | null; steps: number; note: string; trail?: Trail };
+// Claude's task list (TodoWrite, or TaskCreate/TaskUpdate in newer versions).
+type Todo = { id: string; text: string; active?: string; status: string };
+type State = { agent: string; msgs: Msg[]; working: boolean; since: number | null; steps: number; note: string; trail?: Trail; todos?: Todo[]; model?: string; effort?: string };
 
 // ---------- rex helpers ----------
 function rexJson(args: string[]): any {
@@ -112,8 +114,11 @@ class Jsonl {
 }
 // Consecutive agent text in one turn is one message; `text` is its latest segment.
 // `at` is when the message was written (ms); an agent turn takes the time of its latest segment.
+// Every message of yours ever read, rewound ones included: Claude's rewind picker still lists those.
+const everMine = new Set<string>();
 function pushMsg(msgs: Msg[], role: Role, text: string, at?: number) {
   text = text.trim(); if (!text) return;
+  if (role === "user") everMine.add(text.replace(/\s+/g, " "));
   const last = msgs[msgs.length - 1];
   if (last && last.role === "agent" && role === "agent") { last.parts!.push(text); last.text = text; if (at) last.at = at; }
   else msgs.push({ role, text, parts: [text], at });
@@ -123,11 +128,15 @@ function pushMsg(msgs: Msg[], role: Role, text: string, at?: number) {
 const base = (p: string) => String(p || "").split("/").filter(Boolean).pop() || String(p || "");
 const short = (t: string, n = 60) => { t = String(t || "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
 // One plain-English line per tool call, starting with a verb the summary can count.
+const lineCount = (t: any) => (typeof t === "string" && t ? t.split("\n").length : 0);
 function stepLine(name: string, a: any = {}): string {
   const n = name.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "");
   switch (name) {
-    case "Edit": case "MultiEdit": case "NotebookEdit": return `Edited ${base(a.file_path || a.notebook_path)}`;
-    case "Write": return `Created ${base(a.file_path)}`;
+    // Sizes as Claude Code gives them: lines added and removed.
+    case "Edit": return `Edited ${base(a.file_path)}` + (a.new_string !== undefined ? ` (+${lineCount(a.new_string)} −${lineCount(a.old_string)})` : "");
+    case "MultiEdit": { const e = Array.isArray(a.edits) ? a.edits : []; return `Edited ${base(a.file_path)}` + (e.length ? ` (+${e.reduce((n: number, x: any) => n + lineCount(x.new_string), 0)} −${e.reduce((n: number, x: any) => n + lineCount(x.old_string), 0)})` : ""); }
+    case "NotebookEdit": return `Edited ${base(a.notebook_path)}`;
+    case "Write": return `Created ${base(a.file_path)}` + (typeof a.content === "string" ? ` (+${lineCount(a.content)})` : "");
     case "Read": return `Read ${base(a.file_path)}`;
     case "Bash": case "shell": case "exec_command": case "local_shell":
       // Claude Code gives each command a plain-English description; it reads better than the command.
@@ -136,8 +145,9 @@ function stepLine(name: string, a: any = {}): string {
     case "Grep": case "Glob": return `Searched ${short(a.pattern || a.query || "", 40)}`;
     case "WebSearch": return `Searched the web for ${short(a.query || "", 40)}`;
     case "WebFetch": try { return `Opened ${new URL(a.url).host}`; } catch { return "Opened a web page"; }
-    case "Task": case "Agent": return `Started a helper: ${short(a.description || a.prompt || "", 40)}`;
-    case "TodoWrite": return "Updated the to-do list";
+    case "Task": case "Agent": return `Started a ${a.run_in_background ? "background " : ""}helper: ${short(a.description || a.prompt || "", 40)}`;
+    case "TodoWrite": case "TaskCreate": case "TaskUpdate": return "Updated the to-do list";
+    case "ExitPlanMode": return "Proposed a plan";
     case "AskUserQuestion": return "Asked you a question";
     case "apply_patch": {
       const files = [...String(a.input || a.patch || a || "").matchAll(/\*\*\* (?:Update|Add) File: (.+)/g)].map((m) => base(m[1]));
@@ -154,7 +164,7 @@ function stepSummary(steps: string[]): string {
   const v = stepSummaryOf(steps); summaries.set(steps, [steps.length, v]); return v;
 }
 function stepSummaryOf(steps: string[]): string {
-  const uniq = (v: string) => new Set(steps.filter((x) => x.startsWith(v)).map((x) => x.slice(v.length + 1))).size;
+  const uniq = (v: string) => new Set(steps.filter((x) => x.startsWith(v)).map((x) => x.slice(v.length + 1).replace(/ \(\+\d+(?: −\d+)?\)$/, ""))).size;
   const count = (v: string) => steps.filter((x) => x.startsWith(v)).length;
   const parts: string[] = [];
   const edited = uniq("Edited") + uniq("Created");
@@ -197,12 +207,23 @@ class ClaudeSource {
   reads = new Map<string, string>(); // tool_use id -> file Claude opened with Read
   turn: string[] = []; // steps since your last message, shared by that turn's replies
   trail: Trail = []; // this turn's narration, steps and thinking, in order
+  todos: Todo[] = []; taskIds = new Map<string, number>(); model = ""; effort = "";
+  // Thread size after each transcript entry, so a message sent after a rewind can drop what was rewound.
+  snaps = new Map<string, [number, number]>(); lastUuid = "";
   constructor(public pid: number) {}
+  snap(): [number, number] { const l = this.msgs[this.msgs.length - 1]; return [this.msgs.length, l?.parts?.length || 0]; }
+  cut([n, parts]: [number, number]) {
+    this.msgs.length = n;
+    const l = this.msgs[n - 1];
+    if (l?.role === "agent" && l.parts && l.parts.length > parts) { l.parts.length = parts; l.text = l.parts[parts - 1] || ""; }
+    this.turn = []; this.trail = [];
+  }
+  rewindTo(i: number) { if (i >= 0 && i < this.msgs.length) { this.msgs.length = i; this.turn = []; this.trail = []; } }
   poll(): State {
     let meta: any = {};
     try { meta = JSON.parse(readFileSync(join(HOME, ".claude/sessions", `${this.pid}.json`), "utf8")); } catch {}
     if (meta.sessionId && meta.sessionId !== this.sid) {
-      this.sid = meta.sessionId; this.msgs = []; this.steps = 0; this.lastPrompt = null;
+      this.sid = meta.sessionId; this.msgs = []; this.steps = 0; this.lastPrompt = null; this.todos = []; this.snaps.clear(); this.lastUuid = "";
       const slug = String(meta.cwd || "").replace(/[^A-Za-z0-9]/g, "-");
       let p = join(HOME, ".claude/projects", slug, `${this.sid}.jsonl`);
       if (!existsSync(p)) {
@@ -217,6 +238,18 @@ class ClaudeSource {
       if (e.isSidechain) continue;
       const c = e.message?.content;
       const at = e.timestamp ? Date.parse(e.timestamp) : undefined;
+      if (this.lastUuid) this.snaps.set(this.lastUuid, this.snap());
+      // After a rewind, your next message hangs off an earlier point; what came after that point is gone.
+      if (e.type === "user" && !e.isMeta && e.parentUuid && e.parentUuid !== this.lastUuid && (typeof c === "string" || (Array.isArray(c) && !c.some((x: any) => x.type === "tool_result")))) {
+        const sn = this.snaps.get(e.parentUuid);
+        if (sn && sn[0] < this.msgs.length) {
+          if (process.env.REXCHAT_DEBUG) require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `cut ${this.msgs.length}->${sn[0]} parent=${e.parentUuid} last=${this.lastUuid} text=${String(typeof c === "string" ? c : JSON.stringify(c)).slice(0, 80)}\n`);
+          this.cut(sn);
+        }
+      }
+      if (e.uuid) this.lastUuid = e.uuid;
+      if (e.type === "system" && e.subtype === "compact_boundary") { pushMsg(this.msgs, "event", e.compactMetadata?.trigger === "manual" ? "Conversation compacted" : "Conversation compacted automatically", at); continue; }
+      if (e.type === "assistant") { if (e.message?.model && !/synthetic/.test(e.message.model)) this.model = e.message.model; if (e.effort) this.effort = e.effort; }
       if (e.isCompactSummary || e.isVisibleInTranscriptOnly) continue; // Claude's own summary after compacting, not something you typed
       // A message you sent while Claude was working joins the running turn as a queued_command.
       if (e.type === "attachment" && e.attachment?.type === "queued_command" && e.attachment.origin?.kind === "human" && typeof e.attachment.prompt === "string") {
@@ -231,6 +264,12 @@ class ClaudeSource {
           else if (!c.startsWith("<")) { pushMsg(this.msgs, "user", c, at); this.mark(e); }
         } else if (Array.isArray(c)) {
           // Photos Claude opened: their data is in the tool result, so a deleted upload can be rebuilt.
+          // A new task's number comes back in its tool result ("Task #3 created").
+          for (const x of c) if (x.type === "tool_result" && this.taskIds.has(x.tool_use_id)) {
+            const txt = typeof x.content === "string" ? x.content : Array.isArray(x.content) ? x.content.map((y: any) => y.text || "").join(" ") : "";
+            const t = this.todos[this.taskIds.get(x.tool_use_id)!], m = txt.match(/#(\d+)/);
+            if (t && m) t.id = m[1];
+          }
           for (const x of c) if (x.type === "tool_result" && Array.isArray(x.content)) {
             const path = this.reads.get(x.tool_use_id);
             const img = x.content.find((y: any) => y.type === "image" && y.source?.data);
@@ -253,7 +292,7 @@ class ClaudeSource {
         for (const x of c) {
           if (x.type === "text") { if (x.text?.trim()) this.trail.push({ k: "note", s: x.text.trim() }); pushMsg(this.msgs, "agent", x.text, at); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent") { l.steps = this.turn; l.trail = this.trail; } }
           else if (x.type === "thinking") { if (x.thinking?.trim()) this.trail.push({ k: "think", s: x.thinking.trim() }); }
-          else if (x.type === "tool_use") { this.steps++; this.turn.push(stepLine(x.name, x.input)); this.trail.push({ k: "step", s: this.turn[this.turn.length - 1] }); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent" && !l.steps) l.steps = this.turn; if (x.name === "Read" && x.input?.file_path) this.reads.set(x.id, x.input.file_path); }
+          else if (x.type === "tool_use") { this.steps++; this.turn.push(stepLine(x.name, x.input)); this.trail.push({ k: "step", s: this.turn[this.turn.length - 1] }); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent" && !l.steps) l.steps = this.turn; if (x.name === "Read" && x.input?.file_path) this.reads.set(x.id, x.input.file_path); this.tool(x, at); }
         }
       }
     }
@@ -261,9 +300,30 @@ class ClaudeSource {
     const working = st === "busy";
     // Other statuses (e.g. a background shell) aren't problems; only surface waiting-for-you states.
     const note = /wait|permission|input|approv/i.test(st) ? "Waiting for you · Esc to answer in the terminal" : "";
-    return { agent: this.name, msgs: this.msgs, working, since: this.lastPrompt, steps: this.steps, note, trail: this.trail };
+    return { agent: this.name, msgs: this.msgs, working, since: this.lastPrompt, steps: this.steps, note, trail: this.trail, todos: this.todos, model: prettyModel(this.model), effort: this.effort };
+  }
+  tool(x: any, at?: number) {
+    const a = x.input || {};
+    if (x.name === "TodoWrite" && Array.isArray(a.todos)) this.todos = a.todos.map((t: any, k: number) => ({ id: String(t.id ?? k + 1), text: t.content || t.subject || "", active: t.activeForm, status: t.status || "pending" }));
+    else if (x.name === "TaskCreate") { this.todos = [...this.todos, { id: String(this.todos.length + 1), text: a.subject || a.description || "", active: a.activeForm, status: "pending" }]; this.taskIds.set(x.id, this.todos.length - 1); }
+    else if (x.name === "TaskUpdate") {
+      const t = this.todos.find((t) => t.id === String(a.taskId));
+      if (t && a.status === "deleted") this.todos = this.todos.filter((y) => y !== t);
+      else if (t) { this.todos = [...this.todos]; Object.assign(t, a.status ? { status: a.status } : {}, a.subject ? { text: a.subject } : {}, a.activeForm ? { active: a.activeForm } : {}); }
+    } else if (x.name === "ExitPlanMode") {
+      // The plan you're asked to approve: it lives in the tool call, not in Claude's text.
+      let plan = typeof a.plan === "string" ? a.plan : "";
+      if (!plan && a.planFilePath) try { plan = readFileSync(a.planFilePath, "utf8"); } catch {}
+      if (plan.trim()) { pushMsg(this.msgs, "agent", plan, at); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent") { l.steps = this.turn; l.trail = this.trail; } }
+    }
   }
   mark(e: any) { this.lastPrompt = e.timestamp ? Date.parse(e.timestamp) : Date.now(); this.steps = 0; this.turn = []; this.trail = []; }
+}
+
+// "claude-opus-5-5" -> "Opus 5.5"; dated ids ("…-20250514") keep only the family and major version.
+function prettyModel(id: string): string {
+  const m = id.match(/claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-|$)/);
+  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? "." + m[3] : ""}` : id;
 }
 
 // ---------- Codex ----------
@@ -578,10 +638,23 @@ function wrap(line: string, width: number): string[] {
   for (const w of words) {
     if (vis(cur + w) > width && vis(cur.trim())) { cur = next(cur) + w.trimStart(); }
     else cur += w;
-    while (vis(cur) > width) { const ch = [...cur]; const head = ch.slice(0, width).join(""); cur = next(head) + ch.slice(width).join(""); }
+    // A word longer than the line (a path, a URL) breaks at the width, counting only visible characters.
+    for (let g = 0; vis(cur) > width && g < 200; g++) { const [head, rest] = cutVis(cur, width); cur = next(head) + rest; }
   }
   if (cur.replace(ESC_RE, "").trim()) out.push(cur);
   return out;
+}
+// The first n visible characters of a styled string (its escape codes kept), and the rest.
+const ESC_AT = new RegExp("^(?:" + ESC_RE.source + ")");
+function cutVis(s: string, n: number): [string, string] {
+  let i = 0, k = 0;
+  while (i < s.length && k < n) {
+    const m = s.charCodeAt(i) === 27 ? s.slice(i).match(ESC_AT) : null;
+    if (m) { i += m[0].length; continue; }
+    i += String.fromCodePoint(s.codePointAt(i)!).length; k++;
+  }
+  while (i < s.length && s.charCodeAt(i) === 27) { const m = s.slice(i).match(ESC_AT); if (!m) break; i += m[0].length; }
+  return [s.slice(0, i), s.slice(i)];
 }
 // Cut a styled line to `width` visible columns so fixed rows never wrap.
 function clip(s: string, width: number): string {
@@ -1385,6 +1458,7 @@ function drawThreadGfx(W: number, H: number): string {
   prevAt = items[first - 1]?.at || 0;
   items.forEach((m, i) => {
     if (i < first) return;
+    if (m.role === "event") { body.push("", fg(T.sub) + center(`── ${m.text} ──`, inner) + C.reset, ""); return; }
     const from = body.length;
     try { renderItem(m, i); } finally { const t = plainOf(m); for (let k = from; k < body.length; k++) lineMsg[k] = t; }
   });
@@ -1511,6 +1585,10 @@ function drawThreadGfx(W: number, H: number): string {
   const padBottom = plain ? 3 : 0; // plain: rule, empty row and key hints under the input
   const bar: string[] = [];
   const chipRows: string[] = [];
+  // Claude's task list sits above the field while there's work on it; tap its first row to fold it.
+  const taskTop = chipRows.length, tRows = taskRows(inner - 2, W < 70);
+  for (const r of tRows) chipRows.push("  " + r);
+  let infoRow = -1, infoCols = 0;
   // Photos waiting to be sent show as thumbnail cards above the field; other files as chips.
   const trayImgs = (attached as Attach[]).filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
   const TRAY_ROWS = 4, tileCols = Math.max(4, Math.round((TRAY_ROWS * cellH) / cellW));
@@ -1551,7 +1629,9 @@ function drawThreadGfx(W: number, H: number): string {
       : input ? fg(T.text) + l + C.reset
       : suggestion && !state.working && !prompt ? fg(T.sub) + clip(suggestion, fieldCols - 8) + "  " + fg(T.hair) + "Tab" + C.reset
       : fg(T.sub) + hintIdle + C.reset;
-    bar.push(plain ? (i === 0 ? fg(T.blue) + "›" + C.reset + " " : "  ") + content : " ".repeat(6) + content);
+    // The field ends where the send button begins; hints that don't fit are cut, never wrapped.
+    const fit = input && !searchMode ? content : clip(content, plain ? inner - 2 : inner - 13);
+    bar.push(plain ? (i === 0 ? fg(T.blue) + "›" + C.reset + " " : "  ") + fit : " ".repeat(6) + fit);
   });
   if (plain) {
     // A rule, then a status line (working, ready, messages), then the input.
@@ -1563,6 +1643,8 @@ function drawThreadGfx(W: number, H: number): string {
       const note = W < 70 ? "" : lastStep || (live ? (live.text.split("\n").find((l) => l.trim()) || "") : "");
       st = fg(T.blue) + `${spin[tick % spin.length]} Working${el ? " · " + el : ""}${state.steps ? ` · ${state.steps} step${state.steps === 1 ? "" : "s"}` : ""}` + C.reset + (note ? "  " + fg(T.sub) + note + C.reset : "");
     } else st = prompt ? fg(T.orange) + "● Waiting for your answer" + C.reset : agentError ? fg(T.red) + "● " + clip(`${state.agent}: ${agentError}`, inner - 4) + C.reset : fg(T.sub) + "● Ready" + C.reset;
+    if (foot.compacting) st = fg(T.orange) + "● Compacting the conversation…" + C.reset;
+    if (foot.ctx) st += "  " + fg(T.orange) + `${foot.ctx} context left` + C.reset;
     if (W < 70 && (prompt || state.note)) st += "  " + fg(T.orange) + (prompt ? "needs you" : state.note) + C.reset;
     if (flash && Date.now() < flashUntil) st += "  " + fg(T.orange) + flash + C.reset;
     // A tappable stop at the right end while the agent works (phones have no Ctrl+C).
@@ -1573,7 +1655,13 @@ function drawThreadGfx(W: number, H: number): string {
     const rule = fg(T.hair) + "─".repeat(inner) + C.reset;
     const keys = state.working ? (W < 60 ? "Ctrl+C stops · Esc terminal" : "Ctrl+C stops · / commands · Esc terminal") : W < 60 ? "/ commands · Esc terminal" : W < 90 ? "/ commands · Ctrl+F search · Esc terminal" : `/ commands · Ctrl+T ${showThinking ? "hide" : "show"} thinking · Ctrl+F search · Esc terminal`;
     bar.unshift("", st, rule);
-    bar.push(rule, "", "  " + fg(T.sub) + clip(keys, inner - 2) + C.reset);
+    // Mode, model and background work on the left (tap the mode to switch), key hints on the right.
+    const inf = infoText();
+    const fits = (k: string) => W >= 70 && vis(inf.text) + vis(k) + 3 <= inner - 2;
+    const k2 = fits(keys) ? keys : fits("/ commands · Esc terminal") ? "/ commands · Esc terminal" : "";
+    const hint = !inf.text ? fg(T.sub) + keys : fg(T.sub) + inf.text + (k2 ? " ".repeat(inner - 2 - vis(inf.text) - vis(k2)) + k2 : "");
+    bar.push(rule, "", "  " + clip(hint, inner - 2) + C.reset);
+    infoRow = -2; infoCols = inf.modeCols;
     barRows = bar.length;
   } else { bar.unshift(""); bar.push(""); } // the field's picture reaches half a row above and below the text
 
@@ -1581,8 +1669,11 @@ function drawThreadGfx(W: number, H: number): string {
   const top = nav.length;
   // iMessage has no status line: anything you need to see gets a row above the field while it lasts.
   if (!plain) {
-    const n = flash && Date.now() < flashUntil ? fg(T.orange) + flash : prompt ? fg(T.orange) + "● Waiting for your answer" : state.note ? fg(T.orange) + "● " + state.note : errShown ? fg(T.red) + `● ${state.agent}: ${agentError}` : "";
+    const n = flash && Date.now() < flashUntil ? fg(T.orange) + flash : prompt ? fg(T.orange) + "● Waiting for your answer" : foot.compacting ? fg(T.orange) + "● Compacting the conversation…" : state.note ? fg(T.orange) + "● " + state.note : errShown ? fg(T.red) + `● ${state.agent}: ${agentError}` : foot.ctx ? fg(T.orange) + `● ${foot.ctx} context left` : "";
     if (n) chipRows.push("  " + clip(n, inner - 4) + C.reset);
+    // Mode, model and background work, dim, under everything else; tap the mode to switch it.
+    const inf = infoText();
+    if (inf.text) { infoRow = chipRows.length; infoCols = inf.modeCols; chipRows.push("  " + fg(T.sub) + clip(inf.text, inner - 4) + C.reset); }
   }
   const footer = chipRows.length + barRows;
   const avail = Math.max(1, H - (top + footer + BOTTOM));
@@ -1622,6 +1713,12 @@ function drawThreadGfx(W: number, H: number): string {
   for (let k = start; k < end; k++) if (lineMsg[k]) rowMsg.set(firstRow + (k - start), lineMsg[k]);
   rowActs = [];
   for (const a of lineActs) if (a.line >= start && a.line < end) rowActs.push({ row: firstRow + (a.line - start), c0: margin + 1 + a.c0, c1: margin + 1 + a.c1, fn: a.fn });
+  const chipRow = (k: number) => top + avail + k + 1;
+  if (tRows.length) rowActs.push({ row: chipRow(taskTop), c0: margin + 1, c1: margin + inner, fn: () => { tasksOpen = !(tasksOpen ?? W >= 70); } });
+  if (infoCols) {
+    const row = infoRow === -2 ? rows.length : chipRow(infoRow);
+    rowActs.push({ row, c0: margin + 2, c1: margin + 3 + infoCols, fn: () => { cycleMode(); } });
+  }
   const menuRow0 = rows.length - barRows - chipRows.length + 1 + menuTop;
   menu.forEach((c, k) => rowActs.push({ row: menuRow0 + k, c0: margin + 1, c1: margin + inner, fn: () => { input = c.name + " "; menuSel = 0; } }));
   // Send / stop button at the right end of the field's last text row.
@@ -1740,6 +1837,7 @@ function drawThread(W: number, H: number): string {
   prevAt = items[first - 1]?.at || 0;
   items.forEach((m, i) => {
     if (i < first) return;
+    if (m.role === "event") { body.push("", fg(T.sub) + center(`── ${m.text} ──`, inner) + C.reset, ""); return; }
     const next = items[i + 1], prev = items[i - 1];
     if (m.at && (!prevAt || m.at - prevAt > 15 * 60 * 1000)) { body.push(""); body.push(fg(T.sub) + center(dayStamp(m.at), inner) + C.reset); }
     if (m.at) prevAt = m.at;
@@ -1789,7 +1887,7 @@ function drawThread(W: number, H: number): string {
   // Navigation bar: "‹ Terminal", centred name and status, hairline.
   const back = fg(T.blue) + "‹ Terminal" + C.reset;
   const titleRow = back + " ".repeat(Math.max(1, Math.floor((inner - vis(state.agent)) / 2) - vis("‹ Terminal"))) + C.bold + state.agent + C.reset;
-  const subText = state.note || (state.working ? "typing…" : "Active");
+  const subText = [foot.compacting ? "compacting…" : state.note || (state.working ? "typing…" : "Active"), infoText().text].filter(Boolean).join(" · ");
   const nav = [titleRow, center(fg(state.note ? T.orange : T.sub) + subText + C.reset, inner), fg(T.hair) + "─".repeat(inner) + C.reset];
 
   // Input bar: attachment chips, a rounded field, placeholder, and a send button.
@@ -1853,6 +1951,9 @@ function send(text: string) {
   if (!attached.length && th) { setTheme(th[1] as any); flash = `Appearance: ${th[1]}`; flashUntil = Date.now() + 2500; return; }
   const thk = text.trim().match(/^\/thinking(?:\s+(on|off))?$/);
   if (!attached.length && thk) { setThinking(thk[1] ? thk[1] === "on" : !showThinking); return; }
+  const md = text.trim().match(/^\/mode(?:\s+(\S+))?$/);
+  if (!attached.length && md) { cycleMode((md[1] || "").toLowerCase()); return; }
+  if (!attached.length && text.trim() === "/tasks") { tasksOpen = !(tasksOpen ?? (process.stdout.columns || 80) >= 70); return; }
   const sty = text.trim().match(/^\/(plain|imessage)$/);
   if (!attached.length && sty) { setStyle(sty[1] as any); flash = sty[1] === "plain" ? "Plain look" : "iMessage look"; flashUntil = Date.now() + 2500; return; }
   // Attachments go first as escaped paths, the way a terminal drop would type them.
@@ -1865,7 +1966,8 @@ function send(text: string) {
   // The message shows at once; typing it into the agent happens in the background.
   // Codex treats an Enter that lands right after pasted text as part of the paste; give it a beat.
   const item = { text: full.replace(/\x1b\[20[01]~/g, ""), at: Date.now() };
-  pending.push(item);
+  // /rewind only opens Claude's picker; it never becomes a message.
+  if (full.trim() !== "/rewind") pending.push(item);
   rexSeq([["send-key", "-b", target, "ctrl+u"], ["send", "-b", target, "--", full], 350, ["send-key", "-b", target, "enter"]]).then((ok) => {
     if (ok) return;
     pending = pending.filter((x) => x !== item);
@@ -1974,7 +2076,7 @@ process.stdin.on("data", (d: Buffer) => {
     const code = +c, mods = Math.max(0, (+m || 1) - 1);
     if (code === 13) return mods ? "\x1b\r" : "\r";
     if (code === 27) return "\x1b";
-    if (code === 9) return "\t";
+    if (code === 9) return mods & 1 ? "\x1b[Z" : "\t";
     if (code === 127) return "\x7f";
     if (mods & 4 && code >= 97 && code <= 122) return String.fromCharCode(code - 96); // Ctrl+letter
     return String.fromCodePoint(code);
@@ -2008,6 +2110,7 @@ process.stdin.on("data", (d: Buffer) => {
     const seq = s.match(/^\x1b\[[0-9;]*[~A-Za-z]/);
     if (seq) {
       const k = seq[0];
+      if (k === "\x1b[Z" && !preview) { cycleMode(); s = s.slice(k.length); continue; }
       if (preview) {
         if (k === "\x1b[D") preview.idx = (preview.idx + preview.imgs.length - 1) % preview.imgs.length;
         else if (k === "\x1b[C") preview.idx = (preview.idx + 1) % preview.imgs.length;
@@ -2084,7 +2187,7 @@ const expandedSteps = new Set<string>();
 let threadRows: [number, number] = [0, 0];
 
 // ----- questions and permission prompts, read off the hidden agent pane -----
-type Prompt = { question: string[]; options: { n: number; label: string; desc: string }[]; cur: number };
+type Prompt = { question: string[]; options: { n: number; label: string; desc: string }[]; cur: number; kind?: "rewind" };
 let prompt: Prompt | null = null, promptHold = 0, capBusy = false, lastCap = 0;
 function parsePrompt(screen: string): Prompt | null {
   const lines = screen.split("\n").slice(-50).map((l) => l.replace(/[│┃╭╮╰╯]/g, " ").replace(/\s+$/, ""));
@@ -2124,6 +2227,88 @@ function parsePrompt(screen: string): Prompt | null {
   }
   return { question, options: opts.map(({ n, label, desc }) => ({ n, label, desc })), cur: Math.max(0, opts.findIndex((o) => o.marked)) };
 }
+// Claude's rewind picker (double Esc or /rewind): your earlier messages, unnumbered, with what each
+// would undo on the line under it. Entries are told from those lines by matching your messages.
+function parseRewind(screen: string): Prompt | null {
+  const lines = screen.split("\n").slice(-60).map((l) => l.replace(/\s+$/, ""));
+  const end = lines.findLastIndex((l) => /enter to continue/.test(l));
+  if (end < 0) return null;
+  let start = -1;
+  for (let i = end - 1; i >= 0 && i > end - 50; i--) if (lines[i].trim() === "Rewind") { start = i; break; }
+  if (start < 0) return null;
+  const mine = [...everMine];
+  const isEntry = (t: string) => t === "(current)" || mine.some((u) => { const q = t.replace(/…$/, "").trim(); return q.length >= 2 && u.startsWith(q.slice(0, 40)); });
+  const options: Prompt["options"] = [];
+  let cur = 0;
+  for (let i = start + 1; i < end; i++) {
+    const raw = lines[i], marked = /^\s*❯\s/.test(raw), t = raw.replace(/^\s*❯?\s*/, "").trim();
+    if (!t) continue;
+    if (marked || isEntry(t)) { if (marked) cur = options.length; options.push({ n: options.length + 1, label: t, desc: "" }); }
+    else if (options.length) options[options.length - 1].desc = (options[options.length - 1].desc + " " + t).trim();
+  }
+  return options.length >= 2 ? { question: ["Rewind", "Go back to before which message?"], options, cur, kind: "rewind" } : null;
+}
+// Claude Code's footer: its mode ("⏵⏵ accept edits on", "⏸ plan mode on"), then whatever else is
+// running ("1 shell", "← 4 agents"). Also the low-context warning and compaction in progress.
+type Foot = { mode: string; extras: string[]; ctx: string; compacting: boolean };
+let foot: Foot = { mode: "", extras: [], ctx: "", compacting: false };
+function readFoot(screen: string): Foot {
+  const rows = screen.split("\n").map((r) => r.trim()).filter(Boolean);
+  const tail = rows.slice(-6);
+  let mode = "", extras: string[] = [];
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const m = tail[i].match(/^(?:⏵⏵|⏸|⏵)\s+(.+?)\s+on\b\s*(.*)$/), q = /^\? for shortcuts/.test(tail[i]);
+    if (!m && !q) continue;
+    mode = m ? m[1].replace(/ mode$/, "") : "default";
+    extras = (m ? m[2] : tail[i]).split("·").map((x) => x.replace(/\(shift\+tab to cycle\)|\? for shortcuts/g, "").trim().replace(/^[←→↑↓]\s*/, ""))
+      .filter((x) => x && !/^esc to|to cycle|shortcuts|^ctrl\+|^shift\+|^tab to/i.test(x));
+    break;
+  }
+  const near = rows.slice(-15).join("\n");
+  const ctx = near.match(/Context left until auto-compact:\s*(\d+%)/)?.[1] || near.match(/Context low \((\d+%) remaining\)/)?.[1] || "";
+  return { mode, extras, ctx, compacting: /Compacting conversation/.test(near) };
+}
+const modeLabel = (m: string) => (m === "plan" || m === "manual" ? "⏸ " : m === "default" ? "" : "⏵⏵ ") + (m === "default" ? "default mode" : m === "plan" || m === "auto" || m === "manual" ? m + " mode" : m);
+// What chat mode shows under the field: Claude's mode, model and effort, and background work.
+function infoText(): { text: string; modeCols: number } {
+  const mode = state.agent === "Claude" && foot.mode ? modeLabel(foot.mode) : "";
+  const rest = [state.model ? state.model + (state.effort ? " · " + state.effort : "") : "", ...foot.extras].filter(Boolean).join(" · ");
+  return { text: [mode, rest].filter(Boolean).join(" · "), modeCols: vis(mode) };
+}
+// Shift+Tab, as in Claude Code: the next mode. "/mode plan" presses it until that mode is on.
+let cycling = false;
+async function cycleMode(want = "") {
+  if (state.agent !== "Claude") { flash = "Modes are a Claude Code feature"; flashUntil = Date.now() + 2500; return; }
+  if (cycling || TEST) return;
+  cycling = true;
+  try {
+    for (let k = 0; k < 6; k++) {
+      if (!(await rexSeq([["send-key", "-b", target, "shift+tab"]]))) break;
+      await Bun.sleep(300);
+      const f = readFoot(plainText(await outOf([REX, "capture", "-b", target, "--trim"])));
+      if (f.mode) foot = { ...foot, mode: f.mode, extras: f.extras };
+      if (prompt || !want || foot.mode.startsWith(want)) break;
+    }
+  } finally { cycling = false; }
+  if (!prompt) { flash = foot.mode ? `Mode: ${modeLabel(foot.mode).replace(/^\S+ /, "")}` : "Mode changed"; flashUntil = Date.now() + 2500; }
+  lastFrame = ""; draw();
+}
+const plainText = (vt: string) => vt.replace(/\r/g, "").replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ");
+// The task list, above the field: one line folded (done/total and the current task), or every task.
+let tasksOpen: boolean | null = null;
+function taskRows(width: number, phone: boolean): string[] {
+  const td = state.todos || [];
+  if (!td.length || (td.every((t) => t.status === "completed") && !state.working)) return [];
+  const done = td.filter((t) => t.status === "completed").length, cur = td.find((t) => t.status === "in_progress");
+  const open = tasksOpen ?? !phone;
+  const rows = [clip(fg(T.sub) + (open ? "▾" : "▸") + ` Tasks ${done}/${td.length}` + C.reset + (cur && !open ? "  " + fg(T.blue) + (cur.active || cur.text) + C.reset : ""), width)];
+  if (open) for (const t of td.slice(0, 10)) rows.push(clip(
+    t.status === "completed" ? fg(T.sub) + "  ✓ \x1b[9m" + t.text + C.reset
+      : t.status === "in_progress" ? fg(T.blue) + C.bold + "  ◼ " + (t.active || t.text) + C.reset
+      : fg(T.text) + "  ◻ " + t.text + C.reset, width));
+  if (open && td.length > 10) rows.push(fg(T.sub) + `    +${td.length - 10} more` + C.reset);
+  return rows;
+}
 // Claude's suggested next prompt: grey text in its empty input line (Tab accepts it there).
 let suggestion = "";
 function readSuggestion(vt: string): string {
@@ -2159,7 +2344,12 @@ function pollPrompt() {
     if (err !== agentError) { agentError = err; lastFrame = ""; draw(); }
     const sg = readSuggestion(vt);
     if (sg !== suggestion) { suggestion = sg; lastFrame = ""; }
-    const np = Date.now() < promptHold ? null : parsePrompt(t);
+    if (state.agent === "Claude") {
+      const f = readFoot(t);
+      const nf = { mode: f.mode || foot.mode, extras: f.mode ? f.extras : foot.extras, ctx: f.ctx, compacting: f.compacting };
+      if (JSON.stringify(nf) !== JSON.stringify(foot)) { foot = nf; lastFrame = ""; }
+    }
+    const np = Date.now() < promptHold ? null : parsePrompt(t) ?? (state.agent === "Claude" ? parseRewind(t) : null);
     if (JSON.stringify(np) !== JSON.stringify(prompt)) {
       if (np && !prompt) notify(`${state.agent} needs you`, np.question[0] || np.options.map((o) => o.label).join(" / "));
       prompt = np; lastFrame = ""; draw();
@@ -2168,8 +2358,20 @@ function pollPrompt() {
 }
 // Move the agent's highlighted option to the chosen one with arrow keys, then press Enter:
 // that works the same in Claude Code and Codex menus.
+let rewindPick = "";
 function choosePrompt(k: number) {
   if (!prompt) return;
+  const o = prompt.options[k];
+  if (prompt.kind === "rewind") rewindPick = o.label === "(current)" ? "" : o.label;
+  else if (rewindPick && /^Restore.*conversation/.test(o.label)) {
+    // The thread goes back with Claude: the chosen message and everything after it leave, and the
+    // message comes back to the field (Claude puts it in its own input; it's taken from there).
+    const q = rewindPick.replace(/…$/, "").trim().slice(0, 40);
+    const i = state.msgs.map((m) => m.role === "user" && m.text.replace(/\s+/g, " ").trim().startsWith(q)).lastIndexOf(true);
+    if (i >= 0 && source instanceof ClaudeSource) source.rewindTo(i);
+    rewindPick = "";
+    setTimeout(() => { takeDraft(); }, 900);
+  } else if (rewindPick && /Never mind|Summarize|^Restore code$/.test(o.label)) rewindPick = "";
   const d = k - prompt.cur;
   rexSeq([...Array(Math.abs(d)).fill(d > 0 ? "down" : "up"), "enter"].map((key) => ["send-key", "-b", target, key]));
   flash = `Chose: ${short(prompt.options[k].label, 50)}`; flashUntil = Date.now() + 2000;
@@ -2202,7 +2404,7 @@ const CODEX_CMDS: [string, string][] = [
   ["/model", "pick the model"], ["/approvals", "change approval mode"], ["/new", "start a new conversation"], ["/compact", "summarize the conversation"],
   ["/diff", "show the git diff"], ["/review", "review changes"], ["/status", "show session status"], ["/init", "write an AGENTS.md"], ["/mention", "mention a file"],
 ];
-const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/imessage", "chat mode: iMessage bubbles"], ["/thinking", "chat mode: show or hide thinking and steps (Ctrl+T)"], ["/code", "leave chat mode"]];
+const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/imessage", "chat mode: iMessage bubbles"], ["/thinking", "chat mode: show or hide thinking and steps (Ctrl+T)"], ["/mode", "switch Claude's mode (Shift+Tab); /mode plan picks one"], ["/tasks", "chat mode: show or fold the task list"], ["/code", "leave chat mode"]];
 function frontDesc(file: string): string {
   try {
     const lines = readFileSync(file, "utf8").split("\n");
