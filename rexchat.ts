@@ -303,7 +303,7 @@ const vis = (s: string) => { let n = 0; for (const ch of s.replace(ESC_RE, "")) 
 const PATH_RE = /(?:file:\/\/)?(?:~|\/(?:Users|private|tmp|var|Volumes|home))(?:\\ |[^\s\\])+?\.[A-Za-z0-9]{1,8}(?=$|[\s,;:)\]'"])/g;
 const IMAGE_EXT = /\.(png|jpe?g|gif|heic|heif|webp|bmp|tiff?|svg)$/i;
 const VIDEO_EXT = /\.(mov|mp4|m4v|webm|avi|mkv)$/i;
-type Attach = { kind: "image" | "video" | "file"; name: string; bytes?: number };
+type Attach = { kind: "image" | "video" | "file"; name: string; bytes?: number; path?: string };
 function splitAttachments(text: string): { text: string; files: Attach[] } {
   const files: Attach[] = [];
   let t = text.replace(/\[Image #\d+\]/g, () => { files.push({ kind: "image", name: "" }); return " "; });
@@ -312,11 +312,12 @@ function splitAttachments(text: string): { text: string; files: Attach[] } {
     const name = path.split("/").pop() || path;
     let bytes: number | undefined;
     try { bytes = statSync(path.replace(/^~/, HOME)).size; } catch {}
-    files.push({ kind: IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : "file", name, bytes });
+    files.push({ kind: IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : "file", name, bytes, path: m });
     return " ";
   });
   return { text: t.replace(/[ \t]{2,}/g, " ").replace(/^\s+|\s+$/g, ""), files };
 }
+const ICONS = { image: "🖼", video: "🎬", file: "📄" } as const;
 // Styled after Antigravity's CLI: "📎 1 image · 130 KB", "📎 2 images, 1 file · 1.4 MB".
 function attachLabel(files: Attach[]): string {
   const parts: string[] = [];
@@ -415,6 +416,8 @@ if (!["view", "dump"].includes(args[0]) || !target || args.indexOf("--target") <
 
 let source: ClaudeSource | CodexSource | AgySource | null = null;
 let pending: { text: string; at: number }[] = [];
+// Files pasted into the input, held apart from the typed text so typing can't disturb them.
+let attached: Attach[] & { path?: string }[] = [] as any;
 let sourcePid = 0, lastProc = 0, scroll = 0, input = "", flash = "", flashUntil = 0;
 let state: State = { agent: "agent", msgs: [], working: false, since: null, steps: 0, note: "" };
 const spin = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"; let tick = 0;
@@ -431,41 +434,41 @@ function refreshSource() {
   source = k === "claude" ? new ClaudeSource(p.pid) : k === "codex" ? new CodexSource(p.pid, p.cwd) : new AgySource(p.pid);
 }
 
-// ---------- iMessage-style rendering ----------
+// ---------- iOS-style rendering ----------
+// Dark-mode iOS palette. The whole pane is painted, so it reads as an app rather than a terminal.
 const rgb = (r: number, g: number, b: number) => `${r};${g};${b}`;
 const T = {
-  blue: rgb(10, 132, 255),     // iMessage blue
-  gray: rgb(58, 58, 60),       // iOS dark gray bubble
-  onBlue: rgb(255, 255, 255),
-  onGray: rgb(242, 242, 247),
-  sub: rgb(142, 142, 147),     // iOS secondary label
-  field: rgb(72, 72, 74),
+  base: rgb(0, 0, 0),           // systemBackground (dark)
+  text: rgb(255, 255, 255),
+  prose: rgb(229, 229, 234),    // agent replies
+  blue: rgb(10, 132, 255),      // systemBlue / iMessage
+  chip: rgb(44, 44, 46),        // secondarySystemBackground
+  sub: rgb(142, 142, 147),      // secondaryLabel
+  hair: rgb(56, 56, 58),        // separator
+  field: rgb(28, 28, 30),
+  orange: rgb(255, 159, 10),
+  red: rgb(255, 69, 58),
 };
 const fg = (c: string) => `${E}38;2;${c}m`;
 const bg = (c: string) => `${E}48;2;${c}m`;
+const BASE = bg(T.base) + fg(T.text);
 
-// A bubble: half-block caps for rounded ends, body rows on the bubble colour, and an
-// iMessage tail on the last bubble of a run (bottom-right for you, bottom-left for the agent).
-function bubble(lines: string[], side: "left" | "right", fill: string, ink: string, tail: boolean, inner: number): string[] {
+// A rounded bubble: half-block caps for soft ends, an iMessage tail on the last bubble of a run.
+function bubble(lines: string[], fill: string, ink: string, tail: boolean, right: number): string[] {
   const textW = Math.max(1, ...lines.map(vis));
   const bw = textW + 4;
-  const indent = side === "right" ? Math.max(0, inner - bw - 1) : 1;
-  const sp = " ".repeat(indent);
+  const sp = " ".repeat(Math.max(0, right - bw));
   const cap = fg(fill);
-  const out: string[] = [];
-  out.push(sp + cap + "▗" + "▄".repeat(bw - 2) + "▖" + C.reset);
+  const out = [sp + cap + "▗" + "▄".repeat(bw - 2) + "▖" + C.reset];
   for (const l of lines) {
     const body = l.split(C.reset).join(C.reset + bg(fill) + fg(ink));
     out.push(sp + bg(fill) + fg(ink) + "  " + body + " ".repeat(textW - vis(l)) + "  " + C.reset);
   }
-  if (tail && side === "right") out.push(sp + cap + "▝" + "▀".repeat(bw - 1) + "▘" + C.reset);
-  else if (tail && side === "left") out.push(sp.slice(1) + cap + "▝" + "▀".repeat(bw - 1) + "▘" + C.reset);
-  else out.push(sp + cap + "▝" + "▀".repeat(bw - 2) + "▘" + C.reset);
+  out.push(sp + cap + "▝" + "▀".repeat(tail ? bw - 1 : bw - 2) + (tail ? "▘" : "▘") + C.reset);
   return out;
 }
-function centered(text: string, inner: number): string {
-  return " ".repeat(Math.max(0, Math.floor((inner - vis(text)) / 2))) + text;
-}
+const center = (text: string, w: number) => " ".repeat(Math.max(0, Math.floor((w - vis(text)) / 2))) + text;
+const rightAlign = (text: string, w: number) => " ".repeat(Math.max(0, w - vis(text))) + text;
 function dayStamp(ms: number): string {
   const d = new Date(ms), now = new Date();
   const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
@@ -474,17 +477,25 @@ function dayStamp(ms: number): string {
   if (d.toDateString() === y.toDateString()) return `Yesterday ${hm}`;
   return `${d.toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric" })} ${hm}`;
 }
+// One attachment chip per message, like an iMessage attachment bubble.
+function fileChip(files: Attach[], right: number): string[] {
+  const label = attachLabel(files);
+  return bubble([fg(T.text) + label + C.reset], T.chip, T.text, false, right);
+}
 
 function draw() {
   const W = process.stdout.columns || 80, H = process.stdout.rows || 24;
-  const inner = Math.max(24, Math.min(W - 2, 100));
-  const pad = " ".repeat(Math.max(0, Math.floor((W - inner) / 2)));
-  const maxText = Math.max(10, Math.floor(inner * 0.72) - 4);
+  // Use the whole width with small margins; bubbles stay narrower so lines remain easy to read.
+  // Very wide windows cap at 160 columns, centred, so your bubbles and the replies stay within one glance.
+  const margin = W > 166 ? Math.floor((W - 160) / 2) : W >= 100 ? 3 : 1;
+  const inner = Math.max(24, W - margin * 2);
+  const pad = " ".repeat(margin);
+  const bubbleText = Math.max(12, Math.floor(inner * (W >= 100 ? 0.62 : 0.78)) - 4);
+  const proseW = Math.min(inner - 2, 110);
   const msgs = state.msgs;
-  // While the agent works, its in-progress turn is the typing bubble, not a message.
   const live = state.working && msgs.length && msgs[msgs.length - 1].role === "agent" ? msgs[msgs.length - 1] : null;
-  const recentUser = msgs.filter((m) => m.role === "user").slice(-5).map((m) => m.text.trim());
-  pending = pending.filter((p) => !recentUser.includes(p.text.trim()) && Date.now() - p.at < 120000);
+  // A send is confirmed once any user message at or after it reaches the transcript.
+  pending = pending.filter((p) => !msgs.some((m) => m.role === "user" && (m.at ?? 0) >= p.at - 5000) && Date.now() - p.at < 120000);
 
   type Item = { role: Role; text: string; at?: number; pending?: boolean };
   const items: Item[] = msgs.filter((m) => m !== live).map((m) => ({ role: m.role, text: m.text, at: m.at }));
@@ -494,97 +505,124 @@ function draw() {
   const body: string[] = [];
   let prevAt = 0;
   items.forEach((m, i) => {
-    const next = items[i + 1];
-    // Centred time divider when a conversation resumes after 15 minutes, as in Messages.
-    if (m.at && (!prevAt || m.at - prevAt > 15 * 60 * 1000)) { body.push(""); body.push(C.dim + centered(dayStamp(m.at), inner) + C.reset); }
+    const next = items[i + 1], prev = items[i - 1];
+    if (m.at && (!prevAt || m.at - prevAt > 15 * 60 * 1000)) { body.push(""); body.push(fg(T.sub) + center(dayStamp(m.at), inner) + C.reset); }
     if (m.at) prevAt = m.at;
-    const runEnds = !next || next.role !== m.role;
-    const prev = items[i - 1];
     if (prev && prev.role !== m.role) body.push("");
     if (m.role === "user") {
       const { text, files } = splitAttachments(m.text);
+      if (files.length) body.push(...fileChip(files, inner));
       const lines: string[] = [];
-      for (const l of (text || "").split("\n")) if (l || text) lines.push(...wrap(l, maxText));
-      if (files.length) {
-        const note = `${fg(T.sub)}▸ ${attachLabel(files)}${C.reset}`;
-        if (lines.length && text) body.push(...bubble(lines, "right", T.blue, T.onBlue, runEnds, inner));
-        body.push(" ".repeat(Math.max(0, inner - vis(note) - 2)) + note);
-      } else body.push(...bubble(lines.length ? lines : [""], "right", T.blue, T.onBlue, runEnds, inner));
+      if (text) for (const l of text.split("\n")) lines.push(...wrap(l, bubbleText));
+      if (lines.length) body.push(...bubble(lines, T.blue, T.text, !next || next.role !== "user", inner));
       if (i === lastUser) {
         const agentAfter = items.slice(i + 1).some((x) => x.role === "agent");
         const receipt = m.pending ? "Sending…" : state.working || agentAfter ? "Read" : "Delivered";
-        body.push(fg(T.sub) + " ".repeat(Math.max(0, inner - vis(receipt) - 2)) + receipt + C.reset);
+        body.push(fg(T.sub) + rightAlign(receipt + " ", inner) + C.reset);
       }
     } else {
-      const lines: string[] = [];
-      for (const l of prose(m.text)) lines.push(...wrap(l, maxText));
-      body.push(...bubble(lines, "left", T.gray, T.onGray, runEnds, inner));
+      // Replies read like the Claude and ChatGPT iOS apps: plain text, no bubble.
+      let first = true;
+      for (const l of prose(m.text)) {
+        if (!l.trim()) { body.push(""); continue; }
+        for (const w of wrap(l, proseW)) body.push(" " + fg(T.prose) + w.split(C.reset).join(C.reset + fg(T.prose)) + C.reset);
+        first = false;
+      }
+      if (first) body.push("");
     }
   });
-  // Typing indicator: a gray bubble with three pulsing dots, plus elapsed time and the agent's latest note.
   if (state.working) {
-    if (items.length && items[items.length - 1].role !== "agent") body.push("");
+    body.push("");
     const k = tick % 3;
-    const dots = [0, 1, 2].map((d) => (d === k ? fg(T.onGray) : fg(T.sub)) + "●").join(" ");
-    body.push(...bubble([dots + C.reset], "left", T.gray, T.onGray, true, inner));
+    const dots = [0, 1, 2].map((d) => (d === k ? fg(T.text) : fg(T.sub)) + "●").join(" ");
+    body.push(...bubble([dots + C.reset], T.chip, T.text, true, 11));
     const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
     const note = live ? (live.text.split("\n").find((l) => l.trim()) || "") : "";
     const meta = [el, state.steps ? `${state.steps} step${state.steps === 1 ? "" : "s"}` : "", note].filter(Boolean).join(" · ");
     if (meta) body.push(" " + fg(T.sub) + clip(meta, inner - 2) + C.reset);
   }
 
-  // Header: avatar dot, name, and "typing…" / "Active", centred like a Messages thread.
-  const name = `${fg(rgb(255, 159, 10))}●${C.reset} ${C.bold}${state.agent}${C.reset}`;
-  const subText = state.note ? state.note : state.working ? "typing…" : "Active";
-  const sub = (state.note ? fg(rgb(255, 159, 10)) : fg(T.sub)) + subText + C.reset;
+  // Navigation bar: "‹ Terminal" back button, centred title and status, hairline.
+  const back = fg(T.blue) + "‹ Terminal" + C.reset;
+  const title = C.bold + fg(T.text) + state.agent + C.reset;
+  const subText = state.note || (state.working ? "typing…" : "Active");
+  const sub = fg(state.note ? T.orange : T.sub) + subText + C.reset;
+  const titleRow = back + " ".repeat(Math.max(1, Math.floor((inner - vis(state.agent)) / 2) - vis("‹ Terminal"))) + title;
+  const nav = [titleRow, center(sub, inner), fg(T.hair) + "─".repeat(inner) + C.reset];
 
-  // Input field: rounded, grows to 5 lines, placeholder, send arrow turns blue when there's text.
-  const fw = Math.max(12, inner - 2);
-  const iw = fw - 6;
-  const typed = splitAttachments(input);
-  const shownInput = typed.files.length ? `${attachLabel(typed.files)}  ${typed.text}${/\s$/.test(input) ? " " : ""}` : input;
-  const inLines = shownInput ? wrapInput(shownInput, iw) : [""];
+  // Input bar: attachment chips, a rounded field, placeholder, and a blue send button.
+  const fw = inner;
+  const iw = fw - 7;
+  const inLines = input ? wrapInput(input, iw) : [""];
   const shown = inLines.slice(-5);
-  const placeholder = fg(T.sub) + (W < 50 ? "Message" : "Message  ·  Esc for terminal") + C.reset;
-  const arrow = (input.trim() ? fg(T.blue) : fg(T.field)) + "⬆" + C.reset;
-  const border = fg(T.field);
-  const field: string[] = [" " + border + "╭" + "─".repeat(fw - 2) + "╮" + C.reset];
+  const canSend = !!(input.trim() || attached.length);
+  const arrow = (canSend ? fg(T.blue) : fg(T.hair)) + "⬆" + C.reset;
+  const edge = fg(T.hair);
+  const bar: string[] = [];
+  if (attached.length) {
+    const chips = attached.map((f) => `${bg(T.chip)}${fg(T.text)} ${ICONS[f.kind]} ${f.name}${f.bytes !== undefined ? ` · ${fmtBytes(f.bytes)}` : ""} ${C.reset}`).join(" ");
+    bar.push(" " + clip(chips, fw - 2) + "  " + fg(T.sub) + "⌫ removes" + C.reset);
+  }
+  bar.push(edge + "╭" + "─".repeat(fw - 2) + "╮" + C.reset);
   shown.forEach((l, i) => {
-    const content = input ? l : placeholder;
+    const content = input ? fg(T.text) + l + C.reset : fg(T.sub) + "Message" + C.reset;
     const last = i === shown.length - 1;
-    const tailW = last ? 2 : 0;
-    field.push(" " + border + "│" + C.reset + " " + content + " ".repeat(Math.max(0, fw - 4 - vis(content) - tailW)) + (last ? " " + arrow : "") + " " + border + "│" + C.reset);
+    bar.push(edge + "│" + C.reset + " " + content + " ".repeat(Math.max(0, fw - 4 - vis(content) - (last ? 2 : 0))) + (last ? arrow + " " : "") + edge + "│" + C.reset);
   });
-  field.push(" " + border + "╰" + "─".repeat(fw - 2) + "╯" + C.reset);
+  bar.push(edge + "╰" + "─".repeat(fw - 2) + "╯" + C.reset);
 
   const BOTTOM = W < 70 ? 3 : 1;
-  const top = [centered(name, inner), centered(sub, inner), fg(T.field) + "─".repeat(inner) + C.reset];
-  const avail = Math.max(1, H - (top.length + field.length + BOTTOM));
+  const avail = Math.max(1, H - (nav.length + bar.length + BOTTOM));
   const maxScroll = Math.max(0, body.length - avail);
   scroll = Math.min(scroll, maxScroll);
   const end = body.length - scroll; const view = body.slice(Math.max(0, end - avail), end);
   while (view.length < avail) view.unshift("");
-  if (scroll) view[view.length - 1] = C.dim + centered(`↓ ${scroll} lines below · PgDn`, inner) + C.reset;
-  // Every row is placed explicitly, so nothing scrolls the screen.
-  const rows = [...top, ...view, ...field];
+  if (scroll) view[view.length - 1] = fg(T.blue) + center(`↓ ${scroll} lines below · PgDn`, inner) + C.reset;
+  if (flash && Date.now() < flashUntil) nav[1] = fg(T.red) + center(flash, inner) + C.reset;
+
+  // Paint every row on the app background; resets fall back to it instead of the terminal's.
+  const rows = [...nav, ...view, ...bar];
+  const paint = (r: string) => BASE + pad + r.split(C.reset).join(C.reset + BASE);
   let out = `\x1b]0;${state.agent}\x07`;
-  rows.forEach((r, i) => { out += `${E}${i + 1};1H${E}2K${pad}${r}`; });
-  for (let i = rows.length; i < H; i++) out += `${E}${i + 1};1H${E}2K`;
+  rows.forEach((r, i) => { out += `${E}${i + 1};1H${BASE}${E}2K${paint(r)}`; });
+  for (let i = rows.length; i < H; i++) out += `${E}${i + 1};1H${BASE}${E}2K`;
   const inputRow = rows.length - 1;
-  const inputCol = pad.length + 4 + (input ? vis(shown[shown.length - 1]) : 0);
+  const inputCol = margin + 3 + (input ? vis(shown[shown.length - 1]) : 0);
   out += `${E}${inputRow};${inputCol}H`;
-  if (flash && Date.now() < flashUntil) out += `${E}${top.length};1H${pad}${fg(rgb(255, 69, 58))}${centered(flash, inner)}${C.reset}${E}${inputRow};${inputCol}H`;
   process.stdout.write(out);
 }
 
 function send(text: string) {
-  if (!text.trim()) return;
-  if (/^\/(code|terminal|exit-chat)$/.test(text.trim())) return quit();
+  if (!text.trim() && !attached.length) return;
+  if (!attached.length && /^\/(code|terminal|exit-chat)$/.test(text.trim())) return quit();
+  // Attachments go first as escaped paths, the way a terminal drop would type them.
+  const paths = attached.map((f) => (f.path || "").replace(/ /g, "\\ ")).filter(Boolean);
+  const full = [...paths, text.trim()].filter(Boolean).join(" ");
+  attached = [] as any;
   // Codex treats an Enter that lands right after pasted text as part of the paste; give it a beat.
-  const ok = rexRun(["send", "-b", target, "--", text]) && (Bun.sleepSync(350), rexRun(["send-key", "-b", target, "enter"]));
-  if (ok) pending.push({ text, at: Date.now() });
-  else { flash = "couldn't send to the agent pane"; flashUntil = Date.now() + 4000; }
+  const ok = rexRun(["send", "-b", target, "--", full]) && (Bun.sleepSync(350), rexRun(["send-key", "-b", target, "enter"]));
+  if (ok) pending.push({ text: full, at: Date.now() });
+  else { flash = "Couldn't send to the agent pane"; flashUntil = Date.now() + 4000; }
   scroll = 0;
+}
+
+// Pasted text that names existing files becomes attachments; the rest stays as typed text.
+function takePaste(raw: string) {
+  const text = raw.replace(/\r?\n/g, " ").trim();
+  const strip = (p: string) => p.replace(/^['"]|['"]$/g, "").replace(/^file:\/\//, "").replace(/\\ /g, " ");
+  const isFile = (p: string) => { try { return statSync(strip(p).replace(/^~/, HOME)).isFile(); } catch { return false; } };
+  const add = (p: string) => {
+    const path = strip(p).replace(/^~/, HOME); const name = path.split("/").pop() || path;
+    let bytes: number | undefined; try { bytes = statSync(path).size; } catch {}
+    (attached as Attach[]).push({ kind: IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : "file", name, bytes, path });
+  };
+  if (isFile(text)) { add(text); return; }               // one path, spaces unescaped
+  let rest = "";
+  for (const tok of text.split(/(?<!\\) +/)) {            // split on unescaped spaces
+    if (tok && isFile(tok)) add(tok); else rest += (rest ? " " : "") + tok;
+  }
+  rest = rest.replace(PATH_RE, (m) => (isFile(m) ? (add(m), " ") : m)).replace(/ {2,}/g, " ").trim();
+  if (rest) input += (input && !input.endsWith(" ") ? " " : "") + rest;
 }
 
 // Swap the agent back into this pane's place; the action closes this pane.
@@ -616,7 +654,7 @@ process.stdin.on("data", (d: Buffer) => {
   if (s === "\x1b" || s === "\x1b\x1b") return quit();
   while (s.length) {
     const paste = s.match(/^\x1b\[200~([\s\S]*?)(\x1b\[201~|$)/);
-    if (paste) { input += paste[1].replace(/\r?\n/g, " "); s = s.slice(paste[0].length); continue; }
+    if (paste) { takePaste(paste[1]); s = s.slice(paste[0].length); continue; }
     const seq = s.match(/^\x1b\[[0-9;]*[~A-Za-z]/);
     if (seq) {
       const k = seq[0];
@@ -630,7 +668,7 @@ process.stdin.on("data", (d: Buffer) => {
     if (ch === "\x1b") return quit();
     if (ch === "\x03") { if (input) input = ""; else return quit(); }
     else if (ch === "\r" || ch === "\n") { const t = input; input = ""; send(t); }
-    else if (ch === "\x7f" || ch === "\b") input = [...input].slice(0, -1).join("");
+    else if (ch === "\x7f" || ch === "\b") { if (input) input = [...input].slice(0, -1).join(""); else attached.pop(); }
     else if (ch === "\x15") input = "";
     else if (ch >= " ") input += ch;
   }
