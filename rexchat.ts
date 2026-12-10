@@ -2113,13 +2113,56 @@ function onMouse(b: number, x: number, y: number, press: boolean) {
   if (h) openPhotos(h.imgs);
 }
 // Photos open in the device's own viewer (Quick Look on iPhone, Preview on a Mac): rex open
-// copies the files to whichever device is showing this pane. Ctrl+O keeps the built-in viewer.
-function openPhotos(imgs: Img[]) {
+// copies the file to whichever device is showing this pane. Several photos go as one PDF, a
+// photo per page, because iOS only shows the last of several files; a PDF pages by swiping.
+// Ctrl+O keeps the built-in viewer, which also takes over if the device can't open them.
+async function openPhotos(imgs: Img[]) {
   const files = imgs.map((im) => (existsSync(im.src) ? im.src : im.png)).filter((f) => existsSync(f));
   if (!files.length) return;
-  const pr = Bun.spawn([REX, "open", ...files], { stdout: "ignore", stderr: "pipe" });
-  flash = files.length > 1 ? `Opening ${files.length} photos…` : "Opening photo…"; flashUntil = Date.now() + 2500;
-  pr.exited.then((code) => { if (code) { preview = { imgs, idx: 0 }; flash = ""; lastFrame = ""; draw(); } }).catch(() => {});
+  flash = files.length > 1 ? `Opening ${files.length} photos…` : "Opening photo…"; flashUntil = Date.now() + 3000;
+  let file = files[0];
+  if (files.length > 1) { try { file = await photoPdf(files); } catch { file = files[0]; } }
+  const pr = Bun.spawn([REX, "open", file], { stdout: "ignore", stderr: "ignore" });
+  if (await pr.exited) { preview = { imgs, idx: 0 }; flash = ""; lastFrame = ""; draw(); }
+}
+async function photoPdf(files: string[]): Promise<string> {
+  const dir = join(HOME, ".cache", "rex-chat", "albums");
+  mkdirSync(dir, { recursive: true });
+  const out = join(dir, `photos-${Bun.hash(files.join("|")).toString(16)}.pdf`);
+  if (existsSync(out)) return out;
+  const parts: Buffer[] = [];
+  const offsets: number[] = [];
+  let size = 0;
+  const add = (b: Buffer | string) => { const buf = typeof b === "string" ? Buffer.from(b, "binary") : b; parts.push(buf); size += buf.length; };
+  const obj = (n: number, body: (Buffer | string)[]) => { offsets[n] = size; add(`${n} 0 obj\n`); body.forEach(add); add("\nendobj\n"); };
+  add("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n");
+  const pages: number[] = [];
+  let n = 3;
+  for (const [i, f] of files.entries()) {
+    // JPEG copies, at most 2000px on a side, embed directly (DCTDecode).
+    const jpg = join(dir, `p-${Bun.hash(f).toString(16)}-${i}.jpg`);
+    await Bun.spawn(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", "2000", f, "--out", jpg], { stdout: "ignore", stderr: "ignore" }).exited;
+    const info = await new Response(Bun.spawn(["sips", "-g", "pixelWidth", "-g", "pixelHeight", jpg], { stdout: "pipe" }).stdout).text();
+    const w = Number(info.match(/pixelWidth: (\d+)/)?.[1]), h = Number(info.match(/pixelHeight: (\d+)/)?.[1]);
+    if (!w || !h) continue;
+    const data = readFileSync(jpg);
+    const sc = 800 / Math.max(w, h), pw = Math.round(w * sc), ph = Math.round(h * sc);
+    const pageN = n++, contN = n++, imgN = n++;
+    const stream = `q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
+    obj(pageN, [`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 ${imgN} 0 R >> >> /Contents ${contN} 0 R >>`]);
+    obj(contN, [`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`]);
+    obj(imgN, [`<< /Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${data.length} >>\nstream\n`, data, "\nendstream"]);
+    pages.push(pageN);
+  }
+  if (!pages.length) throw new Error("no pages");
+  obj(1, ["<< /Type /Catalog /Pages 2 0 R >>"]);
+  obj(2, [`<< /Type /Pages /Kids [${pages.map((p) => `${p} 0 R`).join(" ")}] /Count ${pages.length} >>`]);
+  const xref = size;
+  add(`xref\n0 ${n}\n0000000000 65535 f \n`);
+  for (let k = 1; k < n; k++) add(`${String(offsets[k] ?? 0).padStart(10, "0")} 00000 n \n`);
+  add(`trailer\n<< /Size ${n} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  await Bun.write(out, Buffer.concat(parts));
+  return out;
 }
 process.on("SIGTERM", bye);
 process.on("SIGHUP", bye);
