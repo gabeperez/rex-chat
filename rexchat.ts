@@ -1017,7 +1017,8 @@ function drawThreadGfx(W: number, H: number): string {
   const live = state.working && msgs.length && msgs[msgs.length - 1].role === "agent" ? msgs[msgs.length - 1] : null;
   pending = pending.filter((p) => !msgs.some((m) => m.role === "user" && (m.at ?? 0) >= p.at - 5000) && Date.now() - p.at < 120000);
   type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[] };
-  const items: Item[] = msgs.filter((m) => m !== live).map((m) => ({ role: m.role, text: m.text, at: m.at, steps: m.steps }));
+  // Claude logs a stop as a message from you; it isn't one, so it stays out of the thread.
+  const items: Item[] = msgs.filter((m) => m !== live && !(m.role === "user" && /^\[Request interrupted by user/.test(m.text.trim()))).map((m) => ({ role: m.role, text: m.text, at: m.at, steps: m.steps }));
   for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
   const lastUser = items.map((m) => m.role).lastIndexOf("user");
 
@@ -1175,7 +1176,7 @@ function drawThreadGfx(W: number, H: number): string {
   if (plain) {
     // One header row: name and status on the left, keys on the right.
     const left = `${C.bold}${state.agent}${C.reset}${fg(T.sub)} · chat${C.reset}` + (prompt || state.note ? `  ${fg(T.orange)}${prompt ? "needs you" : state.note}${C.reset}` : "");
-    const keys = inner >= 70 ? "Esc terminal · / commands · Ctrl+F search" : inner >= 40 ? "Esc terminal" : "";
+    const keys = "";
     nav.length = 0;
     // On a phone, Rex's own title bar already names the agent; the thread gets the row.
     if (W >= 70) nav.push(clip(left + " ".repeat(Math.max(1, inner - vis(left) - keys.length)) + fg(T.sub) + keys + C.reset, inner));
@@ -1189,7 +1190,7 @@ function drawThreadGfx(W: number, H: number): string {
   const mode: "send" | "stop" | "mic" = canSend ? "send" : state.working ? "stop" : "mic";
   let barRows = shown.length + 2;
   // On a phone, one empty row under the input keeps it off Rex's own message bar.
-  const padBottom = plain && W < 70 ? 1 : 0;
+  const padBottom = plain ? 3 : 0; // plain: rule, empty row and key hints under the input
   const bar: string[] = [];
   const chipRows: string[] = [];
   // Photos waiting to be sent show as thumbnail cards above the field; other files as chips.
@@ -1214,7 +1215,7 @@ function drawThreadGfx(W: number, H: number): string {
     chipRows.push(" ".repeat(ind) + (k === menuSel ? `\x1b[${T === DARK ? "48;2;44;44;46" : "48;2;229;229;234"}m` : "") + fg(T.text) + " " + row + " " + C.reset);
   });
   const ph = plain ? "Message" : "iMessage";
-  const hintIdle = W < 60 ? ph : state.working ? `${ph}  ·  Ctrl+C stops  ·  Ctrl+F search` : `${ph}  ·  / commands  ·  Ctrl+F search  ·  Esc terminal`;
+  const hintIdle = plain ? ph : W < 60 ? ph : state.working ? `${ph}  ·  Ctrl+C stops  ·  Ctrl+F search` : `${ph}  ·  / commands  ·  Ctrl+F search  ·  Esc terminal`;
   shown.forEach((l, i) => {
     const content = searchMode
       ? fg(T.text) + "Search: " + search.q + C.reset + fg(T.sub) + (search.q ? `   ${search.count ? `${(search.idx % search.count) + 1} of ${search.count}` : "no matches"}  ·  Enter older  ·  Esc done` : "   type to find in this chat  ·  Esc done") + C.reset
@@ -1237,8 +1238,11 @@ function drawThreadGfx(W: number, H: number): string {
     const stopLab = state.working ? "■ Stop" : "";
     st = clip(st, inner - (stopLab ? stopLab.length + 2 : 0));
     if (stopLab) st += " ".repeat(Math.max(2, inner - vis(st) - stopLab.length)) + fg(T.red) + stopLab + C.reset;
-    bar.unshift("", fg(T.hair) + "─".repeat(inner) + C.reset, st);
-    for (let k = 0; k < padBottom; k++) bar.push("");
+    // Laid out like Claude Code's own: status, the input between two lines, then key hints.
+    const rule = fg(T.hair) + "─".repeat(inner) + C.reset;
+    const keys = state.working ? (W < 60 ? "Ctrl+C stops · Esc terminal" : "Ctrl+C stops · / commands · Esc terminal") : W < 60 ? "/ commands · Esc terminal" : "/ commands · Ctrl+F search · Esc terminal";
+    bar.unshift("", st, rule);
+    bar.push(rule, "", "  " + fg(T.sub) + clip(keys, inner - 2) + C.reset);
     barRows = bar.length;
   } else { bar.unshift(""); bar.push(""); } // the field's picture reaches half a row above and below the text
 
@@ -1284,7 +1288,7 @@ function drawThreadGfx(W: number, H: number): string {
   const menuRow0 = rows.length - barRows - chipRows.length + 1 + menuTop;
   menu.forEach((c, k) => rowActs.push({ row: menuRow0 + k, c0: margin + 1, c1: margin + inner, fn: () => { input = c.name + " "; menuSel = 0; } }));
   // Send / stop button at the right end of the field's last text row.
-  if (plain && state.working) rowActs.push({ row: rows.length - padBottom - shown.length, c0: margin + inner - 6, c1: margin + inner, fn: stopAgent });
+  if (plain && state.working) rowActs.push({ row: rows.length - padBottom - shown.length - 1, c0: margin + inner - 6, c1: margin + inner, fn: stopAgent });
   if (!plain) rowActs.push({ row: rows.length - 1, c0: margin + inner - 5, c1: margin + inner, fn: () => {
     if (input.trim() || attached.length) { const t = input; input = ""; send(t); } else if (state.working) stopAgent();
   } });
