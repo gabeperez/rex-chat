@@ -726,7 +726,8 @@ let painted: string[] = [], paintedTitle = "", lastImg = "";
 function paintFrame(rows: string[], margin: number, title: string, H: number) {
   const pad = " ".repeat(margin);
   screenCells = rows.map((r) => toCells(pad + r));
-  const paint = (r: string) => BASE + pad + r.split(C.reset).join(C.reset + BASE);
+  // A background reset (the end of inline code) returns to this view's background, not the terminal's.
+  const paint = (r: string) => BASE + pad + r.split(C.reset).join(C.reset + BASE).replace(/\x1b\[49m/g, bg(T.base));
   let out = title !== paintedTitle ? ((paintedTitle = title), `\x1b]0;${title}\x07`) : "";
   for (let i = 0; i < H; i++) {
     const seg = i < rows.length ? `${E}${i + 1};1H${BASE}${E}2K${paint(rows[i])}` : `${E}${i + 1};1H${BASE}${E}2K`;
@@ -1168,7 +1169,7 @@ function drawThreadGfx(W: number, H: number): string {
       if (side === "left") { body.push("  " + fg(T.text) + l.split(C.reset).join(C.reset + fg(T.text)) + C.reset); continue; }
       const tint = bg(T.gray) + fg(T.text);
       const cell = ` ${l}${" ".repeat(Math.max(0, w - vis(l)))} `;
-      body.push(" ".repeat(Math.max(0, inner - vis(cell))) + tint + cell.split(C.reset).join(C.reset + tint) + C.reset);
+      body.push(" ".repeat(Math.max(0, inner - vis(cell))) + tint + cell.split(C.reset).join(C.reset + tint).replace(/\x1b\[49m/g, bg(T.gray)) + C.reset);
     }
   };
   const label = (who: string, colour: string, at?: number, tag = "") =>
