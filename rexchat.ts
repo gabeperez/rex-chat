@@ -659,6 +659,14 @@ const LIGHT = {
 };
 // Appearance: "auto" follows the terminal's background colour; /light and /dark pin it.
 const THEME_FILE = join(HOME, ".config", "rex-chat", "theme");
+// Look: "plain" (names, times and text, the default) or "imessage" (bubbles drawn as pictures).
+const STYLE_FILE = join(HOME, ".config", "rex-chat", "style");
+let chatStyle: "plain" | "imessage" = (() => { try { return readFileSync(STYLE_FILE, "utf8").trim() === "imessage" ? "imessage" : "plain"; } catch { return "plain"; } })();
+function setStyle(v: "plain" | "imessage") {
+  chatStyle = v;
+  try { mkdirSync(join(HOME, ".config", "rex-chat"), { recursive: true }); Bun.write(STYLE_FILE, v + "\n"); } catch {}
+  lastFrame = "";
+}
 let themePref: "auto" | "light" | "dark" = (() => { try { const t = readFileSync(THEME_FILE, "utf8").trim(); return t === "light" || t === "dark" ? t : "auto"; } catch { return "auto"; } })();
 let termIsLight = false;
 let T = DARK;
@@ -999,8 +1007,11 @@ const plainOf = (m: { role: Role; text: string }) => memoize(`p|${m.role}|${m.te
 const splitMemo = (text: string) => memoize(`s|${text}`, () => splitAttachments(text));
 const widest = (lines: string[]) => memoize(`w|${lines.join("\u0000")}`, () => Math.max(1, ...lines.map(vis)));
 function drawThreadGfx(W: number, H: number): string {
-  const margin = W > 166 ? Math.floor((W - 160) / 2) : W >= 100 ? 3 : 0;
-  const inner = Math.max(24, W - margin * 2);
+  const plain = chatStyle === "plain";
+  // The plain look keeps lines to a readable 110 columns, centred.
+  const margin = plain ? Math.max(0, Math.floor((W - Math.max(20, Math.min(W - 4, 110))) / 2)) : W > 166 ? Math.floor((W - 160) / 2) : W >= 100 ? 3 : 0;
+  const inner = plain ? Math.max(20, Math.min(W - 4, 110)) : Math.max(24, W - margin * 2);
+  const ind = plain ? 2 : 6; // where the compose text and the photo tray start
   const maxText = Math.max(10, Math.floor(inner * (W >= 100 ? 0.62 : 0.74)) - 6);
   const msgs = state.msgs;
   const live = state.working && msgs.length && msgs[msgs.length - 1].role === "agent" ? msgs[msgs.length - 1] : null;
@@ -1037,6 +1048,38 @@ function drawThreadGfx(W: number, H: number): string {
     }
   };
   const close = () => body.push(""); // room for the last bubble's lower half-row
+  // Plain look: your text right-aligned on a tinted block, the agent's indented under its name.
+  const pushPlain = (lines: string[], side: "left" | "right") => {
+    const w = side === "right" ? widest(lines) : 0;
+    for (const l of lines) {
+      if (side === "left") { body.push("  " + fg(T.text) + l.split(C.reset).join(C.reset + fg(T.text)) + C.reset); continue; }
+      const tint = bg(T.gray) + fg(T.text);
+      const cell = ` ${l}${" ".repeat(Math.max(0, w - vis(l)))} `;
+      body.push(" ".repeat(Math.max(0, inner - vis(cell))) + tint + cell.split(C.reset).join(C.reset + tint) + C.reset);
+    }
+  };
+  const label = (who: string, colour: string, at?: number, tag = "") =>
+    `${fg(colour)}${C.bold}${who}${C.reset}${at ? `${fg(T.sub)} · ${stamp(at)}${C.reset}` : ""}${tag ? `${fg(T.sub)} · ${tag}${C.reset}` : ""}`;
+  const pushPhotos = (imgs: Img[]) => {
+    const key = imgs.map((x) => x.id).join(",");
+    const lab = imgs.length > 1 ? `▦ ${imgs.length} photos` : "";
+    if (lab) body.push(fg(T.blue) + rightAlign(lab + " ", inner) + C.reset);
+    const peek = Math.min(imgs.length - 1, 2);
+    const box = fit(imgs[stackFront.get(key) ?? 0], Math.min(W >= 100 ? 36 : Math.floor(inner * 0.62), 44), 16);
+    const cols = box.cols + Math.ceil((peek * 9) / cellW);
+    stacks.push({ line: body.length, rows: box.rows, col: inner - cols - 1, cols, key, imgs });
+    for (let k = 0; k < box.rows; k++) body.push("");
+    lastPhotos = imgs;
+  };
+  const pushSteps = (m: Item) => {
+    if (!m.steps?.length) return;
+    const key = `${m.at}|${m.steps[0]}`;
+    const open = expandedSteps.has(key);
+    const lab = `${stepSummary(m.steps)} · ${open ? "hide" : "show"}`;
+    lineActs.push({ line: body.length, c0: 2, c1: 2 + vis(lab), fn: () => { open ? expandedSteps.delete(key) : expandedSteps.add(key); } });
+    body.push("  " + fg(T.sub) + clip(lab, inner - 4) + C.reset);
+    if (open) for (const st of m.steps) body.push("    " + fg(T.sub) + clip(st, inner - 6) + C.reset);
+  };
   const lineMsg: string[] = [];
   const T0 = performance.now();
   items.forEach((m, i) => {
@@ -1045,6 +1088,24 @@ function drawThreadGfx(W: number, H: number): string {
   });
   function renderItem(m: Item, i: number) {
     const next = items[i + 1], prev = items[i - 1];
+    if (plain) {
+      body.push("");
+      if (m.role === "user") {
+        const { text, files } = splitMemo(m.text);
+        const imgs = files.filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
+        const rest = files.filter((f) => !imgs.some((g) => g.src === f.path));
+        const lab = label("You", T.blue, m.at, m.pending ? "sending" : "");
+        body.push(" ".repeat(Math.max(0, inner - vis(lab))) + lab);
+        if (imgs.length) pushPhotos(imgs);
+        if (rest.length) body.push(fg(T.sub) + rightAlign(`▸ ${clip(attachLabel(rest), inner - 4)} `, inner) + C.reset);
+        pushPlain(userLines(text, Math.max(16, Math.floor(inner * 0.8)) - 2), "right");
+      } else {
+        body.push(label(state.agent, T.orange, m.at));
+        pushPlain(agentLines(m.text, inner - 2), "left");
+        if (!next || next.role !== "agent") pushSteps(m);
+      }
+      return;
+    }
     if (m.at && (!prevAt || m.at - prevAt > 15 * 60 * 1000)) { body.push(""); body.push(fg(T.sub) + center(dayStamp(m.at), inner) + C.reset); }
     if (m.at) prevAt = m.at;
     if (prev && prev.role !== m.role) body.push("");
@@ -1053,17 +1114,7 @@ function drawThreadGfx(W: number, H: number): string {
       const { text, files } = splitMemo(m.text);
       const imgs = files.filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
       const rest = files.filter((f) => !imgs.some((g) => g.src === f.path));
-      if (imgs.length) {
-        const key = imgs.map((x) => x.id).join(",");
-        const label = imgs.length > 1 ? `▦ ${imgs.length} photos` : "";
-        if (label) body.push(fg(T.blue) + rightAlign(label + " ", inner) + C.reset);
-        const peek = Math.min(imgs.length - 1, 2);
-        const box = fit(imgs[stackFront.get(key) ?? 0], Math.min(W >= 100 ? 36 : Math.floor(inner * 0.62), 44), 16);
-        const cols = box.cols + Math.ceil((peek * 9) / cellW);
-        stacks.push({ line: body.length, rows: box.rows, col: inner - cols - 1, cols, key, imgs });
-        for (let k = 0; k < box.rows; k++) body.push("");
-        lastPhotos = imgs;
-      }
+      if (imgs.length) pushPhotos(imgs);
       if (rest.length) { pushBubble([attachLabel(rest)], "right", T.chip, T.text, false); }
       const lines = userLines(text, maxText);
       if (lines.length) pushBubble(lines, "right", T.blue, T.onBlue, runEnd);
@@ -1077,15 +1128,7 @@ function drawThreadGfx(W: number, H: number): string {
     } else {
       pushBubble(agentLines(m.text, maxText), "left", T.gray, T.text, runEnd);
       if (runEnd) close();
-      if (runEnd && m.steps?.length) {
-        const key = `${m.at}|${m.steps[0]}`;
-        const open = expandedSteps.has(key);
-        const label = `${stepSummary(m.steps)} · ${open ? "hide" : "show"}`;
-        lineActs.push({ line: body.length, c0: 2, c1: 2 + vis(label), fn: () => { open ? expandedSteps.delete(key) : expandedSteps.add(key); } });
-        body.push("  " + fg(T.sub) + clip(label, inner - 4) + C.reset);
-        if (open) for (const st of m.steps) body.push("    " + fg(T.sub) + clip(st, inner - 6) + C.reset);
-        body.push("");
-      }
+      if (runEnd && m.steps?.length) { pushSteps(m); body.push(""); }
     }
   }
   if (prompt) {
@@ -1101,15 +1144,16 @@ function drawThreadGfx(W: number, H: number): string {
       if (o.desc) wrap(o.desc, maxText - 5).forEach((w) => lines.push("     " + fg(T.sub) + w + C.reset));
     });
     if (body.length && body[body.length - 1] !== "") body.push("");
-    const first = body.length + 1; // pushBubble adds a spacer row first
-    pushBubble(lines, "left", T.gray, T.text, true);
+    if (plain) body.push(label(state.agent, T.orange, undefined, "needs you"));
+    const first = plain ? body.length : body.length + 1; // pushBubble adds a spacer row first
+    if (plain) pushPlain(lines, "left"); else pushBubble(lines, "left", T.gray, T.text, true);
     prompt.options.forEach((_, k) => {
       const end = k + 1 < optLine.length ? optLine[k + 1] : lines.length;
       for (let r = optLine[k]; r < end; r++) lineActs.push({ line: first + r, c0: 0, c1: maxText + 6, fn: () => choosePrompt(k) });
     });
     close();
     body.push("  " + fg(T.sub) + `Tap an option or press its number` + C.reset, "");
-  } else if (state.working) {
+  } else if (state.working && !plain) {
     layers.push({ line: body.length, rows: 3, col: 0, cols: 9, pc: typingPic(tick % 3) });
     const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
     const lastStep = live?.steps?.length ? live.steps[live.steps.length - 1] : "";
@@ -1128,14 +1172,21 @@ function drawThreadGfx(W: number, H: number): string {
     center(fg(T.text) + nameTxt + C.reset + (status ? fg(state.note ? T.orange : T.sub) + "  " + status + C.reset : ""), inner + (status ? vis(status) + 2 : 0) - (status ? vis(status) + 2 : 0)),
   ];
   if (flash && Date.now() < flashUntil) nav[2] = fg(T.red) + center(flash, inner) + C.reset;
+  if (plain) {
+    // One header row: name and status on the left, keys on the right.
+    const left = `${C.bold}${state.agent}${C.reset}${fg(T.sub)} · chat${C.reset}` + (prompt || state.note ? `  ${fg(T.orange)}${prompt ? "needs you" : state.note}${C.reset}` : "");
+    const keys = inner >= 70 ? "Esc terminal · / commands · Ctrl+F search" : inner >= 40 ? "Esc terminal" : "";
+    nav.length = 0;
+    nav.push(clip(left + " ".repeat(Math.max(1, inner - vis(left) - keys.length)) + fg(T.sub) + keys + C.reset, inner));
+  }
 
   // Compose bar: "+" button, rounded field (picture) and the typed text on top.
-  const fieldCols = inner - 9;
+  const fieldCols = plain ? inner - 3 : inner - 9;
   const inLines = input ? wrapInput(input, fieldCols) : [""];
   const shown = inLines.slice(-5);
   const canSend = !!(input.trim() || attached.length);
   const mode: "send" | "stop" | "mic" = canSend ? "send" : state.working ? "stop" : "mic";
-  const barRows = shown.length + 2;
+  const barRows = shown.length + (plain ? 3 : 2);
   const bar: string[] = [];
   const chipRows: string[] = [];
   // Photos waiting to be sent show as thumbnail cards above the field; other files as chips.
@@ -1146,32 +1197,43 @@ function drawThreadGfx(W: number, H: number): string {
     chipRows.push("");
     for (let k = 0; k < TRAY_ROWS; k++) chipRows.push("");
     const hint = fg(T.sub) + "click to view · ⌫ removes" + C.reset;
-    chipRows[TRAY_ROWS] = " ".repeat(7 + trayImgs.length * (tileCols + 1) + 1) + hint;
+    chipRows[TRAY_ROWS] = " ".repeat(ind + 1 + trayImgs.length * (tileCols + 1) + 1) + hint;
   }
   if (others.length) {
     const chips = others.map((f) => `${bg(T.chip)}${fg(T.text)} ${ICONS[f.kind]} ${f.name}${f.bytes !== undefined ? ` · ${fmtBytes(f.bytes)}` : ""} ${C.reset}`).join(" ");
-    chipRows.push("      " + clip(chips, inner - 16) + (trayImgs.length ? "" : "  " + fg(T.sub) + "⌫ removes" + C.reset));
+    chipRows.push(" ".repeat(ind) + clip(chips, inner - 16) + (trayImgs.length ? "" : "  " + fg(T.sub) + "⌫ removes" + C.reset));
   }
   // Slash-command menu above the field.
   const menu = slashMatches();
   const menuTop = chipRows.length;
   menu.forEach((c, k) => {
     const row = clip(`${c.name}${c.desc ? "  " + fg(T.sub) + c.desc : ""}`, inner - 10);
-    chipRows.push("      " + (k === menuSel ? `\x1b[${T === DARK ? "48;2;44;44;46" : "48;2;229;229;234"}m` : "") + fg(T.text) + " " + row + " " + C.reset);
+    chipRows.push(" ".repeat(ind) + (k === menuSel ? `\x1b[${T === DARK ? "48;2;44;44;46" : "48;2;229;229;234"}m` : "") + fg(T.text) + " " + row + " " + C.reset);
   });
-  const hintIdle = W < 60 ? "iMessage" : state.working ? "iMessage  ·  Ctrl+C stops  ·  Ctrl+F search" : "iMessage  ·  / commands  ·  Ctrl+F search  ·  Esc terminal";
+  const ph = plain ? "Message" : "iMessage";
+  const hintIdle = W < 60 ? ph : state.working ? `${ph}  ·  Ctrl+C stops  ·  Ctrl+F search` : `${ph}  ·  / commands  ·  Ctrl+F search  ·  Esc terminal`;
   shown.forEach((l, i) => {
     const content = searchMode
       ? fg(T.text) + "Search: " + search.q + C.reset + fg(T.sub) + (search.q ? `   ${search.count ? `${(search.idx % search.count) + 1} of ${search.count}` : "no matches"}  ·  Enter older  ·  Esc done` : "   type to find in this chat  ·  Esc done") + C.reset
       : input ? fg(T.text) + l + C.reset : fg(T.sub) + hintIdle + C.reset;
-    bar.push(" ".repeat(6) + content);
+    bar.push(plain ? (i === 0 ? fg(T.blue) + "›" + C.reset + " " : "  ") + content : " ".repeat(6) + content);
   });
-  // The field's picture reaches half a row above and below the text, so it sits centred.
-  bar.unshift("");
+  if (plain) {
+    // A rule, then a status line (working, ready, messages), then the input.
+    let st: string;
+    if (state.working) {
+      const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
+      const lastStep = live?.steps?.length ? live.steps[live.steps.length - 1] : "";
+      const note = lastStep || (live ? (live.text.split("\n").find((l) => l.trim()) || "") : "");
+      st = fg(T.blue) + `${spin[tick % spin.length]} Working${el ? " · " + el : ""}${state.steps ? ` · ${state.steps} step${state.steps === 1 ? "" : "s"}` : ""}` + C.reset + (note ? "  " + fg(T.sub) + note + C.reset : "");
+    } else st = fg(T.sub) + "● Ready" + C.reset;
+    if (flash && Date.now() < flashUntil) st += "  " + fg(T.orange) + flash + C.reset;
+    bar.unshift(fg(T.hair) + "─".repeat(inner) + C.reset, clip(st, inner));
+  } else bar.unshift(""); // the field's picture reaches half a row above and below the text
   bar.push("");
 
   const BOTTOM = W < 70 ? 2 : 0;
-  const top = 3;
+  const top = nav.length;
   const footer = chipRows.length + barRows;
   const avail = Math.max(1, H - (top + footer + BOTTOM));
   const maxScroll = Math.max(0, body.length - avail);
@@ -1203,7 +1265,7 @@ function drawThreadGfx(W: number, H: number): string {
   const frameText = out; out = "";
   hits = []; stackHits = [];
   // Pictures behind the text.
-  out += putPic(navPic(W), 1, 1, W, 3, 0, 3, -2);
+  if (!plain) out += putPic(navPic(W), 1, 1, W, 3, 0, 3, -2);
   const firstRow = top + padTop + 1; // screen row of body[start]
   rowMsg = new Map();
   for (let k = start; k < end; k++) if (lineMsg[k]) rowMsg.set(firstRow + (k - start), lineMsg[k]);
@@ -1212,7 +1274,7 @@ function drawThreadGfx(W: number, H: number): string {
   const menuRow0 = rows.length - barRows - chipRows.length + 1 + menuTop;
   menu.forEach((c, k) => rowActs.push({ row: menuRow0 + k, c0: margin + 1, c1: margin + inner, fn: () => { input = c.name + " "; menuSel = 0; } }));
   // Send / stop button at the right end of the field's last text row.
-  rowActs.push({ row: rows.length - 1, c0: margin + inner - 5, c1: margin + inner, fn: () => {
+  if (!plain) rowActs.push({ row: rows.length - 1, c0: margin + inner - 5, c1: margin + inner, fn: () => {
     if (input.trim() || attached.length) { const t = input; input = ""; send(t); } else if (state.working) stopAgent();
   } });
   const visLines = end - start;
@@ -1221,7 +1283,7 @@ function drawThreadGfx(W: number, H: number): string {
     const from = Math.max(0, -relTop), to = Math.min(L.rows, visLines - relTop);
     out += putPic(L.pc, firstRow + relTop, margin + L.col + 1, L.cols, L.rows, from, to, L.z ?? -1);
   }
-  for (const f of fills) if (f.line >= start && f.line < end) out += fillRect(f.rgb, firstRow + (f.line - start), margin + 1 + f.col, f.cols);
+  if (!plain) for (const f of fills) if (f.line >= start && f.line < end) out += fillRect(f.rgb, firstRow + (f.line - start), margin + 1 + f.col, f.cols);
   for (const st of stacks) {
     const relTop = st.line - start;
     const from = Math.max(0, -relTop), to = Math.min(st.rows, visLines - relTop);
@@ -1233,9 +1295,9 @@ function drawThreadGfx(W: number, H: number): string {
     stackHits.push({ r0, r1, c0, c1, key: st.key, imgs: st.imgs });
   }
   const barTop = rows.length - barRows + 1;
-  out += putPic(composePic(inner, barRows, mode), barTop, margin + 1, inner, barRows, 0, barRows, -2);
+  if (!plain) out += putPic(composePic(inner, barRows, mode), barTop, margin + 1, inner, barRows, 0, barRows, -2);
   if (trayImgs.length) {
-    const trayTop = rows.length - barRows - chipRows.length + 2, c0 = margin + 1 + 6;
+    const trayTop = rows.length - barRows - chipRows.length + 2, c0 = margin + 1 + ind;
     const cols = trayImgs.length * (tileCols + 1);
     const tp = trayPic(trayImgs, tileCols, TRAY_ROWS);
     if (tp) out += putPic(tp, trayTop, c0, cols, TRAY_ROWS, 0, TRAY_ROWS, 0);
@@ -1244,7 +1306,7 @@ function drawThreadGfx(W: number, H: number): string {
   placedLast.clear(); placedNow.clear(); pidCount.clear();
   out = frameText + (out !== lastImg ? ((lastImg = out), "\x1b_Ga=d,d=a,q=2\x1b\\" + out) : "");
   const inputRow = rows.length - 1;
-  const inputCol = margin + 7 + (input ? vis(shown[shown.length - 1]) : 0);
+  const inputCol = margin + ind + 1 + (input ? vis(shown[shown.length - 1]) : 0);
   return out + `${E}${inputRow};${inputCol}H${E}?25h`;
 }
 // The text renderer's photo cards use their own placements; clear them when switching.
@@ -1409,6 +1471,8 @@ function send(text: string) {
   if (!attached.length && /^\/(code|terminal|exit-chat)$/.test(text.trim())) return quit();
   const th = text.trim().match(/^\/(light|dark|auto)$/);
   if (!attached.length && th) { setTheme(th[1] as any); flash = `Appearance: ${th[1]}`; flashUntil = Date.now() + 2500; return; }
+  const sty = text.trim().match(/^\/(plain|imessage)$/);
+  if (!attached.length && sty) { setStyle(sty[1] as any); flash = sty[1] === "plain" ? "Plain look" : "iMessage look"; flashUntil = Date.now() + 2500; return; }
   // Attachments go first as escaped paths, the way a terminal drop would type them.
   const paths = attached.map((f) => (f.path || "").replace(/ /g, "\\ ")).filter(Boolean);
   let full = [...paths, text.trim()].filter(Boolean).join(" ");
@@ -1704,7 +1768,7 @@ const CODEX_CMDS: [string, string][] = [
   ["/model", "pick the model"], ["/approvals", "change approval mode"], ["/new", "start a new conversation"], ["/compact", "summarize the conversation"],
   ["/diff", "show the git diff"], ["/review", "review changes"], ["/status", "show session status"], ["/init", "write an AGENTS.md"], ["/mention", "mention a file"],
 ];
-const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/code", "leave chat mode"]];
+const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/imessage", "chat mode: iMessage bubbles"], ["/code", "leave chat mode"]];
 function frontDesc(file: string): string {
   try {
     const lines = readFileSync(file, "utf8").split("\n");
