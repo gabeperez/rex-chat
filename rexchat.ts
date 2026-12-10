@@ -1077,17 +1077,20 @@ const hex = (c: string) => "#" + c.split(";").map((n) => Number(n).toString(16).
 function bubblePic(textCols: number, n: number, fill: string, side: "left" | "right", tail: boolean): { pc: Pic; cols: number; textOff: number } {
   const cols = textCols + 5, W = cols * cellW, H = (n + 2) * cellH;
   const tailRoom = cellW;
-  const pad = 12;
+  // Sides fall on cell edges: the text rows are plain coloured cells (so the terminal's own selection
+  // shows on them) and only the top and bottom rows come from this picture.
+  const pad = cellW;
   const textX0 = (side === "left" ? 1 : 0) * tailRoom + 2 * cellW;
   const x0 = textX0 - pad, x1 = textX0 + textCols * cellW + pad;
   const y0 = cellH * 0.5, y1 = cellH * (n + 1.5) - 2;
-  const pc = makePic(`b|${textCols}|${n}|${fill}|${side}|${tail}|${cellW}x${cellH}`, W, H, (g) => {
+  const rad = Math.max(4, Math.min(18, cellH * 0.5 - 2)), tl = Math.min(16, cellH * 0.5 - 2);
+  const pc = makePic(`b2|${textCols}|${n}|${fill}|${side}|${tail}|${cellW}x${cellH}`, W, H, (g) => {
     g.fillStyle = hex(fill);
-    g.beginPath(); g.roundRect(x0, y0, x1 - x0, y1 - y0, Math.min(18, (y1 - y0) / 2)); g.fill();
+    g.beginPath(); g.roundRect(x0, y0, x1 - x0, y1 - y0, Math.min(rad, (y1 - y0) / 2)); g.fill();
     if (tail) {
       g.beginPath();
-      if (side === "right") { g.moveTo(x1 - 12, y1 - 16); g.quadraticCurveTo(x1 - 2, y1 - 2, x1 + 6, y1); g.quadraticCurveTo(x1 - 8, y1 + 1, x1 - 20, y1 - 6); }
-      else { g.moveTo(x0 + 12, y1 - 16); g.quadraticCurveTo(x0 + 2, y1 - 2, x0 - 6, y1); g.quadraticCurveTo(x0 + 8, y1 + 1, x0 + 20, y1 - 6); }
+      if (side === "right") { g.moveTo(x1 - 12, y1 - tl); g.quadraticCurveTo(x1 - 2, y1 - 2, x1 + 6, y1); g.quadraticCurveTo(x1 - 8, y1 + 1, x1 - 20, y1 - 6); }
+      else { g.moveTo(x0 + 12, y1 - tl); g.quadraticCurveTo(x0 + 2, y1 - 2, x0 - 6, y1); g.quadraticCurveTo(x0 + 8, y1 + 1, x0 + 20, y1 - 6); }
       g.fill();
     }
   });
@@ -1222,7 +1225,7 @@ function typingPic(k: number): Pic {
   });
 }
 
-type Layer = { line: number; rows: number; col: number; cols: number; pc: Pic; z?: number };
+type Layer = { line: number; rows: number; col: number; cols: number; pc: Pic; z?: number; caps?: number };
 let stackHits: { r0: number; r1: number; c0: number; c1: number; key: string; imgs: Img[] }[] = [];
 
 // Laying out a message (markdown, wrapping, widths) is the costly part of a frame, and a sent
@@ -1295,18 +1298,17 @@ function drawThreadGfx(W: number, H: number): string {
   const fills: { line: number; col: number; cols: number; rgb: string }[] = [];
   const pushBubble = (lines: string[], side: "left" | "right", fill: string, ink: string, tail: boolean) => {
     const textCols = widest(lines);
-    const b = bubblePic(textCols, lines.length, fill, side, tail);
+    // The edges don't depend on the line count: a 3-row picture gives the top and bottom rows.
+    const b = bubblePic(textCols, 1, fill, side, tail);
     const col = side === "right" ? inner - b.cols : 0;
-    layers.push({ line: body.length, rows: lines.length + 2, col, cols: b.cols, pc: b.pc, z: -2 });
+    layers.push({ line: body.length, rows: lines.length + 2, col, cols: b.cols, pc: b.pc, z: -2, caps: lines.length });
     body.push("");
+    const x0 = col + b.textOff;
     for (const l of lines) {
-      const x0 = col + b.textOff;
-      if (l.startsWith(panelBg())) fills.push({ line: body.length, col: x0 - 1, cols: textCols + 2, rgb: PANEL() });
-      // Inline code spans: their columns, from the text before each span.
-      for (const m of l.matchAll(new RegExp(chipBg().replace(/[\[\]]/g, "\\$&") + "([^\\x1b]*)\\x1b\\[49m", "g"))) {
-        fills.push({ line: body.length, col: x0 + vis(l.slice(0, m.index)), cols: vis(m[1]), rgb: INLINE() });
-      }
-      body.push(" ".repeat(x0) + fg(ink) + l.split(C.reset).join(C.reset + fg(ink)) + C.reset);
+      // A code line's panel runs the bubble's full width; other rows take the bubble's colour.
+      const rowBg = l.startsWith(panelBg()) ? panelBg() : bg(fill), sty = rowBg + fg(ink);
+      const t = l.split(C.reset).join(C.reset + sty).replace(/\x1b\[49m/g, rowBg);
+      body.push(" ".repeat(x0 - 1) + sty + " " + t + " ".repeat(Math.max(0, textCols - vis(l))) + " " + C.reset);
     }
   };
   const close = () => body.push(""); // room for the last bubble's lower half-row
@@ -1468,7 +1470,7 @@ function drawThreadGfx(W: number, H: number): string {
     center(fg(T.text) + nameTxt + C.reset + (status ? fg(errShown ? T.red : state.note ? T.orange : T.sub) + "  " + status + C.reset : ""), inner + (status ? vis(status) + 2 : 0) - (status ? vis(status) + 2 : 0)),
   ];
   if (flash && Date.now() < flashUntil) nav[2] = fg(T.red) + center(flash, inner) + C.reset;
-  if (plain) {
+  {
     // One header row: name and status on the left, keys on the right.
     const left = `${C.bold}${state.agent}${C.reset}${fg(T.sub)} · chat${C.reset}` + (prompt || state.note ? `  ${fg(T.orange)}${prompt ? "needs you" : state.note}${C.reset}` : "");
     const keys = "";
@@ -1556,6 +1558,11 @@ function drawThreadGfx(W: number, H: number): string {
 
   const BOTTOM = W < 70 && !plain ? 2 : 0;
   const top = nav.length;
+  // iMessage has no status line: anything you need to see gets a row above the field while it lasts.
+  if (!plain) {
+    const n = flash && Date.now() < flashUntil ? fg(T.orange) + flash : prompt ? fg(T.orange) + "● Waiting for your answer" : state.note ? fg(T.orange) + "● " + state.note : errShown ? fg(T.red) + `● ${state.agent}: ${agentError}` : "";
+    if (n) chipRows.push("  " + clip(n, inner - 4) + C.reset);
+  }
   const footer = chipRows.length + barRows;
   const avail = Math.max(1, H - (top + footer + BOTTOM));
   const maxScroll = Math.max(0, body.length - avail);
@@ -1589,7 +1596,6 @@ function drawThreadGfx(W: number, H: number): string {
   const frameText = out; out = "";
   hits = []; stackHits = [];
   // Pictures behind the text.
-  if (!plain) out += putPic(navPic(W), 1, 1, W, 3, 0, 3, -2);
   const firstRow = top + padTop + 1; // screen row of body[start]
   rowMsg = new Map();
   for (let k = start; k < end; k++) if (lineMsg[k]) rowMsg.set(firstRow + (k - start), lineMsg[k]);
@@ -1608,6 +1614,14 @@ function drawThreadGfx(W: number, H: number): string {
   for (const L of layers) {
     const relTop = L.line - start;
     const from = Math.max(0, -relTop), to = Math.min(L.rows, visLines - relTop);
+    if (L.caps !== undefined) {
+      // A bubble: row 0 of its 3-row picture on its top row, row 2 on its bottom row; text rows are cells.
+      for (const [line, pr] of [[0, 0], [L.caps + 1, 2]]) {
+        const r = relTop + line;
+        if (r >= 0 && r < visLines) out += putPic(L.pc, firstRow + r - pr, margin + L.col + 1, L.cols, 3, pr, pr + 1, L.z ?? -1);
+      }
+      continue;
+    }
     out += putPic(L.pc, firstRow + relTop, margin + L.col + 1, L.cols, L.rows, from, to, L.z ?? -1);
   }
   if (!plain) for (const f of fills) if (f.line >= start && f.line < end) out += fillRect(f.rgb, firstRow + (f.line - start), margin + 1 + f.col, f.cols);
