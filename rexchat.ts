@@ -897,7 +897,8 @@ function drawThreadGfx(W: number, H: number): string {
       if (i === lastUser) {
         const agentAfter = items.slice(i + 1).some((x) => x.role === "agent");
         const receipt = m.pending ? "Sending…" : state.working || agentAfter ? "Read" : "Delivered";
-        body[body.length - 1] = fg(T.sub) + rightAlign(receipt + " ", inner) + C.reset;
+        // Its own row: the row above holds the bubble's bottom edge and tail.
+        body.push(fg(T.sub) + rightAlign(receipt + "  ", inner) + C.reset);
       }
     } else {
       const lines: string[] = [];
