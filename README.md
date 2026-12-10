@@ -1,0 +1,70 @@
+# rex-chat
+
+Chat mode for [Rex](https://www.superlogical.com/rex). It shows a Claude Code, Codex or Antigravity pane as a plain conversation: your messages and the agent's replies, with code and tool output hidden. While the agent works you see a status line and the time elapsed.
+
+```
+  You
+    Write a 3-line python hello world in a code block, then say done.
+
+  Codex
+      ⟨code hidden · 1 line⟩
+
+    done
+  ──────────────────────────────────────────────────────────
+  ● Ready
+  ›
+```
+
+While the agent is busy, the status line reads `⠼ Working · 2m 14s · 18 steps`.
+
+Toggle it on and off at any point in a session. The agent keeps running underneath, so switching back shows the full terminal exactly as it was.
+
+## Install
+
+Needs Rex, [Bun](https://bun.sh) and `jq`.
+
+```sh
+git clone https://github.com/gabeperez/rex-chat
+cd rex-chat
+./install.sh --hooks
+```
+
+`--hooks` adds the `/chat` command to Claude Code and Codex. Leave it out to use only the shortcut and palette. Every config file the installer edits gets a timestamped backup first. `./install.sh --uninstall` removes everything it added.
+
+## Use
+
+| Where | Turn chat mode on | Back to the terminal |
+| --- | --- | --- |
+| Any agent pane | Ctrl+A then C | Ctrl+A then C |
+| Command palette | Chat mode: toggle | Chat mode: toggle |
+| Claude Code, Codex | `/chat` | |
+| Inside the chat view | | Esc or `/code` |
+
+Type in the chat view and press Enter to send to the agent. PgUp and PgDn scroll.
+
+Permission prompts and multiple-choice questions only appear in the terminal, so switch back to answer them.
+
+## How it works
+
+The chat view is a normal Rex pane that takes the agent pane's place in the layout, so every Rex app shows it, the iPhone app included. The agent pane is detached while the view is up and keeps running. Toggling back swaps it into the same spot.
+
+The view never scrapes the screen. It reads each agent's own transcript:
+
+| Agent | Source |
+| --- | --- |
+| Claude Code | `~/.claude/sessions/<pid>.json` for the session and busy state, then the session's JSONL transcript |
+| Codex | The rollout JSONL the process has open, with `task_started` and `task_complete` for working state |
+| Antigravity | The conversation's SQLite database in `~/.gemini/antigravity-cli/conversations`, read only with SELECT |
+
+These are internal formats, so an agent update can break a reader. If a chat view ever crashes and leaves an agent hidden, run **Chat mode: bring back hidden agent panes** from the palette.
+
+## Files
+
+- `rexchat.ts`: the chat view (`rexchat view --target BLOCK`, or `rexchat dump --target BLOCK` to print what it parsed)
+- `chatmode.lua`: the Rex actions and key binding
+- `chat-hook.sh`: the `/chat` prompt hook for Claude Code and Codex
+- `install.sh`: install, `--hooks`, `--uninstall`
+
+## License
+
+MIT

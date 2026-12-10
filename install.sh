@@ -1,0 +1,86 @@
+#!/bin/sh
+# Install rex-chat: a chat-only view for Claude Code, Codex and Antigravity panes in Rex.
+#   ./install.sh            install the viewer, the Rex action and Ctrl+A then C
+#   ./install.sh --hooks    also add the /chat hook to Claude Code and Codex
+#   ./install.sh --uninstall
+set -eu
+
+SRC=$(cd "$(dirname "$0")" && pwd)
+SHARE="${XDG_DATA_HOME:-$HOME/.local/share}/rex-chat"
+BIN="$HOME/.local/bin"
+REXCONF="${XDG_CONFIG_HOME:-$HOME/.config}/rex"
+HOOK="$SHARE/chat-hook.sh"
+STAMP=$(date +%Y%m%d%H%M%S)
+
+say() { printf '%s\n' "$*"; }
+need() { command -v "$1" >/dev/null 2>&1 || { say "rex-chat needs $1 on PATH."; exit 1; }; }
+
+# Remove our hook entries from a hooks JSON file ($1), keeping everything else.
+strip_hook() {
+  [ -f "$1" ] || return 0
+  tmp=$(mktemp)
+  jq '(.hooks.UserPromptSubmit // []) |= map(select(all(.hooks[]?; (.command // "") | contains("rex-chat/chat-hook.sh") | not)))
+      | if (.hooks.UserPromptSubmit // []) == [] then del(.hooks.UserPromptSubmit) else . end' "$1" > "$tmp" && mv "$tmp" "$1"
+}
+add_hook() {
+  file=$1
+  mkdir -p "$(dirname "$file")"
+  [ -f "$file" ] || printf '{}\n' > "$file"
+  cp "$file" "$file.bak-rex-chat-$STAMP"
+  strip_hook "$file"
+  tmp=$(mktemp)
+  jq --arg cmd "$HOOK" '.hooks.UserPromptSubmit += [{"hooks":[{"type":"command","command":$cmd,"timeout":5}]}]' "$file" > "$tmp" && mv "$tmp" "$file"
+  say "  /chat hook added to $file (backup: $file.bak-rex-chat-$STAMP)"
+}
+remove_require() {
+  [ -f "$REXCONF/init.lua" ] || return 0
+  tmp=$(mktemp)
+  grep -v -e 'require("chatmode")' -e '^-- rex-chat: chat mode' "$REXCONF/init.lua" > "$tmp" || true
+  cp "$REXCONF/init.lua" "$REXCONF/init.lua.bak-rex-chat-$STAMP"
+  mv "$tmp" "$REXCONF/init.lua"
+}
+
+if [ "${1:-}" = "--uninstall" ]; then
+  need jq
+  remove_require
+  rm -f "$REXCONF/chatmode.lua" "$BIN/rexchat"
+  rm -rf "$SHARE"
+  strip_hook "$HOME/.claude/settings.json"
+  strip_hook "$HOME/.codex/hooks.json"
+  rm -f "$HOME/.claude/commands/chat.md"
+  command -v rex >/dev/null 2>&1 && rex config reload >/dev/null 2>&1 || true
+  say "rex-chat removed."
+  exit 0
+fi
+
+need rex
+need bun
+need jq
+
+mkdir -p "$SHARE" "$BIN" "$REXCONF"
+cp "$SRC/rexchat.ts" "$SRC/chat-hook.sh" "$SHARE/"
+chmod +x "$SHARE/chat-hook.sh"
+BUN=$(command -v bun)
+cat > "$BIN/rexchat" <<EOF
+#!/bin/sh
+exec "$BUN" "$SHARE/rexchat.ts" "\$@"
+EOF
+chmod +x "$BIN/rexchat"
+cp "$SRC/chatmode.lua" "$REXCONF/chatmode.lua"
+
+if ! grep -q 'require("chatmode")' "$REXCONF/init.lua" 2>/dev/null; then
+  [ -f "$REXCONF/init.lua" ] && cp "$REXCONF/init.lua" "$REXCONF/init.lua.bak-rex-chat-$STAMP"
+  printf '\n-- rex-chat: chat mode (Ctrl+A then C, or "Chat mode: toggle" in the palette)\nrequire("chatmode")\n' >> "$REXCONF/init.lua"
+fi
+rex config reload >/dev/null 2>&1 || say "  Run 'rex config reload' once the Rex server is running."
+say "Installed. In any Claude Code, Codex or Antigravity pane: Ctrl+A then C, or 'Chat mode: toggle' in the command palette."
+
+if [ "${1:-}" = "--hooks" ]; then
+  add_hook "$HOME/.claude/settings.json"
+  add_hook "$HOME/.codex/hooks.json"
+  mkdir -p "$HOME/.claude/commands"
+  cp "$SRC/commands/chat.md" "$HOME/.claude/commands/chat.md"
+  say "  Codex asks you to review new hooks the next time it starts; trust this one for /chat to work there."
+else
+  say "Add /chat for Claude Code and Codex with: ./install.sh --hooks"
+fi
