@@ -118,10 +118,6 @@ These are internal formats, so an agent update can break a reader. If a chat vie
 
 Pull requests are welcome. Every PR runs CI: the viewer must compile, the scripts must pass shellcheck, and the history is scanned for secrets. PRs from the owner and collaborators also get an automatic review from Claude, and they can comment `@claude` on an issue or PR to have Claude make the change. Rules for changes are in [CLAUDE.md](CLAUDE.md).
 
-## License
-
-MIT
-
 ### How it's drawn
 
 Rex supports the kitty graphics protocol, including images placed behind text. Chat mode uses that to draw the bubbles, the top bar, the compose field and photo stacks as smooth images, and puts every word on top as ordinary terminal text, so you can still select and copy anything. Photos you send show as rounded cards; several stack up, and a sideways swipe over a stack flips through it. Click a stack (or press Ctrl+O) for a full-screen viewer, where swiping pages through the photos.
@@ -146,3 +142,7 @@ The images are drawn with [@napi-rs/canvas](https://github.com/Brooooooklyn/canv
 - **Context.** When the conversation is running out of room, the status shows how much is left. While Claude compacts, the status says so, and a "Conversation compacted" line marks the spot in the thread afterwards.
 - **Rewind.** `/rewind` opens Claude's rewind list in the chat: tap the message to go back to, then pick what to restore. The thread drops that message and everything after it, and the message comes back into the field to edit and resend. Messages you sent while Claude was working, and messages from before an earlier rewind, are handled the way Claude handles them.
 - **Edits.** Steps show the size of each change, such as "Edited rexchat.ts (+12 −3)", as Claude Code does.
+
+## License
+
+MIT
