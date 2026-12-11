@@ -2588,6 +2588,7 @@ function returnDraft() {
 }
 function bye() {
   returnDraft();
+  for (const id of statusSent.keys()) process.stdout.write(`\x1b]7501;state=clear${id ? `:id=${id}` : ""}\x1b\\`);
   process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + E + "<u" + E + "?2004l" + E + "?1004l" + E + "?1002l" + E + "?1000l" + E + "?1006l" + E + "?1049l" + E + "?25h");
   process.exit(0);
 }
@@ -3341,9 +3342,48 @@ function refreshTitle() {
   new Response(pr.stdout).text().then((o) => { const t = JSON.parse(o || "{}").title; if (typeof t === "string") agentTitle = t; }).catch(() => {});
 }
 
+// Mirror the agent pane's program status (OSC 7501: working, blocked, done...) onto this pane, so Rex
+// keeps showing its indicator on the tab and in the session picker while the agent's pane is hidden.
+// Only a record that changed is sent again: Rex drops "done" once you've looked, and resending an
+// unchanged one would bring the dot back.
+let statusAt = 0, statusWorking = false;
+const statusSent = new Map<string, string>();
+function refreshStatus() {
+  if (TEST) return; // a look-only view must not mark the pane it runs in
+  if (state.working !== statusWorking) { statusWorking = state.working; statusAt = 0; } // a turn starting or ending shows at once
+  if (Date.now() - statusAt < (busy() ? 2000 : 8000)) return;
+  statusAt = Date.now();
+  const pr = Bun.spawn([REX, "block", "call", "-b", target, "program_status"], { stdout: "pipe", stderr: "ignore" });
+  new Response(pr.stdout).text().then((o) => {
+    const recs: any[] = JSON.parse(o || "{}").records;
+    if (!Array.isArray(recs)) return;
+    const b64 = (t: string) => Buffer.from(t, "utf8").toString("base64");
+    let out = "";
+    const seen = new Set<string>();
+    for (const r of recs) {
+      if (!/^(idle|working|done|blocked|error)$/.test(String(r.state))) continue;
+      const id = typeof r.id === "string" ? r.id : "";
+      const pairs = [`state=${r.state}`];
+      if (id) pairs.push(`id=${id}`);
+      if (typeof r.kind === "string" && /^[a-z]+$/.test(r.kind)) pairs.push(`kind=${r.kind}`);
+      if (Number.isInteger(r.progress)) pairs.push(`progress=${r.progress}`);
+      const app = String(r.app || r.effective_app || "");
+      if (/^[A-Za-z0-9._-]+$/.test(app)) pairs.push(`app=${app}`);
+      if (r.title) pairs.push(`title=${b64(String(r.title).slice(0, 200))}`);
+      if (r.msg) pairs.push(`msg=${b64(String(r.msg).slice(0, 1500))}`);
+      const seq = `\x1b]7501;${pairs.join(":")}\x1b\\`;
+      seen.add(id);
+      if (statusSent.get(id) !== seq) { statusSent.set(id, seq); out += seq; }
+    }
+    for (const id of [...statusSent.keys()]) if (!seen.has(id)) { statusSent.delete(id); out += `\x1b]7501;state=clear${id ? `:id=${id}` : ""}\x1b\\`; }
+    if (out) process.stdout.write(out);
+  }).catch(() => {});
+}
+
 function loop() {
   tick++;
   refreshTitle();
+  refreshStatus();
   try {
     refreshSource();
     if (source) state = source.poll();
