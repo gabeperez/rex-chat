@@ -1949,7 +1949,7 @@ function drawThread(W: number, H: number): string {
     }
   });
   if (!welcomed) body.push(...welcomeCard(inner));
-  if (showThinking && (state.working || state.msgs[state.msgs.length - 1]?.role === "user") && state.trail?.length) { body.push(""); for (const l of workLines(state.trail, -1, inner - 4)) body.push("  " + l); }
+  if (showThinking && (state.working || state.msgs[state.msgs.length - 1]?.role === "user") && state.trail?.length) { body.push(state.working ? "" : "  " + C.gray + "stopped" + C.reset); for (const l of workLines(state.trail, -1, inner - 4)) body.push("  " + l); }
   if (state.working) {
     body.push("");
     const k = tick % 3;
