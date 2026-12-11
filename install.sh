@@ -2,6 +2,7 @@
 # Install rex-chat: a chat-only view for Claude Code, Codex and Antigravity panes in Rex.
 #   ./install.sh            install the viewer, the Rex action and Ctrl+A then C
 #   ./install.sh --hooks    also add the /chat hook to Claude Code and Codex
+#   ./install.sh --update   install the newest version from GitHub (chat mode runs this daily)
 #   ./install.sh --uninstall
 set -eu
 
@@ -42,6 +43,29 @@ remove_require() {
   mv "$tmp" "$REXCONF/init.lua"
 }
 
+# Fetch a version from GitHub (the commit in $2, or the newest on main) and install it.
+# One update at a time; the copy installed now stays put if anything fails.
+if [ "${1:-}" = "--update" ]; then
+  need curl
+  need tar
+  need jq
+  mkdir -p "$SHARE"
+  LOCK="$SHARE/.updating"
+  if ! mkdir "$LOCK" 2>/dev/null; then
+    # A lock left by an update that died more than an hour ago doesn't count.
+    if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then rm -rf "$LOCK"; mkdir "$LOCK"; else say "An update is already running."; exit 0; fi
+  fi
+  TMP=$(mktemp -d)
+  trap 'rm -rf "$LOCK" "$TMP"' EXIT
+  SHA=${2:-}
+  [ -n "$SHA" ] || SHA=$(curl -fsSL --max-time 20 -H "User-Agent: rex-chat" "https://api.github.com/repos/gabeperez/rex-chat/commits/main" | jq -r .sha)
+  case "$SHA" in *[!0-9a-f]*|"") say "Couldn't find the newest version."; exit 1 ;; esac
+  curl -fsSL --max-time 120 "https://codeload.github.com/gabeperez/rex-chat/tar.gz/$SHA" | tar -xz -C "$TMP" --strip-components 1
+  [ -f "$TMP/install.sh" ] && [ -f "$TMP/rexchat.ts" ] || { say "The download looks incomplete."; exit 1; }
+  REXCHAT_VERSION=$SHA sh "$TMP/install.sh" --updated
+  exit 0
+fi
+
 if [ "${1:-}" = "--uninstall" ]; then
   need jq
   remove_require
@@ -60,7 +84,7 @@ need bun
 need jq
 
 mkdir -p "$SHARE" "$BIN" "$REXCONF"
-cp "$SRC/rexchat.ts" "$SRC/chat-hook.sh" "$SRC/package.json" "$SHARE/"
+cp "$SRC/rexchat.ts" "$SRC/chat-hook.sh" "$SRC/package.json" "$SRC/install.sh" "$SHARE/"
 # The canvas library draws the bubbles; without it chat mode falls back to plain text.
 ( cd "$SHARE" && bun install --production --silent ) || echo "note: couldn't install @napi-rs/canvas; chat mode will use the text renderer"
 chmod +x "$SHARE/chat-hook.sh"
@@ -84,10 +108,23 @@ if ! grep -q 'require("chatmode")' "$REXCONF/init.lua" 2>/dev/null; then
   [ -f "$REXCONF/init.lua" ] && cp "$REXCONF/init.lua" "$REXCONF/init.lua.bak-rex-chat-$STAMP"
   printf '\n-- rex-chat: chat mode (Ctrl+A then C, or "Chat mode: toggle" in the palette)\nrequire("chatmode")\n' >> "$REXCONF/init.lua"
 fi
+# Which version this is, so chat mode can tell when a newer one is out. A copy installed from a
+# git checkout with changes, or off main, is a development copy: it's never replaced on its own.
+SHA=${REXCHAT_VERSION:-}
+DEV=false
+if [ -z "$SHA" ] && git -C "$SRC" rev-parse HEAD >/dev/null 2>&1; then
+  SHA=$(git -C "$SRC" rev-parse HEAD)
+  if [ -n "$(git -C "$SRC" status --porcelain)" ] || [ "$SHA" != "$(git -C "$SRC" rev-parse origin/main 2>/dev/null)" ]; then DEV=true; fi
+fi
+jq -n --arg sha "$SHA" --argjson dev "$DEV" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{sha: $sha, dev: $dev, installed: $at}' > "$SHARE/version.json"
 rex config reload >/dev/null 2>&1 || say "  Run 'rex config reload' once the Rex server is running."
 say "Installed. In any Claude Code, Codex or Antigravity pane: Ctrl+A then C, or 'Chat mode: toggle' in the command palette."
 
-if [ "${1:-}" = "--hooks" ]; then
+if [ "${1:-}" = "--updated" ]; then
+  # An update keeps the /chat command in step if it was installed.
+  [ -f "$HOME/.claude/commands/chat.md" ] && cp "$SRC/commands/chat.md" "$HOME/.claude/commands/chat.md"
+  say "Updated to ${SHA%"${SHA#???????}"}."
+elif [ "${1:-}" = "--hooks" ]; then
   add_hook "$HOME/.claude/settings.json"
   add_hook "$HOME/.codex/hooks.json"
   mkdir -p "$HOME/.claude/commands"

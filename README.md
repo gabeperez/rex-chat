@@ -67,6 +67,15 @@ cd rex-chat
 
 `--hooks` adds the `/chat` command to Claude Code and Codex. Leave it out to use only the shortcut and palette. Every config file the installer edits gets a timestamped backup first. `./install.sh --uninstall` removes everything it added.
 
+### Updates
+
+Chat mode keeps itself up to date. About once a day a chat view asks GitHub for the newest version; if yours is older, it installs the new one in the background and tells you, and the next chat view you open runs it. Nothing else is sent, and the check is skipped when GitHub can't be reached.
+
+- `/update` checks and installs right away.
+- `/update off` stops automatic installs. You still see "Update available · /update" under the field when one is out. `/update on` turns them back on.
+- From a terminal: `~/.local/share/rex-chat/install.sh --update`.
+- A copy installed from a git checkout with changes, or from a branch other than main, counts as a development copy: it shows the notice but is never replaced on its own.
+
 ## Use
 
 | Where | Turn chat mode on | Back to the terminal |

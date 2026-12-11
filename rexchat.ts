@@ -2,9 +2,9 @@
 // rexchat: a chat-only view of a Claude Code, Codex or Antigravity CLI running in a Rex pane.
 // It reads the agent's own transcript, so the agent keeps running untouched underneath.
 import { Database } from "bun:sqlite";
-import { existsSync, readFileSync, readdirSync, statSync, openSync, readSync, closeSync, mkdirSync, watch } from "fs";
+import { existsSync, readFileSync, readdirSync, statSync, openSync, readSync, closeSync, mkdirSync, watch, writeFileSync } from "fs";
 import { homedir } from "os";
-import { join } from "path";
+import { dirname, join } from "path";
 
 const HOME = homedir();
 const REX = process.env.REX_BIN || "rex";
@@ -2021,6 +2021,46 @@ function drawThread(W: number, H: number): string {
   return out + `${E}${inputRow};${inputCol}H${E}?25h`;
 }
 
+// ----- updates -----
+// About once a day a chat view asks GitHub for the newest rex-chat. If the installed copy is
+// older, it installs the new one in the background (install.sh --update); the next chat view
+// runs it. Turned off (/update off) or on a development copy, it only says an update is out.
+const REPO = "gabeperez/rex-chat";
+const SHARE = dirname(import.meta.path);
+const AUTO_FILE = join(HOME, ".config", "rex-chat", "autoupdate");
+const CHECK_FILE = join(HOME, ".local", "state", "rex-chat", "update-check");
+let updateNote = "", updating = false;
+function installed(): { sha: string; dev: boolean } {
+  try { const v = JSON.parse(readFileSync(join(SHARE, "version.json"), "utf8")); return { sha: String(v.sha || ""), dev: !!v.dev }; } catch { return { sha: "", dev: true }; }
+}
+async function checkUpdate(now = false) {
+  if (TEST || updating || !existsSync(join(SHARE, "install.sh"))) return;
+  if (!now) try { if (Date.now() - statSync(CHECK_FILE).mtimeMs < 20 * 3600e3) return; } catch {}
+  try { mkdirSync(dirname(CHECK_FILE), { recursive: true }); writeFileSync(CHECK_FILE, new Date().toISOString()); } catch {}
+  let sha = "";
+  try {
+    const r = await fetch(`https://api.github.com/repos/${REPO}/commits/main`, { headers: { "User-Agent": "rex-chat", Accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(8000) });
+    if (r.ok) sha = String((await r.json())?.sha || "");
+  } catch {}
+  if (!sha) { if (now) { flash = "Couldn't reach GitHub to check for updates"; flashUntil = Date.now() + 4000; lastFrame = ""; draw(); } return; }
+  const me = installed();
+  if (sha === me.sha) { updateNote = ""; if (now) { flash = "rex-chat is up to date"; flashUntil = Date.now() + 3000; lastFrame = ""; draw(); } return; }
+  const auto = (() => { try { return readFileSync(AUTO_FILE, "utf8").trim() !== "off"; } catch { return true; } })();
+  if (!now && (me.dev || !auto)) { updateNote = "Update available · /update"; lastFrame = ""; draw(); return; }
+  updating = true; updateNote = "Updating rex-chat…"; lastFrame = ""; draw();
+  const log = join(dirname(CHECK_FILE), "update.log");
+  const pr = Bun.spawn(["sh", "-c", `sh "$0" --update "$1" >"$2" 2>&1`, join(SHARE, "install.sh"), sha, log], { stdout: "ignore", stderr: "ignore" });
+  const code = await pr.exited;
+  updating = false;
+  updateNote = code === 0 ? "rex-chat updated · reopen chat mode to use it" : "Update failed · /update tries again";
+  flash = code === 0 ? "rex-chat updated. Reopen chat mode to use the new version." : `Update failed, see ${log.replace(HOME, "~")}`;
+  flashUntil = Date.now() + 6000; lastFrame = ""; draw();
+}
+function setAutoUpdate(on: boolean) {
+  try { mkdirSync(dirname(AUTO_FILE), { recursive: true }); writeFileSync(AUTO_FILE, on ? "on\n" : "off\n"); } catch {}
+  flash = on ? "Updates install automatically" : "Updates won't install on their own; /update installs one"; flashUntil = Date.now() + 3500;
+}
+
 function send(text: string, submit = "enter") {
   if (!text.trim() && !attached.length) return;
   if (!attached.length && /^\/(code|terminal|exit-chat)$/.test(text.trim())) return quit();
@@ -2031,6 +2071,8 @@ function send(text: string, submit = "enter") {
   const md = text.trim().match(/^\/mode(?:\s+(\S+))?$/);
   if (!attached.length && md) { cycleMode((md[1] || "").toLowerCase()); return; }
   if (!attached.length && text.trim() === "/welcome") { setWelcomed(!welcomed); return; }
+  const up = text.trim().match(/^\/update(?:\s+(on|off))?$/);
+  if (!attached.length && up) { if (up[1]) setAutoUpdate(up[1] === "on"); else checkUpdate(true); return; }
   if (!attached.length && text.trim() === "/tasks") { tasksOpen = !(tasksOpen ?? (process.stdout.columns || 80) >= 70); return; }
   const sty = text.trim().match(/^\/(plain|imessage)$/);
   if (!attached.length && sty) { setStyle(sty[1] as any); flash = sty[1] === "plain" ? "Plain look" : "iMessage look"; flashUntil = Date.now() + 2500; return; }
@@ -2108,7 +2150,8 @@ function agentDraft(vt: string): { text: string; lines: number } {
     // Antigravity: a blue ">" then a one-cell step, between two rules. Its own transcript also
     // starts lines with ">", so only the line right under a rule counts.
     const above = (rows[i - 1] || "").replace(/\x1b\[[0-9;]*m/g, "").trim();
-    if (!m && /^[─━]{4,}$/.test(above)) m = line.match(/^>(?:\x1b\[1C| )?(.*)$/);
+    // Typed text follows a one-cell step; its grey hint ("Accept-edits mode: …") a reset and a space.
+    if (!m && /^[─━]{4,}$/.test(above)) { m = line.match(/^>(.*)$/); if (m) m[1] = m[1].replace(/^(?:\x1b\[0?m)*(?: |\x1b\[1C)?/, ""); }
     if (!m) continue;
     // Typed text may follow a bare colour reset; a suggestion starts styled (cursor block, grey).
     m[1] = m[1].replace(/^(\x1b\[0?m)+/, "");
@@ -2220,6 +2263,9 @@ try {
   let t: ReturnType<typeof setTimeout> | undefined;
   watch(dir, () => { clearTimeout(t); t = setTimeout(syncPrefs, 80); });
 } catch {}
+// A few seconds after opening, then now and then while it stays open (the check itself runs at most daily).
+setTimeout(() => { checkUpdate(); }, 5000);
+setInterval(() => { checkUpdate(); }, 6 * 3600e3);
 process.stdin.resume();
 const PAGE = () => Math.max(1, (process.stdout.rows || 24) - 8);
 // Input can arrive batched (typed text plus Enter in one read), so walk it key by key.
@@ -2489,7 +2535,7 @@ function infoText(): { text: string; modeCols: number } {
   const agy = state.agent === "Antigravity";
   const mode = !foot.mode ? "" : state.agent === "Claude" ? modeLabel(foot.mode) : agy ? foot.mode : "";
   const model = agy ? agyModel : state.model ? state.model + (state.effort ? " · " + state.effort : "") : "";
-  const rest = [model, ...foot.extras].filter(Boolean).join(" · ");
+  const rest = [model, ...foot.extras, updateNote].filter(Boolean).join(" · ");
   return { text: [mode, rest].filter(Boolean).join(" · "), modeCols: vis(mode) };
 }
 // Shift+Tab, as in Claude Code: the next mode. "/mode plan" presses it until that mode is on.
@@ -2641,7 +2687,7 @@ const CODEX_CMDS: [string, string][] = [
   ["/model", "pick the model"], ["/approvals", "change approval mode"], ["/new", "start a new conversation"], ["/compact", "summarize the conversation"],
   ["/diff", "show the git diff"], ["/review", "review changes"], ["/status", "show session status"], ["/init", "write an AGENTS.md"], ["/mention", "mention a file"],
 ];
-const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/imessage", "chat mode: iMessage bubbles"], ["/thinking", "chat mode: show or hide thinking and steps (Ctrl+T)"], ["/mode", "switch the agent's mode (Shift+Tab); /mode plan picks one"], ["/tasks", "chat mode: show or fold the task list"], ["/welcome", "chat mode: show or hide the quick tips"], ["/code", "leave chat mode"]];
+const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/imessage", "chat mode: iMessage bubbles"], ["/thinking", "chat mode: show or hide thinking and steps (Ctrl+T)"], ["/mode", "switch the agent's mode (Shift+Tab); /mode plan picks one"], ["/tasks", "chat mode: show or fold the task list"], ["/welcome", "chat mode: show or hide the quick tips"], ["/update", "chat mode: install the newest version; /update off stops automatic updates"], ["/code", "leave chat mode"]];
 function frontDesc(file: string): string {
   try {
     const lines = readFileSync(file, "utf8").split("\n");
