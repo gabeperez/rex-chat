@@ -2,28 +2,27 @@
 
 Chat mode for [Rex](https://www.superlogical.com/rex). It shows a Claude Code, Codex or Antigravity pane as a plain conversation: your messages and the agent's replies, with code and tool output hidden. While the agent works you see a typing bubble and the time elapsed.
 
-```
-                     ● Claude
-                    typing…
- ───────────────────────────────────────────────────
-                   Today 21:58
-             ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
-               What is in this picture? Short answer.
-             ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
-                                ▸ 📎 1 image · 2 KB
-                                               Read
-  ▗▄▄▄▄▄▄▄▖
-    ● ● ●
- ▝▀▀▀▀▀▀▀▀▘
-  8s · 1 step · on it
-  ╭─────────────────────────────────────────────────╮
-  │ Message  ·  Esc for terminal                  ⬆ │
-  ╰─────────────────────────────────────────────────╯
-```
+![Chat mode driving a Claude Code session in Rex](media/hero.gif)
+
+<sub>A real Claude Code session in chat mode, sped up while the agent works. [Full-quality MP4](media/hero.mp4).</sub>
 
 Your messages are blue bubbles on the right and the agent's are gray on the left, as in Messages. Code blocks inside replies collapse to `⟨code hidden · 14 lines⟩`.
 
 Toggle it on and off at any point in a session. The agent keeps running underneath, so switching back shows the full terminal exactly as it was.
+
+## Screenshots
+
+| First run | A conversation |
+|---|---|
+| ![The welcome card shown the first time chat mode opens](media/welcome.png) | ![Two turns with Claude Code, with a summary of edits under each reply](media/conversation.png) |
+| **A question from the agent** | **After answering** |
+| ![A multiple choice question from the agent shown as a card with numbered options](media/question-card.png) | ![The agent's reply after the option was picked](media/answered.png) |
+
+Questions and permission prompts show as cards. Tap an option or press its number:
+
+![Answering a question card](media/questions.gif)
+
+<sub>[Full-quality MP4](media/questions.mp4).</sub>
 
 ## Quick start
 

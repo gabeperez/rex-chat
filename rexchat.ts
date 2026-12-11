@@ -1831,7 +1831,9 @@ function draw() {
   if (`${W}x${H}` !== lastSize) { if (lastSize) { lastFrame = ""; process.stdout.write(E + "16t"); } lastSize = `${W}x${H}`; }
   const kind = preview ? "preview" : graphics() ? "gfx" : "text";
   // lastFrame = "" anywhere means "repaint everything" (resize, theme, errors, new cell size).
-  if (lastFrame === "" || kind !== lastKind) { painted = []; paintedTitle = ""; lastImg = ""; lastOverlay = ""; }
+  // lastImg starts as something no frame produces, so the first frame always clears old images,
+  // even when it has none of its own (switching to the plain look).
+  if (lastFrame === "" || kind !== lastKind) { painted = []; paintedTitle = ""; lastImg = "\0"; lastOverlay = ""; }
   lastKind = kind; lastFrame = "drawn";
   const render = () => (kind === "preview" ? drawPreview(W, H) : kind === "gfx" ? drawThreadGfx(W, H) : drawThread(W, H));
   let out = render();
