@@ -771,6 +771,43 @@ function moveTo(to: number, extend: boolean) {
   else { cur = to; anchor = null; }
   lastEdit = "";
 }
+// Markdown formatting from the keyboard. With a selection, `m` goes around it (or comes off if
+// it's already there); without one, a pair goes in with the cursor between.
+function wrapSel(m: string) {
+  syncCur();
+  const sel = fieldSel();
+  if (!sel) { setText(input.slice(0, cur) + m + m + input.slice(cur), cur + m.length); return; }
+  // Markers go around the words, not the spaces at the selection's edges ("* this*" isn't Markdown).
+  let [a, b] = sel;
+  while (a < b && /\s/.test(input[a])) a++;
+  while (b > a && /\s/.test(input[b - 1])) b--;
+  if (a === b) return;
+  if (input.slice(a - m.length, a) === m && input.slice(b, b + m.length) === m) {
+    setText(input.slice(0, a - m.length) + input.slice(a, b) + input.slice(b + m.length), b - m.length);
+    anchor = a - m.length; return;
+  }
+  setText(input.slice(0, a) + m + input.slice(a, b) + m + input.slice(b), b + m.length);
+  anchor = a + m.length;
+}
+// Cmd+K: the selection becomes a link's text (or its address, if it is one).
+function makeLink() {
+  syncCur();
+  const [a, b] = fieldSel() || [cur, cur], t = input.slice(a, b);
+  if (/^https?:\/\/\S+$/.test(t)) setText(input.slice(0, a) + "[](" + t + ")" + input.slice(b), a + 1);
+  else setText(input.slice(0, a) + "[" + t + "]()" + input.slice(b), a + t.length + 3 - (t ? 0 : 2));
+}
+// Cmd+Shift+8 and Cmd+Shift+7: the lines under the cursor or selection become a list, or stop being one.
+function makeList(numbered: boolean) {
+  syncCur();
+  const [a, b] = fieldSel() || [cur, cur];
+  const s0 = lineStart(a), e0 = lineEnd(b);
+  const lines = input.slice(s0, e0).split("\n");
+  const mark = (k: number) => (numbered ? `${k + 1}. ` : "- ");
+  const re = numbered ? /^\d+\. / : /^[-*•] /;
+  const off = lines.every((l) => re.test(l));
+  const out = lines.map((l, k) => (off ? l.replace(re, "") : mark(k) + l.replace(/^([-*•] |\d+\. )/, ""))).join("\n");
+  setText(input.slice(0, s0) + out + input.slice(e0), s0 + out.length);
+}
 // One editing key, by name ("alt+left", "super+backspace", "ctrl+w"). False: not an editing key,
 // so it goes on to the agent as before.
 function editKey(name: string): boolean {
@@ -801,12 +838,19 @@ function editKey(name: string): boolean {
       return true;
   }
   if (sup && !alt && !ctl) {
-    if (key === "a") { anchor = 0; cur = input.length; if (!input) anchor = null; return true; }
+    if (key === "a" && !sh) { anchor = 0; cur = input.length; if (!input) anchor = null; return true; }
     if (key === "z" && !sh) { const u = undos.pop(); if (u) { redos.push({ t: input, c: cur }); input = u.t; cur = u.c; anchor = null; curFor = input; lastEdit = ""; } return true; }
     if ((key === "z" && sh) || key === "y") { const r = redos.pop(); if (r) { undos.push({ t: input, c: cur }); input = r.t; cur = r.c; anchor = null; curFor = input; lastEdit = ""; } return true; }
-    if (key === "c") { if (sel) copyText(input.slice(sel[0], sel[1])); return true; }
-    if (key === "x") { if (sel) { copyText(input.slice(sel[0], sel[1])); cutRange(sel[0], sel[1], false); } return true; }
-    if (key === "v") { try { const t = Bun.spawnSync(["pbpaste"]).stdout.toString(); if (t) takePaste(t); } catch {} return true; }
+    if (key === "c" && !sh) { if (sel) copyText(input.slice(sel[0], sel[1])); return true; }
+    if (key === "x" && !sh) { if (sel) { copyText(input.slice(sel[0], sel[1])); cutRange(sel[0], sel[1], false); } return true; }
+    if (key === "v" && !sh) { try { const t = Bun.spawnSync(["pbpaste"]).stdout.toString(); if (t) takePaste(t); } catch {} return true; }
+    if (!sh && key === "b") { wrapSel("**"); return true; }
+    if (!sh && key === "i") { wrapSel("*"); return true; }
+    if (!sh && key === "e") { wrapSel("`"); return true; }
+    if (!sh && key === "k") { makeLink(); return true; }
+    if (sh && key === "x") { wrapSel("~~"); return true; }
+    if (sh && (key === "8" || key === "*")) { makeList(false); return true; }
+    if (sh && (key === "7" || key === "&")) { makeList(true); return true; }
     return false;
   }
   if (ctl && !alt && !sup && !sh) switch (key) {
@@ -837,13 +881,36 @@ function inputView(width: number, max = 5): { shown: string[]; row: number; col:
   let li = 0;
   for (let k = 0; k < lines.length; k++) if (lines[k].at <= cur) li = k;
   const start = Math.max(0, Math.min(li, lines.length - max));
-  const sel = fieldSel();
+  const sel = fieldSel(), st = fieldStyles();
   const shown = lines.slice(start, start + max).map(({ s, at }) => {
-    if (!sel || sel[1] <= at || sel[0] >= at + s.length) return s;
-    const a = Math.max(0, sel[0] - at), b = Math.min(s.length, sel[1] - at);
-    return s.slice(0, a) + "\x1b[7m" + s.slice(a, b) + "\x1b[27m" + s.slice(b);
+    // One style per character: Markdown you type shows as it will look, its markers dimmed.
+    let out = "", prev = "";
+    for (let i = 0; i < s.length; i++) {
+      const g = at + i, f = st[g] || 0, inSel = !!sel && g >= sel[0] && g < sel[1];
+      const code = (f & 1 ? "\x1b[1m" : "") + (f & 2 ? "\x1b[3m" : "") + (f & 4 ? "\x1b[9m" : "") + (f & 8 ? chipBg() : "") + (f & 16 ? fg(T.sub) : "") + (inSel ? "\x1b[7m" : "");
+      if (code !== prev) { out += "\x1b[22;23;29;27;49m" + fg(T.text) + code; prev = code; }
+      out += s[i];
+    }
+    return prev ? out + "\x1b[22;23;29;27;49m" + fg(T.text) : out;
   });
   return { shown, row: li - start, col: vis(input.slice(lines[li].at, cur)), lines: lines.slice(start, start + max) };
+}
+// Markdown styles for each character of the field: 1 bold, 2 italic, 4 struck, 8 code, 16 marker.
+function fieldStyles(): number[] {
+  return memoize(`fs|${input}`, () => {
+    const st: number[] = new Array(input.length).fill(0);
+    const mark = (m: RegExpMatchArray, open: number, close: number, f: number) => {
+      const a = m.index!, b = a + m[0].length;
+      for (let i = a; i < b; i++) st[i] |= i < a + open || i >= b - close ? 16 : f;
+    };
+    for (const m of input.matchAll(/`[^`\n]+`/g)) mark(m, 1, 1, 8);
+    const free = (m: RegExpMatchArray) => !st.slice(m.index!, m.index! + m[0].length).some((x) => x & 8);
+    for (const m of input.matchAll(/\*\*[^*\n]+\*\*|__[^_\n]+__/g)) if (free(m)) mark(m, 2, 2, 1);
+    for (const m of input.matchAll(/(?<![*\w])\*[^*\s][^*\n]*?\*(?!\*)|(?<!\w)_[^_\s][^_\n]*?_(?!\w)/g)) if (free(m)) mark(m, 1, 1, 2);
+    for (const m of input.matchAll(/~~[^~\n]+~~/g)) if (free(m)) mark(m, 2, 2, 4);
+    for (const m of input.matchAll(/^(?:[-*•] |\d+\. |> )/gm)) for (let i = m.index!; i < m.index! + m[0].length; i++) st[i] |= 16;
+    return st;
+  });
 }
 // Where the field's text sits on screen, so a click can put the cursor there.
 let fieldMap: { top: number; col: number; lines: { s: string; at: number }[] } | null = null;
