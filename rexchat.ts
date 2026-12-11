@@ -540,7 +540,7 @@ const vis = (s: string) => { let n = 0; for (const ch of s.replace(ESC_RE, "")) 
 
 // ---------- attachments ----------
 // Pasted file paths (backslash-escaped spaces allowed), file:// URLs and Claude's [Image #N] markers.
-const PATH_RE = /(?:file:\/\/)?(?:~|\/(?:Users|private|tmp|var|Volumes|home))(?:\\ |[^\s\\])+?\.[A-Za-z0-9]{1,8}(?=$|[\s,;:)\]'"])/g;
+const PATH_RE = /(?:file:\/\/)?(?:~|\/(?:Users|private|tmp|var|Volumes|home))(?:\\ |[^\s\\])+?\.[A-Za-z0-9]{1,8}(?=$|[\s,;:)\]'"`*>])/g;
 const IMAGE_EXT = /\.(png|jpe?g|gif|heic|heif|webp|bmp|tiff?|svg)$/i;
 const VIDEO_EXT = /\.(mov|mp4|m4v|webm|avi|mkv)$/i;
 type Attach = { kind: "image" | "video" | "file"; name: string; bytes?: number; path?: string };
@@ -1797,7 +1797,7 @@ const withoutPhotoPaths = (text: string): string => memoize(`np|${text}`, () =>
   text.replace(PATH_RE, (p) => {
     const f = p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME);
     return IMAGE_EXT.test(f) && existsSync(f) ? "" : p;
-  }).replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim());
+  }).replace(/``|\*\*\*\*/g, "").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim());
 // Only the newest messages are laid out: TAIL to start with, doubling when you scroll near the top
 // of what's laid out. Search lays out everything.
 const TAIL = 12;
