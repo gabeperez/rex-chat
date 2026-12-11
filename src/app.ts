@@ -33,6 +33,14 @@ const initModel = (target: string, now: number): AppModel => ({
   ed: newEditor(), fieldMap: null, fieldDrag: false, updateNote: "",
 });
 
+// Text left in the chat field goes back to the agent's input when the view ends, however it ends.
+export const returnDraftTo = (rex: { run: (args: readonly string[]) => Effect.Effect<boolean> }, target: string, m: { input: string; draftReturned: boolean }) => Effect.gen(function* () {
+  if (m.draftReturned || !m.input.trim()) return;
+  m.draftReturned = true;
+  yield* rex.run(["send-key", "-b", target, "ctrl+u"]);
+  yield* rex.run(["send", "-b", target, "--", "\x1b[200~" + m.input + "\x1b[201~"]);
+});
+
 export const runViewSession = (target: string) => Effect.scoped(Effect.gen(function* () {
   const cfg = yield* AppConfig, fs = yield* FileSystem.FileSystem, rex = yield* RexClient, prefs = yield* PrefsStore;
   const media = yield* MediaService, favs = yield* FaviconService, clip = yield* ClipboardService, catalog = yield* CommandsCatalog;
@@ -47,9 +55,11 @@ export const runViewSession = (target: string) => Effect.scoped(Effect.gen(funct
   const renderer = yield* makeRenderer(m, crashesRef, requestShutdown);
   const updater = makeUpdater(cfg.home, !!cfg.testMode, { note: (s) => { if (s !== m.updateNote) { m.updateNote = s; drawSoon(true); } }, flash: (s, ms) => setFlash(s, ms).pipe(Effect.andThen(Effect.sync(() => drawSoon(true)))) });
 
-  const returnDraft = Effect.gen(function* () { if (m.draftReturned || !m.input.trim()) return; m.draftReturned = true; yield* rex.run(["send-key", "-b", target, "ctrl+u"]); yield* rex.run(["send", "-b", target, "--", "\x1b[200~" + m.input + "\x1b[201~"]); });
+  const returnDraft = returnDraftTo(rex, target, m);
   yield* Effect.acquireRelease(
-    Effect.sync(() => { renderer.write(TERM_INIT); process.stdin.setRawMode?.(true); }),
+    // Once the pane is closed the terminal is gone and writes to it fail; that must not end the
+    // process before the draft has gone back.
+    Effect.sync(() => { process.stdout.on("error", () => {}); renderer.write(TERM_INIT); process.stdin.setRawMode?.(true); }),
     () => returnDraft.pipe(Effect.ignore, Effect.ensuring(Effect.sync(() => { process.stdin.setRawMode?.(false); renderer.write(TERM_RESTORE); }))),
   );
 

@@ -1,8 +1,21 @@
-import { Clock, Config, Context, Deferred, Duration, Effect, FileSystem, Layer, Option, Path, Queue, Ref, Stream, SubscriptionRef } from "effect";
+import { Clock, Config, Context, Deferred, Duration, Effect, FileSystem, Layer, Option, Path, Queue, Ref, Runtime, Stream, SubscriptionRef } from "effect";
 import { Base64 } from "effect/encoding";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { homedir } from "os";
 import { dropPadding, short, type ChatStyle, type Prefs, type Proc, type SlashCmd, type ThemePref } from "./parsers.ts";
+
+// Like BunRuntime.runMain, but SIGHUP interrupts too: closing the pane (Rex "block close") hangs up,
+// and without a handler the process dies on the spot, skipping the finalizer that returns your draft.
+const EXIT_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+export const runMain = Runtime.makeRunMain(({ fiber, teardown }) => {
+  let signalled = false;
+  const onSignal = () => { signalled = true; fiber.interruptUnsafe(fiber.id); };
+  fiber.addObserver((exit) => {
+    for (const s of EXIT_SIGNALS) process.removeListener(s, onSignal);
+    teardown(exit, (code) => { if (signalled || code !== 0) process.exit(code); });
+  });
+  for (const s of EXIT_SIGNALS) process.on(s, onSignal);
+});
 
 export const orElse = <A, B>(eff: Effect.Effect<A, any>, fallback: B) => eff.pipe(Effect.catch(() => Effect.succeed(fallback)));
 
