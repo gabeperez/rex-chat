@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import { Effect, FileSystem, Path, Stream } from "effect";
 import { ProtobufWriter } from "effect/protobuf";
 import { Reactivity } from "effect/reactivity";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
+import { SqliteClient } from "@effect/sql-sqlite-bun";
 import { makeAppConfig, type ProcessInspectorShape } from "../src/platform.ts";
 import { type MediaServiceShape } from "../src/assets.ts";
 import { JsonlTailer, makeAgySource, makeClaudeSource } from "../src/sources.ts";
@@ -150,9 +150,6 @@ describe("AgySource (@effect/sql-sqlite-bun + effect/protobuf)", () => {
           const dbFile = path.join(home, ".gemini", "antigravity-cli", "conversations", "conv-1.db");
           yield* fs.makeDirectory(path.dirname(dbFile), { recursive: true });
 
-          const rawDb = new Database(dbFile);
-          rawDb.run("create table steps (idx integer primary key, step_type integer, status integer, step_payload blob)");
-
           const tsInner = ProtobufWriter.make().tag(1, 0).uint64(1700000100n).finish();
           const tsOuter = ProtobufWriter.make().tag(1, 2).bytes(tsInner).finish();
           const userInner = ProtobufWriter.make().tag(2, 2).string("Refactor to Effect").finish();
@@ -166,9 +163,14 @@ describe("AgySource (@effect/sql-sqlite-bun + effect/protobuf)", () => {
             .finish();
           const agentStep = ProtobufWriter.make().tag(5, 2).bytes(tsOuter).tag(20, 2).bytes(replyBody).finish();
 
-          rawDb.query("insert into steps values (?, ?, ?, ?)").run(1, 14, 3, userStep);
-          rawDb.query("insert into steps values (?, ?, ?, ?)").run(2, 15, 3, agentStep);
-          rawDb.close();
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const sql = yield* SqliteClient.make({ filename: dbFile, create: true, readwrite: true });
+              yield* sql`create table steps (idx integer primary key, step_type integer, status integer, step_payload blob)`;
+              yield* sql`insert into steps values (${1}, ${14}, ${3}, ${userStep})`;
+              yield* sql`insert into steps values (${2}, ${15}, ${3}, ${agentStep})`;
+            }),
+          );
 
           const mockProc: ProcessInspectorShape = {
             descendants: (p) => Effect.succeed([p]),
