@@ -2852,7 +2852,8 @@ function readSuggestion(vt: string): string {
     // Typed text starts plain; a suggestion starts styled (the cursor block, then grey).
     if (!/^\x1b\[/.test(m[1].replace(/^(\x1b\[0?m)+/, ""))) return "";
     const text = m[1].replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ").trim();
-    return text.length > 1 ? text : "";
+    // Claude's empty-field placeholder (Try "how does <filepath> work?") is an example, not a suggestion.
+    return text.length > 1 && !/^Try "[^"]+"$/.test(text) ? text : "";
   }
   return "";
 }
