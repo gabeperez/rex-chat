@@ -1419,7 +1419,29 @@ function makePic(key: string, w: number, h: number, paint: (g: any, W: number, H
   pics.set(key, pc);
   return pc;
 }
+// Rex keeps a limited amount of picture memory per pane and quietly drops pictures that aren't on
+// screen when it fills. So pictures not placed for a while are freed here (and drawn again when they
+// come back), and a placement Rex answers with "image not found" sends its picture again.
+const picUsed = new Map<number, number>();
+const resent = new Map<number, number>();
+function freeIdlePics(): string {
+  const now = Date.now(), shown = new Set([...placedLast].map((k) => +k.split(":")[0]));
+  const gone = new Set<number>();
+  for (const [id, at] of picUsed) if (now - at > 45000 && !shown.has(id)) gone.add(id);
+  if (!gone.size) return "";
+  let out = "";
+  for (const id of gone) { picUsed.delete(id); picSent.delete(id); resent.delete(id); out += `\x1b_Ga=d,d=I,i=${id},q=2\x1b\\`; }
+  for (const [k, pc] of pics) if (gone.has(pc.id)) pics.delete(k);
+  return out;
+}
+function picMissing(id: number) {
+  const n = (resent.get(id) ?? 0) + 1;
+  resent.set(id, n);
+  if (n > 3 || !picSent.has(id)) return; // one Rex can't keep isn't sent forever
+  picSent.delete(id); lastFrame = "";
+}
 function sendPic(pc: Pic): string {
+  picUsed.set(pc.id, Date.now());
   if (picSent.has(pc.id)) return "";
   picSent.add(pc.id);
   let out = "";
@@ -1569,7 +1591,7 @@ function putPic(pc: Pic, screenRow: number, col: number, cols: number, rows: num
   placedNow.add(`${pc.id}:${pid}`);
   // Source crop in image pixels.
   const ih = rows * cellH * pc.sc, y = Math.round((from / rows) * ih), h = Math.round(((to - from) / rows) * ih);
-  return sendPic(pc) + `${E}${screenRow + from};${col + c0}H\x1b_Ga=p,i=${pc.id},p=${pid},x=${Math.round(c0 * cellW * pc.sc)},y=${y},w=${Math.round(cw * cellW * pc.sc)},h=${h},c=${cw},r=${to - from},C=1,z=${z},q=2\x1b\\`;
+  return sendPic(pc) + `${E}${screenRow + from};${col + c0}H\x1b_Ga=p,i=${pc.id},p=${pid},x=${Math.round(c0 * cellW * pc.sc)},y=${y},w=${Math.round(cw * cellW * pc.sc)},h=${h},c=${cw},r=${to - from},C=1,z=${z},q=1\x1b\\`;
 }
 function retirePlacements(): string {
   let out = "";
@@ -2721,10 +2743,16 @@ process.stdin.on("data", (d: Buffer) => {
       termIsLight = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2] > 0.5;
       applyTheme(); s = s.slice(osc[0].length); continue;
     }
+    const gr = s.match(/^\x1b_G([^\x1b]*)\x1b\\/);
+    if (gr) {
+      const id = gr[1].match(/(?:^|,)i=(\d+)/);
+      if (id && /ENOENT/.test(gr[1])) picMissing(+id[1]);
+      s = s.slice(gr[0].length); continue;
+    }
     const cell = s.match(/^\x1b\[6;(\d+);(\d+)t/);
     if (cell) {
       // Rex answers this at start and after every resize; only a new cell size makes pictures stale.
-      if (+cell[1] !== cellH || +cell[2] !== cellW) { cellH = +cell[1]; cellW = +cell[2]; pics.clear(); picSent.clear(); lastFrame = ""; }
+      if (+cell[1] !== cellH || +cell[2] !== cellW) { cellH = +cell[1]; cellW = +cell[2]; pics.clear(); picSent.clear(); picUsed.clear(); lastFrame = ""; }
       s = s.slice(cell[0].length); continue;
     }
     // Focus reports: notifications only go out while you're looking at another tab.
@@ -3380,8 +3408,10 @@ function refreshStatus() {
   }).catch(() => {});
 }
 
+let freedAt = 0;
 function loop() {
   tick++;
+  if (Date.now() - freedAt > 15000) { freedAt = Date.now(); const f = freeIdlePics(); if (f) process.stdout.write(f); }
   refreshTitle();
   refreshStatus();
   try {
