@@ -1,0 +1,650 @@
+// The chat view: which agent the pane runs, sending your messages, keys and clicks, the agent's
+// questions and modes read off its screen, and the main loop. rexchat.ts runs dump() or startView().
+import { existsSync, readFileSync, statSync, mkdirSync, watch } from "fs";
+import { join } from "path";
+import { slashMatches } from "./commands.ts";
+import { anchor, clickField, cur, editKey, fieldSel, insertText, lineMove, setAnchor, syncCur } from "./editor.ts";
+import { CLEAR_IMAGES, FOUND, SELECT, cellH, cellW, fillRect, picSent, pics, setCellSize, stackFront } from "./gfx.ts";
+import type { Img } from "./gfx.ts";
+import { FWD, KEY_END, SUBMIT, csiKey, csiName, keyName } from "./keys.ts";
+import { agentDraft, agyError, agyModel, codexError, dropPadding, modeLabel, parseArrowMenu, parsePrompt, parseRewind, plainText, readAgyFoot, readFoot, readSuggestion } from "./parsers.ts";
+import type { Foot, Prompt } from "./parsers.ts";
+import { draw, hits, lastPhotos, rowActs, rowMsg, screenCells, splitMemo, stackHits, threadRows } from "./render.ts";
+import { foreground, kindOf, outOf, rexErr, rexRun, rexSeq } from "./rex.ts";
+import type { Proc } from "./rex.ts";
+import { AgySource, ClaudeSource, CodexSource, keepCopy, short } from "./sources.ts";
+import { HOME, REX, S, TEST, target } from "./state.ts";
+import type { Msg, State } from "./state.ts";
+import { C, E, ESC_RE, IMAGE_EXT, PATH_RE, VIDEO_EXT, chips, links, prose, splitAttachments } from "./text.ts";
+import type { Attach } from "./text.ts";
+import { DARK, STYLE_FILE, T, THEME_FILE, THINK_FILE, applyTheme, chatStyle, fg, setStyle, setTermIsLight, setTheme, setThinking, setWelcomed, showThinking, themePref, welcomed } from "./theme.ts";
+import { checkUpdate, setAutoUpdate } from "./updates.ts";
+
+export let source: ClaudeSource | CodexSource | AgySource | null = null;
+export let pending: { text: string; at: number }[] = [];
+// A message sent while the agent works waits in its queue until the turn ends, so it stays here,
+// marked queued, until a message of yours with its text reaches the transcript. It's dropped if the
+// agent has sat idle for 15 s without it arriving, or after 10 minutes.
+export let idleSince = 0;
+export const snip = (t: string) => t.replace(PATH_RE, "").replace(/\s+/g, " ").trim().slice(0, 30);
+export function prunePending(msgs: Msg[]) {
+  if (state.working) idleSince = 0; else if (!idleSince) idleSince = Date.now();
+  pending = pending.filter((p) => {
+    const sn = snip(p.text);
+    const landed = msgs.some((m) => m.role === "user" && (m.at ?? 0) >= p.at - 5000 && (!sn || m.text.replace(/\s+/g, " ").includes(sn)));
+    const gone = idleSince && Date.now() - idleSince > 15000 && Date.now() - p.at > 15000;
+    return !landed && !gone && Date.now() - p.at < 600000;
+  });
+}
+// Files pasted into the input, held apart from the typed text so typing can't disturb them.
+export let attached: Attach[] & { path?: string }[] = [] as any;
+export let sourcePid = 0, lastProc = 0;
+export let state: State = { agent: "agent", msgs: [], working: false, since: null, steps: 0, note: "" };
+export const spin = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"; export let tick = 0;
+
+// Which agent runs in the pane. The first look waits for the answer; re-checks every 3 s run in the
+// background so the screen never stalls on them.
+export let procBusy = false;
+export let targetMissing = 0;
+// Rex is asked about the agent pane quickly only while something is going on: the agent working,
+// a question on screen, or you typing. A quiet chat checks a few times less often.
+export let lastInputAt = Date.now();
+export const busy = () => state.working || !!prompt || cycling || Date.now() - lastInputAt < 10000;
+export function refreshSource() {
+  if (!source) {
+    if (Date.now() - lastProc < 1000) return;
+    lastProc = Date.now();
+    const p = foreground(target);
+    // The agent pane was closed: a view with nothing to show would poll Rex forever, so it ends
+    // (and Rex closes its pane).
+    if (!p && /not found/i.test(rexErr)) { if (++targetMissing >= 5 && !TEST) bye(); } else targetMissing = 0;
+    applyProc(p); return;
+  }
+  if (procBusy || Date.now() - lastProc < (busy() ? 3000 : 8000)) return;
+  lastProc = Date.now(); procBusy = true;
+  outOf([REX, "block", "call", "-b", target, "process"]).then((t) => {
+    let f: any = null; try { f = JSON.parse(t).foreground; } catch {}
+    applyProc(f?.pid ? { pid: f.pid, name: f.name || "", argv0: f.argv0 || "", path: f.path || "", script: f.script || "", cwd: f.cwd || "" } : null);
+  }).finally(() => { procBusy = false; });
+}
+export function applyProc(p: Proc | null) {
+  if (!p) { source = null; state.note = "can't read the agent pane"; return; }
+  const k = kindOf(p);
+  if (!k) { source = null; sourcePid = 0; state = { ...state, msgs: [], working: false, note: `no Claude, Codex or Antigravity running here (found ${p.argv0 || p.name})` }; return; }
+  if (p.pid === sourcePid && source) return;
+  sourcePid = p.pid;
+  source = k === "claude" ? new ClaudeSource(p.pid) : k === "codex" ? new CodexSource(p.pid, p.cwd) : new AgySource(p.pid);
+}
+// Full-screen preview of a message's photos; ← → or a tap on either side pages through them.
+export let preview: { imgs: Img[]; idx: number } | null = null;
+export function send(text: string, submit = "enter") {
+  if (!text.trim() && !attached.length) return;
+  if (!attached.length && /^\/(code|terminal|exit-chat)$/.test(text.trim())) return quit();
+  const th = text.trim().match(/^\/(light|dark|auto)$/);
+  if (!attached.length && th) { setTheme(th[1] as any); S.flash = `Appearance: ${th[1]}`; S.flashUntil = Date.now() + 2500; return; }
+  const thk = text.trim().match(/^\/thinking(?:\s+(on|off))?$/);
+  if (!attached.length && thk) { setThinking(thk[1] ? thk[1] === "on" : !showThinking); return; }
+  const md = text.trim().match(/^\/mode(?:\s+(\S+))?$/);
+  if (!attached.length && md) { cycleMode((md[1] || "").toLowerCase()); return; }
+  if (!attached.length && text.trim() === "/welcome") { setWelcomed(!welcomed); return; }
+  const up = text.trim().match(/^\/update(?:\s+(on|off))?$/);
+  if (!attached.length && up) { if (up[1]) setAutoUpdate(up[1] === "on"); else checkUpdate(true); return; }
+  if (!attached.length && text.trim() === "/tasks") { S.tasksOpen = !(S.tasksOpen ?? (process.stdout.columns || 80) >= 70); return; }
+  const sty = text.trim().match(/^\/(plain|imessage)$/);
+  if (!attached.length && sty) { setStyle(sty[1] as any); S.flash = sty[1] === "plain" ? "Plain look" : "iMessage look"; S.flashUntil = Date.now() + 2500; return; }
+  if (!welcomed) setWelcomed(true);
+  // Attachments go first as escaped paths, the way a terminal drop would type them.
+  const paths = attached.map((f) => (f.path || "").replace(/ /g, "\\ ")).filter(Boolean);
+  let full = [...paths, text.trim()].filter(Boolean).join(" ");
+  // Several lines go over as one paste so the agent doesn't take each newline as Enter.
+  if (full.includes("\n")) full = "\x1b[200~" + full + "\x1b[201~";
+  attached = [] as any;
+  // Clear anything left in the agent's own input (an interrupted message comes back there).
+  // The message shows at once; typing it into the agent happens in the background.
+  // Codex treats an Enter that lands right after pasted text as part of the paste; give it a beat.
+  const item = { text: full.replace(/\x1b\[20[01]~/g, ""), at: Date.now() };
+  // /rewind only opens Claude's picker; it never becomes a message.
+  if (full.trim() !== "/rewind") pending.push(item);
+  rexSeq([["send-key", "-b", target, "ctrl+u"], ["send", "-b", target, "--", full], 350, ["send-key", "-b", target, submit]]).then((ok) => {
+    if (ok) return;
+    pending = pending.filter((x) => x !== item);
+    if (!S.input) S.input = text;
+    S.flash = "Couldn't send to the agent pane"; S.flashUntil = Date.now() + 4000; S.lastFrame = ""; draw();
+  });
+  S.scroll = 0;
+}
+
+export const stripPath = (p: string) => p.replace(/^['"]|['"]$/g, "").replace(/^file:\/\//, "").replace(/\\ /g, " ");
+export const isFilePath = (p: string) => { try { return statSync(stripPath(p).replace(/^~/, HOME)).isFile(); } catch { return false; } };
+// A file path dropped or typed into the field (Rex types drops rather than pasting) becomes an attachment.
+export function absorbPaths() {
+  if (!/[~\/]/.test(S.input)) return;
+  const before = S.input;
+  S.input = S.input.replace(PATH_RE, (m) => (isFilePath(m) ? (addAttach(m), "") : m));
+  if (S.input !== before) S.input = S.input.replace(/[ \t]{2,}/g, " ").replace(/^ +/, "");
+}
+export function addAttach(p: string) {
+  const orig = stripPath(p).replace(/^~/, HOME); const name = orig.split("/").pop() || orig;
+  const path = keepCopy(orig);
+  let bytes: number | undefined; try { bytes = statSync(path).size; } catch {}
+  (attached as Attach[]).push({ kind: IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : "file", name, bytes, path });
+}
+// Pasted text that names existing files becomes attachments; the rest stays as typed text.
+export function takePaste(raw: string) {
+  const norm = raw.replace(/\r\n?/g, "\n");
+  const isFile = isFilePath;
+  const add = addAttach;
+  if (isFile(norm.trim())) { add(norm.trim()); return; }  // one path, spaces unescaped
+  // Line by line, so pasted text keeps its line breaks; file paths inside become attachments.
+  const kept = norm.split("\n").map((line) => {
+    if (!/[~\/]/.test(line)) return line;
+    let rest = "";
+    for (const tok of line.split(/(?<!\\) +/)) {        // split on unescaped spaces
+      if (tok && isFile(tok)) add(tok); else rest += (rest ? " " : "") + tok;
+    }
+    return rest.replace(PATH_RE, (m) => (isFile(m) ? (add(m), " ") : m)).replace(/ {2,}/g, " ");
+  });
+  const rest = kept.join("\n").replace(/^\n+|\n+$/g, "");
+  if (!rest.trim()) return;
+  syncCur();
+  const before = S.input.slice(0, fieldSel()?.[0] ?? cur);
+  insertText((before && !/\s$/.test(before) && !rest.startsWith("\n") ? " " : "") + rest);
+}
+
+// Swap the agent back into this pane's place; the action closes this pane.
+export function quit() {
+  returnDraft();
+  // Leaving goes through its own action, which only ever puts the agent back.
+  if (!rexRun(["do", "chat_mode_exit", "-s", target, "--args", JSON.stringify({ agent: target })])) rexRun(["focus", target]);
+  bye();
+}
+export async function takeDraft() {
+  if (TEST) return;
+  const d = agentDraft(dropPadding(await outOf([REX, "capture", "-b", target, "--format", "vt", "--trim"])));
+  if (!d.text || S.input) return;
+  S.input = d.text; S.lastFrame = ""; draw();
+  // A queued message brought back to edit is no longer queued.
+  pending = pending.filter((p) => p.text.trim() !== d.text.trim());
+  const keys: string[][] = [];
+  for (let k = 0; k < d.lines; k++) { keys.push(["send-key", "-b", target, "ctrl+u"]); if (k < d.lines - 1) keys.push(["send-key", "-b", target, "backspace"]); }
+  rexSeq(keys);
+}
+export let draftReturned = false;
+export function returnDraft() {
+  if (draftReturned || !S.input.trim() || !target) return;
+  draftReturned = true;
+  rexRun(["send-key", "-b", target, "ctrl+u"]);
+  rexRun(["send", "-b", target, "--", "\x1b[200~" + S.input + "\x1b[201~"]);
+}
+export function bye() {
+  returnDraft();
+  process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + E + "<u" + E + "?2004l" + E + "?1004l" + E + "?1002l" + E + "?1000l" + E + "?1006l" + E + "?1049l" + E + "?25h");
+  process.exit(0);
+}
+// dump: print what was parsed from the agent pane, without drawing.
+export async function dump() {
+  refreshSource();
+  // Antigravity looks up its conversation in the background; wait for it here.
+  if (source instanceof AgySource) source.found = await source.find();
+  if (source) state = source.poll();
+  console.log(JSON.stringify({ ...state, msgs: state.msgs.length, last: state.msgs.slice(-3).map((m) => ({ role: m.role, text: prose(m.text).join("\n").replace(ESC_RE, "").slice(0, 300) })) }, null, 1));
+  process.exit(0);
+}
+export function forwardKey(name: string) {
+  if (!name || !target) return;
+  if (process.env.REXCHAT_DEBUG) try { require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `forward ${name}\n`); } catch {}
+  rexSeq([["send-key", "-b", target, name]]).then(() => setTimeout(() => { lastCap = 0; pollPrompt(); }, 150));
+}
+// Up and Down with an empty field act as in the agent's own input: Up brings back a queued
+// message to edit, or the last one sent. Pressed again, it walks back through what you sent.
+export let histAt = -1, histText = "";
+export function historyKey(dir: "up" | "down") {
+  const mine = state.msgs.filter((m) => m.role === "user").map((m) => splitMemo(m.text).text.trim()).filter(Boolean);
+  if (!S.input || (histAt < 0 && dir === "up" && S.input === histText)) {
+    if (dir === "down") { S.scroll = Math.max(0, S.scroll - 1); return; }
+    if (!S.input) {
+      histAt = -1;
+      // The agent can take a moment to fill its input; look a few times.
+      rexSeq([["send-key", "-b", target, "up"]]).then(async () => {
+        for (const ms of [150, 300, 500, 800]) { await Bun.sleep(ms); await takeDraft(); if (S.input) break; }
+        histText = S.input;
+      });
+      return;
+    }
+  }
+  if (S.input !== histText && histAt < 0) { S.scroll = Math.max(0, S.scroll + (dir === "up" ? 1 : -1)); return; }
+  // Walking: the field holds what an earlier Up or Down put there.
+  let i = histAt < 0 ? mine.lastIndexOf(S.input) : histAt;
+  if (i < 0) i = mine.length;
+  i = dir === "up" ? Math.max(0, i - 1) : i + 1;
+  if (i >= mine.length) { histAt = -1; S.input = histText = ""; return; }
+  histAt = i; S.input = histText = mine[i];
+}
+// Every open chat view follows the thinking, look and appearance settings, so a change made in
+// one view shows in the others at once. Watching the folder costs nothing while nothing changes.
+export function syncPrefs() {
+  const read = (f: string) => { try { return readFileSync(f, "utf8").trim(); } catch { return ""; } };
+  const th = read(THINK_FILE) === "on";
+  if (th !== showThinking) setThinking(th, false);
+  const st = read(STYLE_FILE) === "imessage" ? "imessage" : "plain";
+  if (st !== chatStyle) setStyle(st, false);
+  const tp = read(THEME_FILE);
+  const want = tp === "light" || tp === "dark" ? tp : "auto";
+  if (want !== themePref) setTheme(want, false);
+  if (S.lastFrame === "") draw();
+}
+export const PAGE = () => Math.max(1, (process.stdout.rows || 24) - 8);
+export function startView() {
+  process.stdout.write(E + "?1049h" + E + "2J" + E + "?1002h" + E + "?1006h" + E + "?1004h" + E + "?2004h" + E + ">1u" + "\x1b]11;?\x07" + E + "16t");
+  process.stdin.setRawMode?.(true);
+  try {
+    const dir = join(HOME, ".config", "rex-chat");
+    mkdirSync(dir, { recursive: true });
+    let t: ReturnType<typeof setTimeout> | undefined;
+    watch(dir, () => { clearTimeout(t); t = setTimeout(syncPrefs, 80); });
+  } catch {}
+  // A few seconds after opening, then now and then while it stays open (the check itself runs at most daily).
+  setTimeout(() => { checkUpdate(); }, 5000);
+  setInterval(() => { checkUpdate(); }, 6 * 3600e3);
+  process.stdin.resume();
+  // Input can arrive batched (typed text plus Enter in one read), so walk it key by key.
+  process.stdin.on("data", (d: Buffer) => {
+    lastInputAt = Date.now();
+    let s = d.toString("utf8");
+    // With the kitty keyboard protocol on, some keys arrive as CSI <code>;<mods> u. Turn them back
+    // into the plain bytes the rest of this handler understands; Shift+Enter becomes Esc+Enter.
+    s = s.replace(/\x1b\[(\d+)(?::\d+)*(?:;(\d+)(?::\d+)?)?u/g, (_m, c, m) => {
+      const code = +c, mods = Math.max(0, (+m || 1) - 1) & 15;
+      if (code === 13) return !mods ? "\r" : mods & 12 ? SUBMIT + keyName(mods, "enter") + KEY_END : "\x1b\r";
+      if (code === 27) return mods ? FWD + keyName(mods, "escape") + KEY_END : "\x1b";
+      if (code === 9) return !mods ? "\t" : mods === 1 ? "\x1b[Z" : FWD + keyName(mods, "tab") + KEY_END;
+      if (code === 127) return !mods ? "\x7f" : FWD + keyName(mods, "backspace") + KEY_END;
+      if (mods === 4 && code >= 97 && code <= 122) return String.fromCharCode(code - 96); // Ctrl+letter
+      if (mods & 14 && code >= 32 && code < 0xe000) return FWD + keyName(mods, code === 32 ? "space" : String.fromCodePoint(code).toLowerCase()) + KEY_END;
+      return String.fromCodePoint(code);
+    });
+    const escape = () => {
+      if (preview) { preview = null; return true; }
+      if (searchMode) { searchMode = false; search.q = ""; return true; }
+      if (/^\/\S*$/.test(S.input)) { S.input = ""; return true; }
+      return false;
+    };
+    if (s === "\x1b" || s === "\x1b\x1b") { if (escape()) { draw(); return; } return quit(); }
+    while (s.length) {
+      const fk = s.match(/^([\uE000\uE002])([^\uE001]*)\uE001/);
+      if (fk) {
+        s = s.slice(fk[0].length);
+        // Ctrl+Enter and the like: send what's in the field with that key instead of Enter.
+        if (fk[1] === SUBMIT && S.input.trim()) { const t = S.input; S.input = ""; send(t, fk[2]); }
+        else if (!editKey(fk[2])) forwardKey(fk[2]);
+        continue;
+      }
+      const paste = s.match(/^\x1b\[200~([\s\S]*?)(\x1b\[201~|$)/);
+      if (paste) { takePaste(paste[1]); s = s.slice(paste[0].length); continue; }
+      const osc = s.match(/^\x1b\]11;rgb:([0-9a-f]+)\/([0-9a-f]+)\/([0-9a-f]+)(\x07|\x1b\\)/i);
+      if (osc) {
+        const v = osc.slice(1, 4).map((h) => parseInt(h, 16) / (16 ** h.length - 1));
+        setTermIsLight(0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2] > 0.5);
+        applyTheme(); s = s.slice(osc[0].length); continue;
+      }
+      const cell = s.match(/^\x1b\[6;(\d+);(\d+)t/);
+      if (cell) {
+        // Rex answers this at start and after every resize; only a new cell size makes pictures stale.
+        if (+cell[1] !== cellH || +cell[2] !== cellW) { setCellSize(+cell[2], +cell[1]); pics.clear(); picSent.clear(); S.lastFrame = ""; }
+        s = s.slice(cell[0].length); continue;
+      }
+      // Focus reports: notifications only go out while you're looking at another tab.
+      if (s.startsWith("\x1b[I") || s.startsWith("\x1b[O")) { focused = s[2] === "I"; s = s.slice(3); continue; }
+      const mouse = s.match(/^\x1b\[<(\d+);(\d+);(\d+)([Mm])/);
+      if (mouse) { onMouse(+mouse[1], +mouse[2], +mouse[3], mouse[4] === "M"); s = s.slice(mouse[0].length); continue; }
+      const seq = s.match(/^\x1b\[[0-9;]*[~A-Za-z]/);
+      if (seq) {
+        const k = seq[0];
+        if (k === "\x1b[Z" && !preview) { cycleMode(); s = s.slice(k.length); continue; }
+        if (preview) {
+          if (k === "\x1b[D") preview.idx = (preview.idx + preview.imgs.length - 1) % preview.imgs.length;
+          else if (k === "\x1b[C") preview.idx = (preview.idx + 1) % preview.imgs.length;
+        } else if ((k === "\x1b[A" || k === "\x1b[B") && slashMatches().length) {
+          const n = slashMatches().length;
+          S.menuSel = (S.menuSel + (k === "\x1b[A" ? n - 1 : 1)) % n;
+        } else if (!searchMode && (k === "\x1b[A" || k === "\x1b[B") && S.input.includes("\n") && lineMove(k === "\x1b[A" ? -1 : 1, false)) {
+          // Up and Down move between the lines of a message of several lines.
+        } else if (!searchMode && editKey(csiName(k))) {
+          // An editing key: arrows, Home and End, Delete, with or without Shift, Option or Cmd.
+        } else if (k === "\x1b[5~") S.scroll += PAGE();
+        else if (k === "\x1b[6~") S.scroll = Math.max(0, S.scroll - PAGE());
+        else if ((k === "\x1b[A" || k === "\x1b[B") && !searchMode) historyKey(k === "\x1b[A" ? "up" : "down");
+        else if (k === "\x1b[A") S.scroll += 1;
+        else if (k === "\x1b[B") S.scroll = Math.max(0, S.scroll - 1);
+        else { const n = csiKey(k); if (n && !searchMode) forwardKey(n); }
+        s = s.slice(k.length); continue;
+      }
+      // Shift+Enter (and Option+Enter, Ctrl+J) start a new line. Terminals spell it several ways;
+      // the Esc+Enter form must be caught here or the bare Esc would leave chat mode.
+      const nl = s.match(/^(\x1b\r|\x1b\n|\x1b\[13;\d+u|\x1b\[27;\d+;13~|\n)/);
+      if (nl && !preview) { insertText("\n"); s = s.slice(nl[0].length); continue; }
+      const ch = [...s][0]; s = s.slice(ch.length);
+      // A lone Esc leaves; an escape sequence we don't know is dropped rather than read as Esc.
+      if (ch === "\x1b" && /^[^\[O\x1b]/.test(s)) { const c2 = [...s][0]; s = s.slice(c2.length); const n = keyName(2, c2 === "\x7f" || c2 === "\b" ? "backspace" : c2 < " " ? String.fromCharCode(c2.charCodeAt(0) + 96) : c2.toLowerCase()); if (!editKey(n)) forwardKey(n); continue; }
+      if (ch === "\x1b") { if (s.length) { s = s.replace(/^[[O]?[^A-Za-z~]*[A-Za-z~]?/, ""); continue; } if (escape()) continue; return quit(); }
+      if (preview) { if (ch === "\r" || ch === "q" || ch === " ") preview = null; continue; }
+      if (ch === "\x0f") { if (lastPhotos.length) preview = { imgs: lastPhotos, idx: 0 }; continue; }
+      if (ch === "\x06") { searchMode = !searchMode; search.q = ""; search.idx = 0; continue; }
+      if (ch === "\x14") { setThinking(!showThinking); continue; }
+      if (searchMode) {
+        if (ch === "\r") { search.idx++; search.jump = true; }
+        else if (ch === "\x7f" || ch === "\b") { search.q = [...search.q].slice(0, -1).join(""); search.idx = 0; search.jump = true; }
+        else if (ch === "\x03") { searchMode = false; search.q = ""; }
+        else if (ch >= " ") { search.q += ch; search.idx = 0; search.jump = true; }
+        continue;
+      }
+      // A prompt is waiting and the field is empty: its number picks that option.
+      if (prompt && !S.input && /^[1-9]$/.test(ch) && +ch <= prompt.options.length) { choosePrompt(+ch - 1); continue; }
+      const menu = slashMatches();
+      if (menu.length && ch === "\t") { S.input = menu[S.menuSel].name + " "; S.menuSel = 0; continue; }
+      if (ch === "\t" && !S.input && suggestion && !state.working) { S.input = suggestion; continue; }
+      if (ch === "\x03") { if (S.input) S.input = ""; else if (state.working) stopAgent(); else { S.flash = "Nothing to stop · Esc leaves chat mode"; S.flashUntil = Date.now() + 2000; } }
+      else if (ch === "\r") {
+        // In the slash menu, Enter sends the highlighted command unless you already typed one exactly.
+        if (menu.length && !menu.some((c) => c.name === S.input)) S.input = menu[S.menuSel].name;
+        S.menuSel = 0;
+        const t = S.input; S.input = ""; send(t);
+      }
+      else if (ch === "\x7f" || ch === "\b") { if (S.input) editKey("backspace"); else attached.pop(); }
+      else if (ch === "\x1f") editKey("super+z"); // Ctrl+_ (Ctrl+/), the shell's undo
+      else if (ch >= " ") insertText(ch, ch === " " ? "space" : "type");
+      else if (ch < " " && ch !== "\t") { const n = "ctrl+" + String.fromCharCode(ch.charCodeAt(0) + 96); if (!editKey(n)) forwardKey(n); }
+    }
+    absorbPaths();
+    draw();
+  });
+  process.stdout.on("resize", () => { S.lastFrame = ""; process.stdout.write(E + "16t"); draw(); });
+  process.on("SIGTERM", bye);
+  process.on("SIGHUP", bye);
+  setInterval(() => { crashes = 0; }, 10000);
+  process.on("uncaughtException", survive);
+  process.on("unhandledRejection", survive);
+  takeDraft().catch(() => {});
+  loop();
+  setInterval(loop, 400);
+}
+// Trackpads and phones send a burst of scroll events per swipe; page once per burst.
+export let lastSwipe = 0;
+// One swipe sends a burst of scroll events (momentum included); only the first of a burst acts,
+// so a swipe moves one photo, and a swipe that closes the viewer doesn't then scroll the thread.
+export let wheelAt = 0, wheelSwallow = false;
+export function wheelBurstStart(): boolean {
+  const now = Date.now(), fresh = now - wheelAt > 400;
+  wheelAt = now;
+  if (fresh) wheelSwallow = false;
+  return fresh;
+}
+export function swipePage(fwd: boolean, vertical: boolean) {
+  if (!preview || !wheelBurstStart()) return;
+  const n = preview.imgs.length;
+  // Swiping down on the first (or only) photo closes, like dismissing a photo on iPhone.
+  if (vertical && !fwd && (preview.idx === 0 || n === 1)) { preview = null; wheelSwallow = true; return; }
+  if (n === 1) { if (vertical) { preview = null; wheelSwallow = true; } return; }
+  preview.idx = (preview.idx + (fwd ? 1 : n - 1)) % n;
+}
+export let prompt: Prompt | null = null, promptHold = 0, capBusy = false, lastCap = 0;
+export let foot: Foot = { mode: "", extras: [], ctx: "", compacting: false };
+// Shift+Tab, as in Claude Code: the next mode. "/mode plan" presses it until that mode is on.
+export let cycling = false;
+export async function cycleMode(want = "") {
+  const agy = state.agent === "Antigravity";
+  if (state.agent !== "Claude" && !agy) { forwardKey("shift+tab"); return; }
+  if (cycling || TEST) return;
+  cycling = true;
+  try {
+    for (let k = 0; k < 6; k++) {
+      if (!(await rexSeq([["send-key", "-b", target, "shift+tab"]]))) break;
+      await Bun.sleep(300);
+      const sc = dropPadding(plainText(await outOf([REX, "capture", "-b", target, "--trim"])));
+      const f = agy ? readAgyFoot(sc) : readFoot(sc);
+      if (f.mode) foot = { ...foot, mode: f.mode, extras: f.extras };
+      if (prompt || !want || foot.mode.startsWith(want)) break;
+    }
+  } finally { cycling = false; }
+  if (!prompt) { S.flash = foot.mode ? `Mode: ${agy ? foot.mode : modeLabel(foot.mode).replace(/^\S+ /, "")}` : "Mode changed"; S.flashUntil = Date.now() + 2500; }
+  S.lastFrame = ""; draw();
+}
+export let suggestion = "";
+export let agentError = "";
+export function pollPrompt() {
+  if (capBusy || Date.now() - lastCap < (busy() ? 900 : 2500) || !target) return;
+  capBusy = true; lastCap = Date.now();
+  const pr = Bun.spawn([REX, "capture", "-b", target, "--format", "vt", "--trim"], { stdout: "pipe", stderr: "ignore" });
+  new Response(pr.stdout).text().then((raw) => {
+    const vt = dropPadding(raw);
+    const t = plainText(vt);
+    // Codex shows a failed request ("■ …") on screen only; it never reaches the transcript.
+    const err = state.agent === "Codex" ? codexError(t) : state.agent === "Antigravity" ? agyError(t) : "";
+    if (err !== agentError) { agentError = err; S.lastFrame = ""; draw(); }
+    const sg = readSuggestion(vt);
+    if (sg !== suggestion) { suggestion = sg; S.lastFrame = ""; }
+    if (state.agent === "Antigravity") {
+      const m0 = agyModel, f = readAgyFoot(t);
+      if (f.mode && (f.mode !== foot.mode || agyModel !== m0)) { foot = { ...foot, mode: f.mode }; S.lastFrame = ""; }
+    }
+    if (state.agent === "Claude") {
+      const f = readFoot(t);
+      const nf = { mode: f.mode || foot.mode, extras: f.mode ? f.extras : foot.extras, ctx: f.ctx, compacting: f.compacting };
+      if (JSON.stringify(nf) !== JSON.stringify(foot)) { foot = nf; S.lastFrame = ""; }
+    }
+    const np = Date.now() < promptHold ? null : parsePrompt(t) ?? (state.agent === "Claude" ? parseRewind(t) ?? parseArrowMenu(t) : state.agent === "Antigravity" ? parseArrowMenu(t) : null);
+    if (JSON.stringify(np) !== JSON.stringify(prompt)) {
+      if (np && !prompt) notify(`${state.agent} needs you`, np.question[0] || np.options.map((o) => o.label).join(" / "));
+      prompt = np; S.lastFrame = ""; draw();
+    }
+  }).catch(() => {}).finally(() => { capBusy = false; });
+}
+// Move the agent's highlighted option to the chosen one with arrow keys, then press Enter:
+// that works the same in Claude Code and Codex menus.
+export let rewindPick = "";
+export function choosePrompt(k: number) {
+  if (!prompt) return;
+  const o = prompt.options[k];
+  if (prompt.kind === "rewind") rewindPick = o.label === "(current)" ? "" : o.label;
+  else if (rewindPick && /^Restore.*conversation/.test(o.label)) {
+    // The thread goes back with Claude: the chosen message and everything after it leave, and the
+    // message comes back to the field (Claude puts it in its own input; it's taken from there).
+    const q = rewindPick.replace(/…$/, "").trim().slice(0, 40);
+    const i = state.msgs.map((m) => m.role === "user" && m.text.replace(/\s+/g, " ").trim().startsWith(q)).lastIndexOf(true);
+    if (i >= 0 && source instanceof ClaudeSource) source.rewindTo(i);
+    rewindPick = "";
+    setTimeout(() => { takeDraft(); }, 900);
+  } else if (rewindPick && /Never mind|Summarize|^Restore code$/.test(o.label)) rewindPick = "";
+  const d = k - prompt.cur;
+  rexSeq([...Array(Math.abs(d)).fill(d > 0 ? "down" : "up"), "enter"].map((key) => ["send-key", "-b", target, key]));
+  S.flash = `Chose: ${short(prompt.options[k].label, 50)}`; S.flashUntil = Date.now() + 2000;
+  prompt = null; promptHold = Date.now() + 1200; S.lastFrame = "";
+}
+export function stopAgent() {
+  // The agent puts the interrupted message back in its own input; bring it back here instead.
+  rexSeq([["send-key", "-b", target, "escape"], 300, ["send-key", "-b", target, "ctrl+u"]]);
+  const mine = [...state.msgs].reverse().find((m) => m.role === "user");
+  if (!S.input && mine && state.since && (mine.at ?? 0) >= state.since - 2000) S.input = splitAttachments(mine.text).text;
+  S.flash = "Stopped"; S.flashUntil = Date.now() + 2000;
+}
+
+// ----- search -----
+export let searchMode = false;
+export const search = { q: "", idx: 0, count: 0, jump: false };
+
+// ----- notifications while you're in another tab -----
+export let focused = true, wasWorking = false;
+export function notify(title: string, body: string) {
+  if (focused) return;
+  const b = short(body.replace(ESC_RE, ""), 120).replace(/[\x00-\x1f;]/g, " ");
+  process.stdout.write(`\x1b]9;${title}: ${b}\x07\x1b]777;notify;${title};${b}\x07`);
+}
+
+export type Sel = { ax: number; ay: number; bx: number; by: number };
+export let sel: Sel | null = null;
+export let drag: { x: number; y: number; moved: boolean } | null = null;
+export let lastClick = { at: 0, x: 0, y: 0 };
+export function selRange(s: Sel) {
+  const a = s.ay < s.by || (s.ay === s.by && s.ax <= s.bx);
+  return a ? { x0: s.ax, y0: s.ay, x1: s.bx, y1: s.by } : { x0: s.bx, y0: s.by, x1: s.ax, y1: s.ay };
+}
+export function selText(s: Sel): string {
+  const { x0, y0, x1, y1 } = selRange(s);
+  const lines: string[] = [];
+  for (let y = y0; y <= y1; y++) {
+    const cells = screenCells[y - 1] || [];
+    const a = y === y0 ? x0 - 1 : 0, b = y === y1 ? x1 : cells.length;
+    lines.push(cells.slice(a, b).join("").replace(/\s+$/, ""));
+  }
+  // Rows after the first carry the bubble's indent; drop the indent they share.
+  const rest = lines.slice(1).filter((l) => l.trim());
+  const ind = rest.length ? Math.min(...rest.map((l) => l.match(/^ */)![0].length)) : 0;
+  return [lines[0].trimStart(), ...lines.slice(1).map((l) => l.slice(ind))].join("\n").replace(/\n+$/, "");
+}
+export function searchOverlay(): string {
+  if (!searchMode || !search.q || preview) return "";
+  const q = search.q.toLowerCase();
+  let out = "";
+  for (let y = threadRows[0]; y <= threadRows[1]; y++) {
+    const cells = screenCells[y - 1]; if (!cells) continue;
+    const row = cells.map((c) => (c === "" ? "\u0001" : c)).join("").toLowerCase();
+    for (let i = row.indexOf(q); i >= 0; i = row.indexOf(q, i + q.length))
+      out += fillRect(FOUND(), y, i + 1, q.length) + `${E}${y};${i + 1}H\x1b[48;2;255;214;10m\x1b[38;2;0;0;0m${cells.slice(i, i + q.length).join("")}${C.reset}`;
+  }
+  return out;
+}
+export function selectionOverlay(): string {
+  if (!sel || preview) return searchOverlay();
+  const { x0, y0, x1, y1 } = selRange(sel);
+  const hi = T === DARK ? "48;2;38;79;140" : "48;2;179;215;255";
+  let out = "";
+  for (let y = y0; y <= y1; y++) {
+    const cells = screenCells[y - 1] || [];
+    const a = y === y0 ? x0 : 1, b = Math.min(y === y1 ? x1 : cells.length, cells.length);
+    if (b < a) continue;
+    out += fillRect(SELECT(), y, a, b - a + 1) + `${E}${y};${a}H\x1b[${hi}m${fg(T.text)}${cells.slice(a - 1, b).map((c) => c || "").join("")}${C.reset}`;
+  }
+  return out + searchOverlay() + `${E}?25l`;
+}
+export function copyText(t: string) {
+  t = t.replace(/\u00a0/g, " "); // link icon slots
+  if (!t) return;
+  // OSC 52 reaches the clipboard of whichever device is showing the pane (phone included);
+  // pbcopy covers the Mac in case the terminal ignores OSC 52.
+  process.stdout.write(`\x1b]52;c;${Buffer.from(t).toString("base64")}\x07`);
+  if (process.platform === "darwin") { try { Bun.spawnSync(["pbcopy"], { stdin: Buffer.from(t) }); } catch {} }
+  const n = t.split("\n").length;
+  S.flash = n > 1 ? `Copied ${n} lines` : t.length > 40 ? `Copied ${t.length} characters` : `Copied “${t}”`;
+  S.flashUntil = Date.now() + 1800;
+}
+// A click on a code/table card copies it; a click on a link opens it on the device you're using.
+export function clickText(x: number, y: number): boolean {
+  const cells = screenCells[y - 1]; if (!cells) return false;
+  const row = cells.map((c) => (c === "" ? "\u0001" : c)).join("");
+  const at = (i: number, len: number) => x - 1 >= i && x - 1 < i + len;
+  for (const [label, content] of chips) { const i = row.indexOf(label); if (i >= 0 && at(i, label.length)) { copyText(content); return true; } }
+  for (const m of row.matchAll(/https?:\/\/[^\s\u0001)\]>"']+/g)) if (at(m.index!, m[0].length)) { openLink(m[0].replace(/[.,;:]+$/, "")); return true; }
+  for (const [text, url] of links) { let i = row.indexOf(text); while (i >= 0) { if (at(i, text.length)) { openLink(url); return true; } i = row.indexOf(text, i + 1); } }
+  return false;
+}
+export function openLink(url: string) {
+  rexSeq([["open", url]]);
+  S.flash = `Opening ${short(url, 50)}`; S.flashUntil = Date.now() + 2000;
+}
+export let fieldDrag = false;
+export function onMouse(b: number, x: number, y: number, press: boolean) {
+  // Left button: press starts a possible selection, motion extends it, release copies or clicks.
+  if (!preview && (b === 0 || b === 32)) {
+    if (b === 0 && press) {
+      if (clickField(x, y, false)) { fieldDrag = true; draw(); return; }
+      drag = { x, y, moved: false }; if (sel) { sel = null; S.lastFrame = ""; } return;
+    }
+    if (fieldDrag) { if (b === 32) { const a = anchor ?? cur; if (clickField(x, y, false)) { setAnchor(a === cur ? null : a); draw(); } } else fieldDrag = false; return; }
+    if (b === 32 && drag) { if (Math.abs(x - drag.x) >= 2 || y !== drag.y) drag.moved = true; if (drag.moved) sel = { ax: drag.x, ay: drag.y, bx: x, by: y }; return; }
+    if (b === 0 && !press) {
+      const d = drag; drag = null;
+      if (d?.moved && sel) { copyText(selText(sel)); return; }
+      const dbl = Date.now() - lastClick.at < 450 && Math.abs(x - lastClick.x) <= 2 && y === lastClick.y;
+      lastClick = { at: Date.now(), x, y };
+      if (dbl && rowMsg.has(y)) { copyText(rowMsg.get(y)!.trim()); return; }
+      press = true; // fall through to the click actions below
+    }
+  }
+  if (!press) return;
+  const W = process.stdout.columns || 80;
+  if (b >= 64 && b <= 67) {
+    const fwd = b === 65 || b === 67;
+    if (preview) { swipePage(fwd, b === 64 || b === 65); return; }
+    // The rest of a burst that closed the viewer is ignored, not used to scroll.
+    if (wheelSwallow && !wheelBurstStart()) return;
+    const st = stackHits.find((h) => y >= h.r0 && y <= h.r1 && x >= h.c0 && x <= h.c1);
+    if (st && (b === 66 || b === 67)) { const n = st.imgs.length; stackFront.set(st.key, ((stackFront.get(st.key) ?? 0) + (fwd ? 1 : n - 1)) % n); return; }
+    if (b === 64) S.scroll += 3; else if (b === 65) S.scroll = Math.max(0, S.scroll - 3);
+    return;
+  }
+  if (b !== 0) return;
+  if (preview) {
+    const Hh = process.stdout.getWindowSize?.()?.[1] || process.stdout.rows || 24;
+    if ((y <= 2 && x <= Math.max(16, W / 3)) || y >= Hh - 3) { preview = null; return; }
+    if (preview.imgs.length > 1 && x < W / 3) preview.idx = (preview.idx + preview.imgs.length - 1) % preview.imgs.length;
+    else if (preview.imgs.length > 1 && x > (W * 2) / 3) preview.idx = (preview.idx + 1) % preview.imgs.length;
+    else preview = null;
+    return;
+  }
+  if (y === 1 && x <= 14) return quit();
+  const act = rowActs.find((a) => a.row === y && x >= a.c0 && x <= a.c1);
+  if (act) { act.fn(); S.lastFrame = ""; return; }
+  if (clickText(x, y)) return;
+  const h = hits.find((h) => y >= h.r0 && y <= h.r1 && x >= h.c0 && x <= h.c1);
+  if (h) openPhotos(h.imgs);
+}
+// Photos open in the device's own viewer (Quick Look on iPhone, Preview on a Mac): rex open
+// copies the file to whichever device is showing this pane.
+// Ctrl+O keeps the built-in viewer, which also takes over if the device can't open them.
+export async function openPhotos(imgs: Img[]) {
+  const files = imgs.map((im) => (existsSync(im.src) ? im.src : im.png)).filter((f) => existsSync(f));
+  if (!files.length) return;
+  S.flash = "Opening photo…"; S.flashUntil = Date.now() + 3000;
+  // One photo at a time: iOS shows only the last of several files, so the tapped one goes alone.
+  const pr = Bun.spawn([REX, "open", files[0]], { stdout: "ignore", stderr: "ignore" });
+  if (await pr.exited) { preview = { imgs, idx: 0 }; S.flash = ""; S.lastFrame = ""; draw(); }
+}
+// An error anywhere (drawing, a click, a bad transcript line) must not close the chat:
+// log it and carry on with a fresh frame.
+export let crashes = 0;
+export function survive(e: any) {
+  try {
+    mkdirSync(join(HOME, ".local/state/rex-chat"), { recursive: true });
+    require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/crash.log"), `${new Date().toISOString()} ${e?.stack || e}\n`);
+  } catch {}
+  S.lastFrame = "";
+  // A fault that repeats every frame would spin forever; give up cleanly after a burst.
+  if (++crashes > 50) bye();
+}
+// Mirror the agent pane's title (the task name Claude sets) so the sidebar entry doesn't change.
+export let agentTitle = "", titleAt = 0;
+export function refreshTitle() {
+  if (Date.now() - titleAt < (busy() ? 2000 : 8000)) return;
+  titleAt = Date.now();
+  const pr = Bun.spawn([REX, "block", "call", "-b", target, "title"], { stdout: "pipe", stderr: "ignore" });
+  new Response(pr.stdout).text().then((o) => { const t = JSON.parse(o || "{}").title; if (typeof t === "string") agentTitle = t; }).catch(() => {});
+}
+
+export function loop() {
+  tick++;
+  refreshTitle();
+  try {
+    refreshSource();
+    if (source) state = source.poll();
+    // A turn that failed with an on-screen error is over, whatever the transcript says.
+    if (agentError && state.agent === "Antigravity" && state.working) state = { ...state, working: false };
+  } catch (e: any) { state.note = String(e?.message || e).slice(0, 80); }
+  if (prompt && state.note.startsWith("Waiting for you")) state.note = "";
+  pollPrompt();
+  if (wasWorking && !state.working) {
+    const last = state.msgs[state.msgs.length - 1];
+    if (last?.role === "agent") notify(`${state.agent} replied`, prose(last.text).join(" "));
+  }
+  wasWorking = state.working;
+  try { draw(); } catch (e) { survive(e); }
+}

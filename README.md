@@ -127,14 +127,22 @@ These are internal formats, so an agent update can break a reader. If a chat vie
 
 ## Files
 
-- `rexchat.ts`: the chat view (`rexchat view --target BLOCK`, or `rexchat dump --target BLOCK` to print what it parsed)
+- `rexchat.ts`: starts the chat view (`rexchat view --target BLOCK`, or `rexchat dump --target BLOCK` to print what it parsed)
+- `src/`: the viewer itself
+  - `app.ts`: the view: sending, keys, mouse, polling the agent pane, the main loop
+  - `sources.ts`: reading each agent's transcript (Claude Code, Codex, Antigravity)
+  - `parsers.ts`: reading the agent's screen: questions and menus, its footer, your draft, errors
+  - `render.ts`, `gfx.ts`, `text.ts`, `theme.ts`: laying out and drawing the thread, the pictures behind it, Markdown and colours
+  - `editor.ts`, `keys.ts`: the message field and key names
+  - `commands.ts`, `updates.ts`, `rex.ts`, `state.ts`: the slash menu, updates, calls to `rex`, shared state
+- `test/`: unit tests (`bun test`), with captured agent screens in `test/fixtures`
 - `chatmode.lua`: the Rex actions and key binding
 - `chat-hook.sh`: the `/chat` prompt hook for Claude Code and Codex
 - `install.sh`: install, `--hooks`, `--uninstall`
 
 ## Contributing
 
-Pull requests are welcome. Every PR runs CI: the viewer must compile, the scripts must pass shellcheck, and the history is scanned for secrets. PRs from the owner and collaborators also get an automatic review from Claude, and they can comment `@claude` on an issue or PR to have Claude make the change. Rules for changes are in [CLAUDE.md](CLAUDE.md).
+Pull requests are welcome. Every PR runs CI: the viewer must typecheck, pass its tests and compile, the scripts must pass shellcheck, and the history is scanned for secrets. PRs from the owner and collaborators also get an automatic review from Claude, and they can comment `@claude` on an issue or PR to have Claude make the change. Rules for changes are in [CLAUDE.md](CLAUDE.md).
 
 ### How it's drawn
 

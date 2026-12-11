@@ -16,8 +16,14 @@ jobs:
         with:
           fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Tests pass
+        run: bun test
       - name: Viewer compiles
-        run: bun build rexchat.ts --target=bun --outfile=/tmp/rexchat.js
+        run: bun build rexchat.ts --target=bun --external @napi-rs/canvas --outfile=/tmp/rexchat.js
       - name: Shell scripts parse and pass shellcheck
         run: |
           sh -n install.sh

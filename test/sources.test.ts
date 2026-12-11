@@ -1,0 +1,159 @@
+import { describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { AgySource, ClaudeSource, CodexSource, Jsonl, ownTrail, pb, pbGet, prettyModel, pushMsg, stepLine, stepSummary, tailTrail } from "../src/sources.ts";
+import { HOME } from "../src/state.ts";
+import type { Msg, Trail } from "../src/state.ts";
+
+const tmp = () => mkdtempSync(join(tmpdir(), "rexchat-src-"));
+const lines = (...entries: object[]) => entries.map((e) => JSON.stringify(e)).join("\n") + "\n";
+
+// A small protobuf writer for Antigravity's step records.
+const varint = (n: number) => { const out: number[] = []; do { let b = n % 128; n = Math.floor(n / 128); if (n) b |= 128; out.push(b); } while (n); return out; };
+const field = (f: number, v: number | string | Uint8Array): number[] => {
+  if (typeof v === "number") return [...varint(f * 8), ...varint(v)];
+  const b = typeof v === "string" ? new TextEncoder().encode(v) : v;
+  return [...varint(f * 8 + 2), ...varint(b.length), ...b];
+};
+const msg = (...parts: number[][]) => new Uint8Array(parts.flat());
+
+describe("Jsonl", () => {
+  test("reads appended lines and starts over when the file is cut", () => {
+    const file = join(tmp(), "log.jsonl");
+    writeFileSync(file, '{"a":1}\n{"a":2}\n{"a":');
+    const j = new Jsonl(file);
+    expect(j.read()).toEqual([{ a: 1 }, { a: 2 }]);
+    expect(j.read()).toEqual([]);
+    appendFileSync(file, '3}\nnot json\n');
+    expect(j.read()).toEqual([{ a: 3 }]);
+    writeFileSync(file, '{"a":9}\n');
+    expect(j.read()).toEqual([{ a: 9 }]);
+  });
+});
+
+describe("messages and steps", () => {
+  test("each piece of agent text is its own message, with its own steps", () => {
+    const msgs: Msg[] = [], trail: Trail = [];
+    pushMsg(msgs, "user", "go", 1);
+    expect(pushMsg(msgs, "agent", "   ", 2)).toBeNull();
+    trail.push({ k: "note", s: "first" }); const a = pushMsg(msgs, "agent", "first", 2)!; a.trail = ownTrail(trail);
+    trail.push({ k: "step", s: "Ran tests" }, { k: "note", s: "second" }); const b = pushMsg(msgs, "agent", "second", 3)!; b.trail = ownTrail(trail);
+    trail.push({ k: "step", s: "Edited x" });
+    expect(msgs.map((x) => x.text)).toEqual(["go", "first", "second"]);
+    expect(a.trail!.map((e) => e.s)).toEqual(["first"]);
+    expect(b.trail!.map((e) => e.s)).toEqual(["Ran tests", "second"]);
+    expect(tailTrail(trail).map((e) => e.s)).toEqual(["Edited x"]);
+  });
+
+  test("step lines, their summary and model names", () => {
+    const steps = [
+      stepLine("Edit", { file_path: "/a/b/foo.ts", old_string: "a", new_string: "a\nb" }),
+      stepLine("Bash", { description: "Run tests" }),
+      stepLine("Read", { file_path: "/a/b/bar.ts" }),
+      stepLine("mcp__github__create_issue", {}),
+      stepLine("apply_patch", { input: "*** Update File: src/x.ts\n*** Add File: src/y.ts" }),
+    ];
+    expect(steps).toEqual(["Edited foo.ts (+2 −1)", "Ran: Run tests", "Read bar.ts", "Used create issue", "Edited x.ts, y.ts"]);
+    expect(stepSummary(steps)).toBe("Edited 2 files · ran 1 command · read 1 file · 1 other step");
+    expect(prettyModel("claude-sonnet-4-5-20250929")).toBe("Sonnet 4.5");
+    expect(prettyModel("claude-opus-5-5")).toBe("Opus 5.5");
+    expect(prettyModel("gpt-5")).toBe("gpt-5");
+  });
+
+  test("protobuf fields, and a record cut off mid-number", () => {
+    const step = msg(field(5, msg(field(1, msg(field(1, 1700000000))))), field(20, msg(field(1, "Done"), field(7, msg(field(2, "read_file"))), field(7, msg(field(2, "run_command"))))));
+    expect(pbGet(step, 5, 1, 1)).toBe(1700000000);
+    const body = pb(pbGet(step, 20) as Uint8Array);
+    expect(new TextDecoder().decode(body.get(1)![0] as Uint8Array)).toBe("Done");
+    expect(body.get(7)?.length).toBe(2);
+    expect(pb(new Uint8Array([0x08, 0x96])).size).toBe(0);
+  });
+});
+
+describe("ClaudeSource", () => {
+  test("reads a session's transcript, its model, tasks, and a rewind", () => {
+    const pid = 4242, sid = "sess-1", cwd = "/work/demo";
+    const proj = join(HOME, ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
+    mkdirSync(join(HOME, ".claude", "sessions"), { recursive: true });
+    mkdirSync(proj, { recursive: true });
+    writeFileSync(join(HOME, ".claude", "sessions", `${pid}.json`), JSON.stringify({ sessionId: sid, cwd, status: "busy" }));
+    const file = join(proj, `${sid}.jsonl`);
+    writeFileSync(file, lines(
+      { type: "user", uuid: "u1", timestamp: "2026-12-11T10:00:00Z", message: { content: "First question" } },
+      { type: "assistant", uuid: "a1", parentUuid: "u1", timestamp: "2026-12-11T10:00:02Z", effort: "high", message: { model: "claude-opus-4-5", content: [
+        { type: "thinking", thinking: "Let me check" },
+        { type: "tool_use", id: "t1", name: "Read", input: { file_path: "/work/demo/a.ts" } },
+        { type: "tool_use", id: "t2", name: "TodoWrite", input: { todos: [{ content: "Ship it", status: "in_progress", activeForm: "Shipping it" }] } },
+        { type: "text", text: "All done." },
+      ] } },
+      { type: "user", uuid: "m1", isMeta: true, message: { content: "<local-command-caveat>" } },
+    ));
+    const src = new ClaudeSource(pid);
+    const first = src.poll();
+    expect(first.agent).toBe("Claude");
+    expect(first.working).toBe(true);
+    expect(first.model).toBe("Opus 4.5");
+    expect(first.effort).toBe("high");
+    expect(first.msgs.map((m) => m.text)).toEqual(["First question", "All done."]);
+    expect(first.msgs[1].steps).toEqual(["Read a.ts", "Updated the to-do list"]);
+    expect(first.msgs[1].trail!.map((e) => e.k)).toEqual(["think", "step", "step", "note"]);
+    expect(first.todos).toEqual([{ id: "1", text: "Ship it", active: "Shipping it", status: "in_progress" }]);
+    // A message that hangs off an earlier point drops what came after it.
+    appendFileSync(file, lines({ type: "user", uuid: "u2", parentUuid: "u1", timestamp: "2026-12-11T10:01:00Z", message: { content: "Rewound prompt" } }));
+    expect(src.poll().msgs.map((m) => m.text)).toEqual(["First question", "Rewound prompt"]);
+  });
+});
+
+describe("CodexSource", () => {
+  test("reads a rollout: messages, reasoning, tool calls and the turn's state", () => {
+    const file = join(tmp(), "rollout-1.jsonl");
+    writeFileSync(file, lines(
+      { type: "session_meta", payload: { cwd: "/work/demo" } },
+      { type: "event_msg", timestamp: "2026-12-11T10:00:00Z", payload: { type: "task_started" } },
+      { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>x</environment_context>" }] } },
+      { type: "response_item", timestamp: "2026-12-11T10:00:01Z", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "list the files" }] } },
+      { type: "response_item", payload: { type: "reasoning", summary: [{ text: "Use ls" }] } },
+      { type: "response_item", payload: { type: "function_call", name: "shell", arguments: JSON.stringify({ command: ["bash", "-lc", "ls"] }) } },
+      { type: "response_item", timestamp: "2026-12-11T10:00:03Z", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Two files." }] } },
+    ));
+    const src = new CodexSource(1, "/work/demo");
+    src.finding = true; src.found = file; // skip looking for the transcript
+    const st = src.poll();
+    expect(st.working).toBe(true);
+    expect(st.since).toBe(Date.parse("2026-12-11T10:00:00Z"));
+    expect(st.msgs.map((m) => [m.role, m.text])).toEqual([["user", "list the files"], ["agent", "Two files."]]);
+    expect(st.msgs[1].steps).toEqual(["Ran ls"]);
+    expect(st.msgs[1].trail!.map((e) => e.k)).toEqual(["think", "step", "note"]);
+    appendFileSync(file, lines({ type: "event_msg", payload: { type: "task_complete" } }));
+    expect(src.poll().working).toBe(false);
+  });
+});
+
+describe("AgySource", () => {
+  test("reads the SQLite conversation of protobuf steps", () => {
+    const file = join(tmp(), "conv-1.db");
+    const db = new Database(file);
+    db.run("create table steps (idx integer, step_type integer, status integer, step_payload blob)");
+    const at = (secs: number) => field(5, msg(field(1, msg(field(1, secs)))));
+    const user = msg(at(1700000000), field(19, msg(field(2, "hello there"))));
+    const reply = msg(at(1700000005), field(20, msg(field(3, "thinking it over"), field(1, "Hi! Reading it."), field(7, msg(field(2, "read_file"), field(3, JSON.stringify({ Path: "/x/notes.md" })))))));
+    const final = msg(at(1700000009), field(20, msg(field(1, "All read."))));
+    const ins = db.prepare("insert into steps values (?, ?, ?, ?)");
+    ins.run(1, 14, 3, user); ins.run(2, 15, 3, reply); ins.run(3, 15, 3, final);
+    db.close();
+    const src = new AgySource(1);
+    src.finding = true; src.found = file;
+    const st = src.poll();
+    expect(st.agent).toBe("Antigravity");
+    expect(st.msgs.map((m) => [m.role, m.text, m.at])).toEqual([["user", "hello there", 1700000000000], ["agent", "Hi! Reading it.", 1700000005000], ["agent", "All read.", 1700000009000]]);
+    expect(st.msgs[1].steps).toEqual(["Read notes.md"]);
+    expect(st.since).toBe(1700000000000);
+    expect(st.steps).toBe(1);
+    // The last step is a finished reply with no tool calls: the turn is over.
+    expect(st.working).toBe(false);
+    // Nothing changed: the same state comes back without reading the steps again.
+    expect(src.poll()).toBe(st);
+  });
+});

@@ -1,0 +1,809 @@
+// Drawing a frame: the thread in the plain or iMessage look (with pictures behind the text), the
+// text-only renderer, and the full-screen photo viewer.
+import { existsSync } from "fs";
+import { agentError, agentTitle, tick, attached, choosePrompt, cycleMode, foot, pending, preview, prompt, prunePending, search, searchMode, selectionOverlay, send, spin, state, stopAgent, suggestion } from "./app.ts";
+import { slashMatches } from "./commands.ts";
+import { inputView } from "./editor.ts";
+import { CLEAR_IMAGES, FOUND, SELECT, bubblePic, cellH, cellW, composePic, fillRect, fit, graphics, linkIcons, loadImg, pidCount, place, placedLast, placedNow, putPic, stackFront, stackPic, swatch, transmit, trayPic, typingPic } from "./gfx.ts";
+import type { Img, Pic } from "./gfx.ts";
+import { agyModel, modeLabel } from "./parsers.ts";
+import { short, stepSummary, stepSummaryOf, tailTrail } from "./sources.ts";
+import { HOME, S } from "./state.ts";
+import type { Role, Trail } from "./state.ts";
+import { C, E, ESC_RE, ICONS, IMAGE_EXT, PATH_RE, WIDE, attachLabel, clip, fmtBytes, fmtElapsed, panelBg, prose, splitAttachments, stamp, vis, wrap } from "./text.ts";
+import type { Attach } from "./text.ts";
+import { BASE, DARK, T, bg, chatStyle, fg, showThinking, welcomed } from "./theme.ts";
+import { updateNote } from "./updates.ts";
+
+// A turn's work, laid out once per length, width and theme: dim narration (●), italic thinking (✻),
+// and steps, one per line when there are one or two in a row, else a summary.
+export const workCache = new WeakMap<Trail, { key: string; lines: string[] }>();
+// `skip` is the entry shown as the reply itself (-1 for none).
+export function workLines(tr: Trail, skip: number, width: number): string[] {
+  const key = `${tr.length}|${skip}|${width}|${themeKey()}`;
+  const c = workCache.get(tr);
+  if (c && c.key === key) return c.lines;
+  const out: string[] = [];
+  let steps: string[] = [];
+  const flush = () => {
+    if (steps.length <= 2) for (const st of steps) wrap(st, width - 2).slice(0, 2).forEach((l, i) => out.push(fg(T.sub) + (i ? "  " : "⎿ ") + l + C.reset));
+    else out.push(fg(T.sub) + "⎿ " + clip(stepSummaryOf(steps), width - 2) + C.reset);
+    steps = [];
+  };
+  for (let i = 0; i < tr.length; i++) {
+    const e = tr[i];
+    if (i === skip) continue;
+    if (e.k === "step") { steps.push(e.s); continue; }
+    flush();
+    const ls = prose(e.s).flatMap((l) => wrap(l, width - 2)).map((l) => l.replace(ESC_RE, ""));
+    while (ls.length && !ls[ls.length - 1].trim()) ls.pop();
+    const sty = e.k === "think" ? fg(T.sub) + E + "3m" : fg(T.sub);
+    const mark = e.k === "think" ? "✻ " : "● ";
+    ls.forEach((l, i) => out.push(sty + (i ? "  " : mark) + l + C.reset));
+  }
+  flush();
+  workCache.set(tr, { key, lines: out });
+  return out;
+}
+// A rounded bubble with an iMessage tail on the last bubble of a run. `edge` is the right edge
+// for your bubbles and the left edge for the agent's.
+export function bubble(lines: string[], fill: string, ink: string, tail: boolean, side: "left" | "right", edge: number): string[] {
+  const textW = Math.max(1, ...lines.map(vis));
+  const bw = textW + 4;
+  const sp = " ".repeat(Math.max(0, side === "right" ? edge - bw : edge));
+  const cap = fg(fill);
+  const out = [sp + cap + "▗" + "▄".repeat(bw - 2) + "▖" + C.reset];
+  for (const l of lines) {
+    const body = l.split(C.reset).join(C.reset + bg(fill) + fg(ink));
+    out.push(sp + bg(fill) + fg(ink) + "  " + body + " ".repeat(textW - vis(l)) + "  " + C.reset);
+  }
+  if (!tail) out.push(sp + cap + "▝" + "▀".repeat(bw - 2) + "▘" + C.reset);
+  else if (side === "right") out.push(sp + cap + "▝" + "▀".repeat(bw - 1) + "▘" + C.reset);
+  else out.push(sp.slice(1) + cap + "▝" + "▀".repeat(bw - 1) + "▘" + C.reset);
+  return out;
+}
+export const center = (text: string, w: number) => " ".repeat(Math.max(0, Math.floor((w - vis(text)) / 2))) + text;
+export const WELCOME_TIPS = [
+  "Type and press Enter to message the agent. Shift+Enter adds a line.",
+  "Esc or /code goes back to the terminal. Ctrl+A then C switches again.",
+  "Type / for commands. Ctrl+F searches. Ctrl+T shows the agent's steps.",
+  "Up in an empty field edits a queued message or your last one.",
+  "/imessage or /plain picks the look. /light, /dark or /auto the colours.",
+  "The agent's own shortcuts still work here. /welcome shows this again.",
+];
+export function welcomeCard(inner: number): string[] {
+  const w = Math.max(24, Math.min(inner - 2, 76));
+  const pad = " ".repeat(Math.max(0, Math.floor((inner - w) / 2)));
+  const row = (t: string, c: string) => pad + fg(T.sub) + "│ " + fg(c) + t + " ".repeat(Math.max(0, w - 4 - vis(t))) + fg(T.sub) + " │" + C.reset;
+  const out = ["", pad + fg(T.sub) + "╭" + "─".repeat(w - 2) + "╮" + C.reset, row("Welcome to chat mode", T.text), row("", T.text)];
+  for (const tip of WELCOME_TIPS) for (const [k, l] of wrap(tip, w - 6).entries()) out.push(row((k ? "  " : "• ") + l, T.text));
+  out.push(row("", T.text), row("This card goes away after your first message.", T.sub));
+  out.push(pad + fg(T.sub) + "╰" + "─".repeat(w - 2) + "╯" + C.reset);
+  return out;
+}
+export const rightAlign = (text: string, w: number) => " ".repeat(Math.max(0, w - vis(text))) + text;
+export const dayStamps = new Map<string, string>();
+export function dayStamp(ms: number): string {
+  const now = new Date(), k = `${Math.floor(ms / 60000)}|${now.toDateString()}`;
+  let v = dayStamps.get(k);
+  if (v === undefined) { if (dayStamps.size > 5000) dayStamps.clear(); v = dayStampOf(ms, now); dayStamps.set(k, v); }
+  return v;
+}
+export function dayStampOf(ms: number, now: Date): string {
+  const d = new Date(ms);
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === now.toDateString()) return `Today ${hm}`;
+  if (d.toDateString() === y.toDateString()) return `Yesterday ${hm}`;
+  return `${d.toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric" })} ${hm}`;
+}
+
+// Plain text of each screen row, as cells (wide characters take two), for mouse selection.
+export let screenCells: string[][] = [];
+export function toCells(s: string): string[] {
+  const out: string[] = [];
+  for (const ch of s.replace(ESC_RE, "")) { if (ch === "\uFE0F") continue; out.push(ch); if (WIDE.test(ch)) out.push(""); }
+  return out;
+}
+// What each screen row holds now, so a frame only rewrites the rows that changed.
+export let painted: string[] = [], paintedTitle = "", lastImg = "";
+export function paintFrame(rows: string[], margin: number, title: string, H: number) {
+  const pad = " ".repeat(margin);
+  screenCells = rows.map((r) => toCells(pad + r));
+  // A background reset (the end of inline code) returns to this view's background, not the terminal's.
+  const paint = (r: string) => BASE + pad + r.split(C.reset).join(C.reset + BASE).replace(/\x1b\[49m/g, bg(T.base));
+  let out = title !== paintedTitle ? ((paintedTitle = title), `\x1b]0;${title}\x07`) : "";
+  for (let i = 0; i < H; i++) {
+    const seg = i < rows.length ? `${E}${i + 1};1H${BASE}${E}2K${paint(rows[i])}` : `${E}${i + 1};1H${BASE}${E}2K`;
+    if (painted[i] !== seg) { out += seg; painted[i] = seg; }
+  }
+  painted.length = H;
+  return out;
+}
+
+export function drawPreview(W: number, H: number) {
+  const pv = preview!;
+  const img = pv.imgs[pv.idx];
+  const head = `${fg(T.blue)}‹ Back${C.reset}` + " ".repeat(Math.max(1, Math.floor((W - 2) / 2) - 6 - Math.floor(vis(`${pv.idx + 1} of ${pv.imgs.length}`) / 2))) + `${C.bold}${pv.idx + 1} of ${pv.imgs.length}${C.reset}`;
+  const box = fit(img, W - 6, H - 8);
+  const row = 3 + Math.floor((H - 8 - box.rows) / 2), col = 1 + Math.floor((W - box.cols) / 2);
+  const rows = [head, ""];
+  while (rows.length < H - 1) rows.push("");
+  // Taps on a phone also open the keyboard, so everything here works by swiping too.
+  const hint = pv.imgs.length > 1 ? (pv.idx === 0 ? "Swipe up for the next photo · swipe down to close" : "Swipe up: next · swipe down: back") : "Swipe down to close";
+  rows[H - 4] = fg(T.sub) + center(clip(hint, W - 4), W - 2) + C.reset;
+  // A big Done bar (the whole bottom rows close it).
+  const doneW = Math.min(W - 4, 40), done = " ".repeat(Math.floor((doneW - 4) / 2)) + "Done" + " ".repeat(Math.ceil((doneW - 4) / 2));
+  rows[H - 2] = center(bg(T.gray) + fg(T.blue) + C.bold + done + C.reset, W - 2);
+  let out = paintFrame(rows, 1, agentTitle || state.agent, H);
+  out += CLEAR_IMAGES + transmit(img) + place(img, row, col, box.cols, box.rows, 0, 9);
+  hits = [];
+  placedLast.clear();
+  return out + `${E}?25l`;
+}
+
+export type Hit = { r0: number; r1: number; c0: number; c1: number; imgs: Img[] };
+export let hits: Hit[] = [];
+export let lastPhotos: Img[] = [];
+export type Layer = { line: number; rows: number; col: number; cols: number; pc: Pic; z?: number; caps?: number };
+export let stackHits: { r0: number; r1: number; c0: number; c1: number; key: string; imgs: Img[] }[] = [];
+// Laying out a message (markdown, wrapping, widths) is the costly part of a frame, and a sent
+// message never changes, so each one is laid out once per width and theme.
+export const memo = new Map<string, any>();
+export function memoize<T>(key: string, make: () => T): T {
+  if (memo.has(key)) return memo.get(key);
+  if (memo.size > 4000) memo.clear();
+  const v = make(); memo.set(key, v); return v;
+}
+export const themeKey = () => (T === DARK ? "d" : "l");
+export function agentLines(text: string, width: number): string[] {
+  return memoize(`a|${themeKey()}|${width}|${text}`, () => {
+    const lines: string[] = [];
+    for (const l of prose(text)) lines.push(...wrap(l, width));
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    while (lines.length && !lines[0].trim()) lines.shift();
+    return lines.length ? lines : [""];
+  });
+}
+export function userLines(text: string, width: number): string[] {
+  // Your messages get the same Markdown formatting as the agent's (lists, bold, code, links).
+  return memoize(`u|${themeKey()}|${width}|${text}`, () => { const out: string[] = []; if (text) for (const l of prose(text)) out.push(...wrap(l, width)); return out; });
+}
+export const plainOf = (m: { role: Role; text: string }) => memoize(`p|${m.role}|${m.text}`, () => m.role === "user" ? splitAttachments(m.text).text : prose(m.text).join("\n").replace(ESC_RE, "").replace(/[\u0002\u0004]/g, ""));
+export const splitMemo = (text: string) => memoize(`s|${text}`, () => splitAttachments(text));
+export const widest = (lines: string[]) => memoize(`w|${lines.join("\u0000")}`, () => Math.max(1, ...lines.map(vis)));
+// Photos the agent names by path in a reply (a screenshot it took, images it made) show under it.
+export const agentPhotos = (text: string): Img[] => memoize(`ap|${text}`, () =>
+  [...new Set(text.match(PATH_RE) || [])].map((p) => p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME))
+    .filter((p) => IMAGE_EXT.test(p) && existsSync(p)).map((p) => loadImg(p)).filter(Boolean) as Img[]);
+// The reply's text without the paths of photos shown as thumbnails under it.
+export const withoutPhotoPaths = (text: string): string => memoize(`np|${text}`, () =>
+  text.replace(PATH_RE, (p) => {
+    const f = p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME);
+    return IMAGE_EXT.test(f) && existsSync(f) ? "" : p;
+  }).replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim());
+// Where the field's text sits on screen, so a click can put the cursor there.
+export let fieldMap: { top: number; col: number; lines: { s: string; at: number }[] } | null = null;
+// Only the newest messages are laid out: TAIL to start with, doubling when you scroll near the top
+// of what's laid out. Search lays out everything.
+export const TAIL = 12;
+export let tailN = TAIL;
+export function drawThreadGfx(W: number, H: number): string {
+  const plain = chatStyle === "plain";
+  // The plain look keeps lines to a readable 110 columns, centred.
+  const margin = plain ? Math.max(0, Math.floor((W - Math.max(20, Math.min(W - 4, 110))) / 2)) : W > 166 ? Math.floor((W - 160) / 2) : W >= 100 ? 3 : 0;
+  const inner = plain ? Math.max(20, Math.min(W - 4, 110)) : Math.max(24, W - margin * 2);
+  const ind = plain ? 2 : 6; // where the compose text and the photo tray start
+  // Phones use most of the width; wider screens keep a readable column.
+  const maxText = Math.max(10, Math.floor(inner * (W >= 100 ? 0.62 : W >= 70 ? 0.74 : 0.92)) - 6);
+  const msgs = state.msgs;
+  const live = state.working && msgs.length && msgs[msgs.length - 1].role === "agent" ? msgs[msgs.length - 1] : null;
+  prunePending(msgs);
+  type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[]; trail?: Trail; live?: boolean };
+  // Claude logs a stop as a message from you; it isn't one, so it stays out of the thread.
+  const items: Item[] = msgs.filter((m) => !(m.role === "user" && /^\[Request interrupted by user/.test(m.text.trim()))).map((m) => ({ role: m.role, text: m.text, at: m.at, steps: m.steps, trail: m.trail }));
+  for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
+  // With thinking shown, the turn in progress appears as it happens.
+  // A turn that ended without a reply (stopped, or failed like a used-up quota) still shows its steps.
+  const unanswered = !state.working && state.msgs[state.msgs.length - 1]?.role === "user";
+  if (showThinking && (state.working || unanswered) && tailTrail(state.trail).length) items.push({ role: "agent", text: "", trail: tailTrail(state.trail), live: true });
+  const lastUser = items.map((m) => m.role).lastIndexOf("user");
+
+  const body: string[] = [];
+  const layers: Layer[] = [];
+  // Clickable spots, by body line; mapped to screen rows once the scroll position is known.
+  const lineActs: { line: number; c0: number; c1: number; fn: () => void }[] = [];
+  type Stack = { line: number; rows: number; col: number; cols: number; key: string; imgs: Img[] };
+  const stacks: Stack[] = [];
+  const strips: { line: number; rows: number; col: number; tc: number; imgs: Img[] }[] = [];
+  lastPhotos = [];
+  let prevAt = 0;
+  // A bubble: picture behind, text on top. Returns nothing; pushes rows.
+  const fills: { line: number; col: number; cols: number; rgb: string }[] = [];
+  const pushBubble = (lines: string[], side: "left" | "right", fill: string, ink: string, tail: boolean) => {
+    const textCols = widest(lines);
+    // The edges don't depend on the line count: a 3-row picture gives the top and bottom rows.
+    const b = bubblePic(textCols, 1, fill, side, tail);
+    const col = side === "right" ? inner - b.cols : 0;
+    layers.push({ line: body.length, rows: lines.length + 2, col, cols: b.cols, pc: b.pc, z: -2, caps: lines.length });
+    body.push("");
+    const x0 = col + b.textOff;
+    for (const l of lines) {
+      // A code line's panel runs the bubble's full width; other rows take the bubble's colour.
+      const rowBg = l.startsWith(panelBg()) ? panelBg() : bg(fill), sty = rowBg + fg(ink);
+      const t = l.split(C.reset).join(C.reset + sty).replace(/\x1b\[49m/g, rowBg);
+      body.push(" ".repeat(x0 - 1) + sty + " " + t + " ".repeat(Math.max(0, textCols - vis(l))) + " " + C.reset);
+    }
+  };
+  const close = () => body.push(""); // room for the last bubble's lower half-row
+  // Plain look: your text right-aligned on a tinted block, the agent's indented under its name.
+  const pushPlain = (lines: string[], side: "left" | "right") => {
+    const w = side === "right" ? widest(lines) : 0;
+    for (const l of lines) {
+      if (side === "left") { body.push("  " + fg(T.text) + l.split(C.reset).join(C.reset + fg(T.text)) + C.reset); continue; }
+      const tint = bg(T.gray) + fg(T.text);
+      const cell = ` ${l}${" ".repeat(Math.max(0, w - vis(l)))} `;
+      body.push(" ".repeat(Math.max(0, inner - vis(cell))) + tint + cell.split(C.reset).join(C.reset + tint).replace(/\x1b\[49m/g, bg(T.gray)) + C.reset);
+    }
+  };
+  const label = (who: string, colour: string, at?: number, tag = "") =>
+    `${fg(colour)}${C.bold}${who}${C.reset}${at ? `${fg(T.sub)} · ${stamp(at)}${C.reset}` : ""}${tag ? `${fg(T.sub)} · ${tag}${C.reset}` : ""}`;
+  const pushPhotos = (imgs: Img[], side: "left" | "right" = "right") => {
+    // Plain look: several photos are separate thumbnails, each opening on its own.
+    if (imgs.length > 1) {
+      const TR = W < 70 ? 5 : 7, tc = Math.max(4, Math.round((TR * cellH) / cellW) - 1);
+      const perRow = Math.max(1, Math.floor((inner - 2) / (tc + 1)));
+      for (let k = 0; k < imgs.length; k += perRow) {
+        const row = imgs.slice(k, k + perRow), cols = row.length * (tc + 1);
+        strips.push({ line: body.length, rows: TR, col: side === "left" ? 2 : inner - cols, tc, imgs: row });
+        for (let r = 0; r < TR; r++) body.push("");
+        if (k + perRow < imgs.length) body.push("");
+      }
+      lastPhotos = imgs;
+      return;
+    }
+    const key = imgs.map((x) => x.id).join(",");
+    const lab = imgs.length > 1 ? `▦ ${imgs.length} photos` : "";
+    if (lab) body.push(side === "left" ? "  " + fg(T.blue) + lab + C.reset : fg(T.blue) + rightAlign(lab + " ", inner) + C.reset);
+    const peek = Math.min(imgs.length - 1, 2);
+    const box = fit(imgs[stackFront.get(key) ?? 0], Math.min(W >= 100 ? 36 : Math.floor(inner * 0.62), 44), 16);
+    const cols = box.cols + Math.ceil((peek * 9) / cellW);
+    stacks.push({ line: body.length, rows: box.rows, col: side === "left" ? 2 : inner - cols - 1, cols, key, imgs });
+    for (let k = 0; k < box.rows; k++) body.push("");
+    lastPhotos = imgs;
+  };
+  const pushSteps = (m: Item) => {
+    if (!m.steps?.length) return;
+    const key = `${m.at}|${m.steps[0]}`;
+    const open = expandedSteps.has(key);
+    const lab = `${stepSummary(m.steps)} · ${open ? "hide" : "show"}`;
+    lineActs.push({ line: body.length, c0: 2, c1: 2 + vis(lab), fn: () => { open ? expandedSteps.delete(key) : expandedSteps.add(key); } });
+    body.push("  " + fg(T.sub) + clip(lab, inner - 4) + C.reset);
+    if (open) for (const st of m.steps) body.push("    " + fg(T.sub) + clip(st, inner - 6) + C.reset);
+  };
+  const lineMsg: string[] = [];
+  const T0 = performance.now();
+  if (searchMode) tailN = Number.MAX_SAFE_INTEGER; // and stays laid out after, until you're back at the bottom
+  const first = Math.max(0, items.length - tailN);
+  prevAt = items[first - 1]?.at || 0;
+  items.forEach((m, i) => {
+    if (i < first) return;
+    if (m.role === "event") { body.push("", fg(T.sub) + center(`── ${m.text} ──`, inner) + C.reset, ""); return; }
+    const from = body.length;
+    try { renderItem(m, i); } finally { const t = plainOf(m); for (let k = from; k < body.length; k++) lineMsg[k] = t; }
+  });
+  if (!welcomed) body.push(...welcomeCard(inner));
+  function renderItem(m: Item, i: number) {
+    const next = items[i + 1], prev = items[i - 1];
+    if (plain) {
+      body.push("");
+      if (m.role === "user") {
+        const { text, files } = splitMemo(m.text);
+        const imgs = files.filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
+        const rest = files.filter((f) => !imgs.some((g) => g.src === f.path));
+        const lab = label("You", T.blue, m.at, m.pending ? (state.working ? "queued" : "sending") : "");
+        body.push(" ".repeat(Math.max(0, inner - vis(lab))) + lab);
+        if (imgs.length) pushPhotos(imgs);
+        if (rest.length) body.push(fg(T.sub) + rightAlign(`▸ ${clip(attachLabel(rest), inner - 4)} `, inner) + C.reset);
+        pushPlain(userLines(text, Math.max(16, Math.floor(inner * 0.8)) - 2), "right");
+      } else {
+        body.push(label(state.agent, T.orange, m.at, m.live && state.working ? "working" : m.live ? "stopped" : ""));
+        if (showThinking && m.trail?.length) {
+          // Everything but the final reply; a turn in progress shows all of it.
+          const wl = workLines(m.trail, m.live ? -1 : m.trail.map((e) => e.k).lastIndexOf("note"), inner - 4);
+          for (const l of wl) body.push("  " + l);
+          if (m.live) return;
+          if (wl.length) body.push("");
+        }
+        const shown = agentPhotos(m.text);
+        pushPlain(agentLines(shown.length ? withoutPhotoPaths(m.text) : m.text, inner - 2), "left");
+        if (shown.length) { body.push(""); pushPhotos(shown, "left"); }
+        if (!showThinking && (!next || next.role !== "agent")) pushSteps(m);
+      }
+      return;
+    }
+    if (m.at && (!prevAt || m.at - prevAt > 15 * 60 * 1000)) { body.push(""); body.push(fg(T.sub) + center(dayStamp(m.at), inner) + C.reset); }
+    if (m.at) prevAt = m.at;
+    if (prev && prev.role !== m.role) body.push("");
+    const runEnd = !next || next.role !== m.role;
+    if (m.role === "user") {
+      const { text, files } = splitMemo(m.text);
+      const imgs = files.filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
+      const rest = files.filter((f) => !imgs.some((g) => g.src === f.path));
+      if (imgs.length) pushPhotos(imgs);
+      if (rest.length) { pushBubble([attachLabel(rest)], "right", T.chip, T.text, false); }
+      const lines = userLines(text, maxText);
+      if (lines.length) pushBubble(lines, "right", T.fill, T.onBlue, runEnd);
+      if (lines.length || rest.length) close();
+      if (i === lastUser) {
+        const agentAfter = items.slice(i + 1).some((x) => x.role === "agent");
+        const receipt = m.pending ? (state.working ? "Queued" : "Sending…") : state.working || agentAfter ? "Read" : "Delivered";
+        // Its own row: the row above holds the bubble's bottom edge and tail.
+        body.push(fg(T.sub) + rightAlign(receipt + "  ", inner) + C.reset);
+      }
+    } else {
+      if (showThinking && m.trail?.length) {
+        const wl = workLines(m.trail, m.live ? -1 : m.trail.map((e) => e.k).lastIndexOf("note"), Math.min(inner - 4, maxText + 6));
+        for (const l of wl) body.push("  " + l);
+        if (m.live) return;
+      }
+      const shown = agentPhotos(m.text);
+      pushBubble(agentLines(shown.length ? withoutPhotoPaths(m.text) : m.text, maxText), "left", T.gray, T.text, runEnd && !shown.length);
+      if (shown.length) { body.push(""); pushPhotos(shown, "left"); }
+      if (runEnd) close();
+      if (runEnd && !showThinking && m.steps?.length) { pushSteps(m); body.push(""); }
+    }
+  }
+  if (prompt) {
+    const q: string[] = [];
+    prompt.question.forEach((l, k) => q.push(...wrap(k === 0 ? C.bold + l + C.reset : l, maxText)));
+    const lines: string[] = [...q];
+    if (q.length) lines.push("");
+    const optLine: number[] = [];
+    prompt.options.forEach((o, k) => {
+      optLine.push(lines.length);
+      const mark = k === prompt!.cur ? "›" : " ";
+      wrap(`${mark} ${o.n}. ${o.label}`, maxText).forEach((w, j) => lines.push((j ? "     " : "") + fg(T.blue) + w + C.reset));
+      if (o.desc) wrap(o.desc, maxText - 5).forEach((w) => lines.push("     " + fg(T.sub) + w + C.reset));
+    });
+    if (body.length && body[body.length - 1] !== "") body.push("");
+    if (plain) body.push(label(state.agent, T.orange, undefined, "needs you"));
+    const first = plain ? body.length : body.length + 1; // pushBubble adds a spacer row first
+    if (plain) pushPlain(lines, "left"); else pushBubble(lines, "left", T.gray, T.text, true);
+    prompt.options.forEach((_, k) => {
+      const end = k + 1 < optLine.length ? optLine[k + 1] : lines.length;
+      for (let r = optLine[k]; r < end; r++) lineActs.push({ line: first + r, c0: 0, c1: maxText + 6, fn: () => choosePrompt(k) });
+    });
+    close();
+    body.push("  " + fg(T.sub) + `Tap an option or press its number` + C.reset, "");
+  } else if (state.working && !plain) {
+    layers.push({ line: body.length, rows: 3, col: 0, cols: 9, pc: typingPic(tick % 3) });
+    const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
+    const lastStep = live?.steps?.length ? live.steps[live.steps.length - 1] : "";
+    const note = lastStep || (live ? (live.text.split("\n").find((l) => l.trim()) || "") : "");
+    const meta = [el, state.steps ? `${state.steps} step${state.steps === 1 ? "" : "s"}` : "", note].filter(Boolean).join(" · ");
+    body.push("", " ".repeat(10) + fg(T.sub) + clip(meta, inner - 11) + C.reset, "");
+  }
+
+  // Navigation bar: avatar (picture), name and status (text), back chevron.
+  const errShown = !prompt && !state.note && !state.working && !!agentError;
+  const status = prompt ? "needs you" : state.note || (state.working ? "typing…" : errShown ? short(agentError, Math.max(20, inner - 20)) : "");
+  const nameTxt = `${state.agent} ›`;
+  if (PROF) require("fs").appendFileSync(PROF, `  items ${(performance.now() - T0).toFixed(1)}ms n=${items.length}\n`);
+  const nav = [
+    fg(T.blue) + " ‹" + C.reset,
+    "",
+    center(fg(T.text) + nameTxt + C.reset + (status ? fg(errShown ? T.red : state.note ? T.orange : T.sub) + "  " + status + C.reset : ""), inner + (status ? vis(status) + 2 : 0) - (status ? vis(status) + 2 : 0)),
+  ];
+  if (S.flash && Date.now() < S.flashUntil) nav[2] = fg(T.red) + center(S.flash, inner) + C.reset;
+  {
+    // One header row: name and status on the left, keys on the right.
+    const left = `${C.bold}${state.agent}${C.reset}${fg(T.sub)} · chat${C.reset}` + (prompt || state.note ? `  ${fg(T.orange)}${prompt ? "needs you" : state.note}${C.reset}` : "");
+    const keys = "";
+    nav.length = 0;
+    // On a phone, Rex's own title bar already names the agent; the thread gets the row.
+    if (W >= 70) nav.push(clip(left + " ".repeat(Math.max(1, inner - vis(left) - keys.length)) + fg(T.sub) + keys + C.reset, inner));
+  }
+
+  // Compose bar: "+" button, rounded field (picture) and the typed text on top.
+  const fieldCols = plain ? inner - 3 : inner - 9;
+  const iv = inputView(fieldCols);
+  const shown = S.input ? iv.shown : [""];
+  const canSend = !!(S.input.trim() || attached.length);
+  const mode: "send" | "stop" | "mic" = canSend ? "send" : state.working ? "stop" : "mic";
+  let barRows = shown.length + 2;
+  // On a phone, one empty row under the input keeps it off Rex's own message bar.
+  const padBottom = plain ? 3 : 0; // plain: rule, empty row and key hints under the input
+  const bar: string[] = [];
+  const chipRows: string[] = [];
+  // Claude's task list sits above the field while there's work on it; tap its first row to fold it.
+  const taskTop = chipRows.length, tRows = taskRows(inner - 2, W < 70);
+  for (const r of tRows) chipRows.push("  " + r);
+  let infoRow = -1, infoCols = 0;
+  // Photos waiting to be sent show as thumbnail cards above the field; other files as chips.
+  const trayImgs = (attached as Attach[]).filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
+  const TRAY_ROWS = 4, tileCols = Math.max(4, Math.round((TRAY_ROWS * cellH) / cellW));
+  const others = (attached as Attach[]).filter((f) => !(f.kind === "image" && f.path && loadImg(f.path)));
+  if (trayImgs.length) {
+    chipRows.push("");
+    for (let k = 0; k < TRAY_ROWS; k++) chipRows.push("");
+    const hint = fg(T.sub) + "click to view · ⌫ removes" + C.reset;
+    chipRows[TRAY_ROWS] = " ".repeat(ind + 1 + trayImgs.length * (tileCols + 1) + 1) + hint;
+  }
+  if (others.length) {
+    const chips = others.map((f) => `${bg(T.chip)}${fg(T.text)} ${ICONS[f.kind]} ${f.name}${f.bytes !== undefined ? ` · ${fmtBytes(f.bytes)}` : ""} ${C.reset}`).join(" ");
+    chipRows.push(" ".repeat(ind) + clip(chips, inner - 16) + (trayImgs.length ? "" : "  " + fg(T.sub) + "⌫ removes" + C.reset));
+  }
+  // Slash-command menu above the field.
+  const menu = slashMatches();
+  // The plain look draws the menu as a tinted panel set off from the thread by an empty row.
+  if (plain && menu.length) chipRows.push("");
+  const menuTop = chipRows.length;
+  if (plain) menu.forEach((c, k) => {
+    const on = k === S.menuSel, w = inner - ind;
+    const panel = on ? bg(T.fill) : bg(T.gray);
+    const nameW = Math.min(18, Math.max(...menu.map((m) => m.name.length)));
+    const name = (on ? fg(T.onBlue) + C.bold : fg(T.blue) + C.bold) + c.name + "\x1b[22m" + " ".repeat(Math.max(0, nameW - c.name.length));
+    const desc = c.desc ? "  " + (on ? fg(T.onBlue) : fg(T.sub)) + c.desc : "";
+    const row = clip(" " + name + desc, w - 1);
+    chipRows.push(" ".repeat(ind) + panel + row.split(C.reset).join(C.reset + panel) + panel + " ".repeat(Math.max(0, w - vis(row))) + C.reset);
+  });
+  else menu.forEach((c, k) => {
+    const row = clip(`${c.name}${c.desc ? "  " + fg(T.sub) + c.desc : ""}`, inner - 10);
+    chipRows.push(" ".repeat(ind) + (k === S.menuSel ? `\x1b[${T === DARK ? "48;2;44;44;46" : "48;2;229;229;234"}m` : "") + fg(T.text) + " " + row + " " + C.reset);
+  });
+  const ph = plain ? "Message" : "iMessage";
+  const hintIdle = plain ? ph : W < 60 ? ph : state.working ? `${ph}  ·  Ctrl+C stops  ·  Ctrl+F search` : `${ph}  ·  / commands  ·  Ctrl+F search  ·  Esc terminal`;
+  shown.forEach((l, i) => {
+    const content = searchMode
+      ? fg(T.text) + "Search: " + search.q + C.reset + fg(T.sub) + (search.q ? `   ${search.count ? `${(search.idx % search.count) + 1} of ${search.count}` : "no matches"}  ·  Enter older  ·  Esc done` : "   type to find in this chat  ·  Esc done") + C.reset
+      : S.input ? fg(T.text) + l + C.reset
+      : suggestion && !state.working && !prompt ? fg(T.sub) + clip(suggestion, fieldCols - 8) + "  " + fg(T.hair) + "Tab" + C.reset
+      : fg(T.sub) + hintIdle + C.reset;
+    // The field ends where the send button begins; hints that don't fit are cut, never wrapped.
+    const fit = S.input && !searchMode ? content : clip(content, plain ? inner - 2 : inner - 13);
+    bar.push(plain ? (i === 0 ? fg(T.blue) + "›" + C.reset + " " : "  ") + fit : " ".repeat(6) + fit);
+  });
+  if (plain) {
+    // A rule, then a status line (working, ready, messages), then the input.
+    let st: string;
+    if (state.working) {
+      const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
+      const lastStep = live?.steps?.length ? live.steps[live.steps.length - 1] : "";
+      // Phones get the short form; the latest step only fits on a wider screen.
+      const note = W < 70 ? "" : lastStep || (live ? (live.text.split("\n").find((l) => l.trim()) || "") : "");
+      st = fg(T.blue) + `${spin[tick % spin.length]} Working${el ? " · " + el : ""}${state.steps ? ` · ${state.steps} step${state.steps === 1 ? "" : "s"}` : ""}` + C.reset + (note ? "  " + fg(T.sub) + note + C.reset : "");
+    } else st = prompt ? fg(T.orange) + "● Waiting for your answer" + C.reset : agentError ? fg(T.red) + "● " + clip(`${state.agent}: ${agentError}`, inner - 4) + C.reset : fg(T.sub) + "● Ready" + C.reset;
+    if (foot.compacting) st = fg(T.orange) + "● Compacting the conversation…" + C.reset;
+    if (foot.ctx) st += "  " + fg(T.orange) + `${foot.ctx} context left` + C.reset;
+    if (W < 70 && (prompt || state.note)) st += "  " + fg(T.orange) + (prompt ? "needs you" : state.note) + C.reset;
+    if (S.flash && Date.now() < S.flashUntil) st += "  " + fg(T.orange) + S.flash + C.reset;
+    // A tappable stop at the right end while the agent works (phones have no Ctrl+C).
+    const stopLab = state.working ? "■ Stop" : "";
+    st = clip(st, inner - (stopLab ? stopLab.length + 2 : 0));
+    if (stopLab) st += " ".repeat(Math.max(2, inner - vis(st) - stopLab.length)) + fg(T.red) + stopLab + C.reset;
+    // Laid out like Claude Code's own: status, the input between two lines, then key hints.
+    const rule = fg(T.hair) + "─".repeat(inner) + C.reset;
+    const keys = state.working ? (W < 60 ? "Ctrl+C stops · Esc terminal" : "Ctrl+C stops · / commands · Esc terminal") : W < 60 ? "/ commands · Esc terminal" : W < 90 ? "/ commands · Ctrl+F search · Esc terminal" : `/ commands · Ctrl+T ${showThinking ? "hide" : "show"} thinking · Ctrl+F search · Esc terminal`;
+    bar.unshift("", st, rule);
+    // Mode, model and background work on the left (tap the mode to switch), key hints on the right.
+    const inf = infoText();
+    const fits = (k: string) => W >= 70 && vis(inf.text) + vis(k) + 3 <= inner - 2;
+    const k2 = fits(keys) ? keys : fits("/ commands · Esc terminal") ? "/ commands · Esc terminal" : "";
+    const hint = !inf.text ? fg(T.sub) + keys : fg(T.sub) + inf.text + (k2 ? " ".repeat(inner - 2 - vis(inf.text) - vis(k2)) + k2 : "");
+    bar.push(rule, "", "  " + clip(hint, inner - 2) + C.reset);
+    infoRow = -2; infoCols = inf.modeCols;
+    barRows = bar.length;
+  } else { bar.unshift(""); bar.push(""); } // the field's picture reaches half a row above and below the text
+
+  const BOTTOM = W < 70 && !plain ? 2 : 0;
+  const top = nav.length;
+  // iMessage has no status line: anything you need to see gets a row above the field while it lasts.
+  if (!plain) {
+    const n = S.flash && Date.now() < S.flashUntil ? fg(T.orange) + S.flash : prompt ? fg(T.orange) + "● Waiting for your answer" : foot.compacting ? fg(T.orange) + "● Compacting the conversation…" : state.note ? fg(T.orange) + "● " + state.note : errShown ? fg(T.red) + `● ${state.agent}: ${agentError}` : foot.ctx ? fg(T.orange) + `● ${foot.ctx} context left` : "";
+    if (n) chipRows.push("  " + clip(n, inner - 4) + C.reset);
+    // Mode, model and background work, dim, under everything else; tap the mode to switch it.
+    const inf = infoText();
+    if (inf.text) { infoRow = chipRows.length; infoCols = inf.modeCols; chipRows.push("  " + fg(T.sub) + clip(inf.text, inner - 4) + C.reset); }
+  }
+  const footer = chipRows.length + barRows;
+  const avail = Math.max(1, H - (top + footer + BOTTOM));
+  const maxScroll = Math.max(0, body.length - avail);
+  if (first > 0 && S.scroll + avail * 2 > body.length) { tailN *= 2; return drawThreadGfx(W, H); }
+  if (!S.scroll && !searchMode) tailN = TAIL;
+  // Search: find matching lines (newest first) and scroll the current one into the middle.
+  if (searchMode && search.q) {
+    const q = search.q.toLowerCase();
+    const found: number[] = [];
+    for (let k = body.length - 1; k >= 0; k--) if (body[k].replace(ESC_RE, "").toLowerCase().includes(q)) found.push(k);
+    search.count = found.length;
+    if (search.jump && found.length) {
+      const k = found[search.idx % found.length];
+      S.scroll = Math.max(0, Math.min(maxScroll, body.length - (k + Math.ceil(avail / 2))));
+    }
+    search.jump = false;
+  } else search.count = 0;
+  S.scroll = Math.min(S.scroll, maxScroll);
+  threadRows = [top + 1, top + avail];
+  const end = body.length - S.scroll, start = Math.max(0, end - avail);
+  const view = body.slice(start, end);
+  const padTop = avail - view.length;
+  while (view.length < avail) view.unshift("");
+  if (S.scroll) view[view.length - 1] = fg(T.blue) + center(`↓ ${S.scroll} lines below`, inner) + C.reset;
+
+  const rows = [...nav, ...view, ...chipRows, ...bar];
+  if (PROF) require("fs").appendFileSync(PROF, `  layout ${(performance.now() - T0).toFixed(1)}ms body=${body.length}\n`);
+  let out = paintFrame(rows, margin, agentTitle || state.agent, H);
+  // Images are collected separately and only touched when they change. Then every position is
+  // cleared (not the image data) and placed fresh: moving a placement left stale copies behind.
+  const frameText = out; out = "";
+  hits = []; stackHits = [];
+  // Pictures behind the text.
+  const firstRow = top + padTop + 1; // screen row of body[start]
+  rowMsg = new Map();
+  for (let k = start; k < end; k++) if (lineMsg[k]) rowMsg.set(firstRow + (k - start), lineMsg[k]);
+  rowActs = [];
+  for (const a of lineActs) if (a.line >= start && a.line < end) rowActs.push({ row: firstRow + (a.line - start), c0: margin + 1 + a.c0, c1: margin + 1 + a.c1, fn: a.fn });
+  const chipRow = (k: number) => top + avail + k + 1;
+  if (tRows.length) rowActs.push({ row: chipRow(taskTop), c0: margin + 1, c1: margin + inner, fn: () => { S.tasksOpen = !(S.tasksOpen ?? W >= 70); } });
+  if (infoCols) {
+    const row = infoRow === -2 ? rows.length : chipRow(infoRow);
+    rowActs.push({ row, c0: margin + 2, c1: margin + 3 + infoCols, fn: () => { cycleMode(); } });
+  }
+  const menuRow0 = rows.length - barRows - chipRows.length + 1 + menuTop;
+  menu.forEach((c, k) => rowActs.push({ row: menuRow0 + k, c0: margin + 1, c1: margin + inner, fn: () => { S.input = c.name + " "; S.menuSel = 0; } }));
+  // Send / stop button at the right end of the field's last text row.
+  // Tapping a suggestion fills it in.
+  if (!S.input && suggestion && !state.working && !prompt && !searchMode) rowActs.push({ row: plain ? rows.length - padBottom - shown.length + 1 : rows.length - 1, c0: margin + 1, c1: margin + inner - 6, fn: () => { S.input = suggestion; } });
+  if (plain && state.working) rowActs.push({ row: rows.length - padBottom - shown.length - 1, c0: margin + inner - 6, c1: margin + inner, fn: stopAgent });
+  if (!plain) rowActs.push({ row: rows.length - 1, c0: margin + inner - 5, c1: margin + inner, fn: () => {
+    if (S.input.trim() || attached.length) { const t = S.input; S.input = ""; send(t); } else if (state.working) stopAgent();
+  } });
+  const visLines = end - start;
+  for (const L of layers) {
+    const relTop = L.line - start;
+    const from = Math.max(0, -relTop), to = Math.min(L.rows, visLines - relTop);
+    if (L.caps !== undefined) {
+      // A bubble: row 0 of its 3-row picture on its top row, row 2 on its bottom row; text rows are cells.
+      for (const [line, pr] of [[0, 0], [L.caps + 1, 2]]) {
+        const r = relTop + line;
+        if (r >= 0 && r < visLines) out += putPic(L.pc, firstRow + r - pr, margin + L.col + 1, L.cols, 3, pr, pr + 1, L.z ?? -1);
+      }
+      continue;
+    }
+    out += putPic(L.pc, firstRow + relTop, margin + L.col + 1, L.cols, L.rows, from, to, L.z ?? -1);
+  }
+  if (!plain) for (const f of fills) if (f.line >= start && f.line < end) out += fillRect(f.rgb, firstRow + (f.line - start), margin + 1 + f.col, f.cols);
+  for (const st of stacks) {
+    const relTop = st.line - start;
+    const from = Math.max(0, -relTop), to = Math.min(st.rows, visLines - relTop);
+    if (to <= from) continue;
+    const pc = stackPic(st.key, st.imgs, stackFront.get(st.key) ?? 0, st.cols, st.rows);
+    if (pc) out += putPic(pc, firstRow + relTop, margin + st.col + 1, st.cols, st.rows, from, to, 0);
+    const r0 = firstRow + relTop + from, r1 = firstRow + relTop + to - 1, c0 = margin + st.col + 1, c1 = c0 + st.cols;
+    hits.push({ r0, r1, c0, c1, imgs: st.imgs.map((_, i) => st.imgs[((stackFront.get(st.key) ?? 0) + i) % st.imgs.length]) });
+    stackHits.push({ r0, r1, c0, c1, key: st.key, imgs: st.imgs });
+  }
+  for (const sp of strips) {
+    const relTop = sp.line - start;
+    if (relTop < 0 || relTop + sp.rows > visLines) continue; // only whole rows of thumbnails
+    const r0 = firstRow + relTop, c0 = margin + 1 + sp.col;
+    const tp = trayPic(sp.imgs, sp.tc, sp.rows, false);
+    if (tp) out += putPic(tp, r0, c0, sp.imgs.length * (sp.tc + 1), sp.rows, 0, sp.rows, 0);
+    sp.imgs.forEach((im, i) => hits.push({ r0, r1: r0 + sp.rows - 1, c0: c0 + i * (sp.tc + 1), c1: c0 + i * (sp.tc + 1) + sp.tc - 1, imgs: [im] }));
+  }
+  out += linkIcons();
+  const barTop = rows.length - barRows + 1;
+  if (!plain) out += putPic(composePic(inner, barRows, mode), barTop, margin + 1, inner, barRows, 0, barRows, -2);
+  if (trayImgs.length) {
+    const trayTop = rows.length - barRows - chipRows.length + 2, c0 = margin + 1 + ind;
+    const cols = trayImgs.length * (tileCols + 1);
+    const tp = trayPic(trayImgs, tileCols, TRAY_ROWS);
+    if (tp) out += putPic(tp, trayTop, c0, cols, TRAY_ROWS, 0, TRAY_ROWS, 0);
+    trayImgs.forEach((im, i) => hits.push({ r0: trayTop, r1: trayTop + TRAY_ROWS - 1, c0: c0 + i * (tileCols + 1), c1: c0 + i * (tileCols + 1) + tileCols - 1, imgs: [...trayImgs.slice(i), ...trayImgs.slice(0, i)] }));
+  }
+  placedLast.clear(); placedNow.clear(); pidCount.clear();
+  out = frameText + (out !== lastImg ? ((lastImg = out), "\x1b_Ga=d,d=a,q=2\x1b\\" + out) : "");
+  const inputRow = (plain ? rows.length - padBottom : rows.length - 1) - (S.input ? shown.length - 1 - iv.row : 0);
+  const inputCol = margin + ind + 1 + (S.input ? iv.col : 0);
+  fieldMap = S.input ? { top: inputRow - iv.row, col: margin + ind + 1, lines: iv.lines } : null;
+  return out + `${E}${inputRow};${inputCol}H${E}?25h`;
+}
+// The text renderer's photo cards use their own placements; clear them when switching.
+export function retiredClear() { return ""; }
+
+export const PROF = process.env.REXCHAT_PROF;
+export let lastKind = "", lastOverlay = "", lastCursor = "", lastSize = "";
+export function draw() {
+  const t0 = performance.now();
+  // Read the size fresh every frame: a resize signal can go missing (the iPhone keyboard
+  // closing, say), which left the old, shorter frame on screen.
+  let W = process.stdout.columns || 80, H = process.stdout.rows || 24;
+  try { const ws = process.stdout.getWindowSize?.(); if (ws?.[0] && ws?.[1]) [W, H] = ws; } catch {}
+  if (`${W}x${H}` !== lastSize) { if (lastSize) { S.lastFrame = ""; process.stdout.write(E + "16t"); } lastSize = `${W}x${H}`; }
+  const kind = preview ? "preview" : graphics() ? "gfx" : "text";
+  // lastFrame = "" anywhere means "repaint everything" (resize, theme, errors, new cell size).
+  // lastImg starts as something no frame produces, so the first frame always clears old images,
+  // even when it has none of its own (switching to the plain look).
+  if (S.lastFrame === "" || kind !== lastKind) { painted = []; paintedTitle = ""; lastImg = "\0"; lastOverlay = ""; }
+  lastKind = kind; S.lastFrame = "drawn";
+  const render = () => (kind === "preview" ? drawPreview(W, H) : kind === "gfx" ? drawThreadGfx(W, H) : drawThread(W, H));
+  let out = render();
+  // A highlight (selection, search) sits on top of rows; when it changes, repaint rows under it.
+  let ov = selectionOverlay();
+  if (ov !== lastOverlay) {
+    painted = [];
+    out = `\x1b_Ga=d,d=i,i=${swatch(SELECT()).id},q=2\x1b\\\x1b_Ga=d,d=i,i=${swatch(FOUND()).id},q=2\x1b\\` + out.replace(/\x1b\[\d+;\d+H\x1b\[\?25[hl]$/, "") + render();
+    ov = selectionOverlay(); lastOverlay = ov;
+  }
+  // The cursor sequence ends every frame; split it off so an unchanged frame writes nothing.
+  const cur = out.match(/\x1b\[\d+;\d+H\x1b\[\?25[hl]$/)?.[0] || "";
+  const body = cur ? out.slice(0, -cur.length) : out;
+  if (!body && cur === lastCursor) { if (PROF) require("fs").appendFileSync(PROF, `same ${(performance.now() - t0).toFixed(1)}ms\n`); return; }
+  lastCursor = cur;
+  // Synchronized update: Rex shows the whole frame at once, so nothing flickers mid-draw.
+  process.stdout.write("\x1b[?2026h" + body + (body && ov ? ov : "") + cur + "\x1b[?2026l");
+  if (PROF) require("fs").appendFileSync(PROF, `draw ${(performance.now() - t0).toFixed(1)}ms ${body.length}b sends=${(body.match(/a=t,/g) || []).length}\n`);
+}
+
+export function drawThread(W: number, H: number): string {
+  // Very wide windows cap at 160 columns, centred, so your bubbles and the replies stay within one glance.
+  const margin = W > 166 ? Math.floor((W - 160) / 2) : W >= 100 ? 3 : 1;
+  const inner = Math.max(24, W - margin * 2);
+  const bubbleText = Math.max(12, Math.floor(inner * (W >= 100 ? 0.62 : 0.78)) - 4);
+  const msgs = state.msgs;
+  const live = state.working && msgs.length && msgs[msgs.length - 1].role === "agent" ? msgs[msgs.length - 1] : null;
+  // A send is confirmed once any user message at or after it reaches the transcript.
+  prunePending(msgs);
+
+  type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[]; trail?: Trail };
+  const items: Item[] = msgs.map((m) => ({ role: m.role, text: m.text, at: m.at, trail: m.trail }));
+  for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
+  const lastUser = items.map((m) => m.role).lastIndexOf("user");
+
+  const body: string[] = [];
+  type Card = { line: number; rows: number; cols: number; x: number; fan: number; imgs: Img[] };
+  const cards: Card[] = [];
+  lastPhotos = [];
+  let prevAt = 0;
+  if (searchMode) tailN = Number.MAX_SAFE_INTEGER; // and stays laid out after, until you're back at the bottom
+  const first = Math.max(0, items.length - tailN);
+  prevAt = items[first - 1]?.at || 0;
+  items.forEach((m, i) => {
+    if (i < first) return;
+    if (m.role === "event") { body.push("", fg(T.sub) + center(`── ${m.text} ──`, inner) + C.reset, ""); return; }
+    const next = items[i + 1], prev = items[i - 1];
+    if (m.at && (!prevAt || m.at - prevAt > 15 * 60 * 1000)) { body.push(""); body.push(fg(T.sub) + center(dayStamp(m.at), inner) + C.reset); }
+    if (m.at) prevAt = m.at;
+    if (prev && prev.role !== m.role) body.push("");
+    if (m.role === "user") {
+      const { text, files } = splitMemo(m.text);
+      const imgs = files.filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
+      const rest = files.filter((f) => !imgs.some((g) => g.src === f.path));
+      if (imgs.length) {
+        // Photo card; several photos fan out behind the first, as in Messages.
+        const fan = Math.min(imgs.length - 1, 2);
+        const maxCols = Math.min(W >= 100 ? 34 : Math.floor(inner * 0.6), 40);
+        const box = fit(imgs[0], maxCols, 14);
+        const x = Math.max(0, inner - box.cols - fan * 2 - 1);
+        cards.push({ line: body.length, rows: box.rows, cols: box.cols, x, fan, imgs });
+        for (let k = 0; k < box.rows + fan; k++) body.push("");
+        const cap = imgs.length > 1 ? `🖼 ${imgs.length} photos · click to view` : `🖼 ${imgs[0].name} · click to view`;
+        body.push(fg(T.sub) + rightAlign(cap + " ", inner) + C.reset);
+        lastPhotos = imgs;
+      }
+      if (rest.length) body.push(...bubble([attachLabel(rest)], T.chip, T.text, false, "right", inner));
+      const lines: string[] = [];
+      if (text) lines.push(...memoize(`tu|${bubbleText}|${text}`, () => text.split("\n").flatMap((l) => wrap(l, bubbleText))));
+      if (lines.length) body.push(...bubble(lines, T.fill, T.onBlue, !next || next.role !== "user", "right", inner));
+      if (i === lastUser) {
+        const agentAfter = items.slice(i + 1).some((x) => x.role === "agent");
+        const receipt = m.pending ? (state.working ? "Queued" : "Sending…") : state.working || agentAfter ? "Read" : "Delivered";
+        body.push(fg(T.sub) + rightAlign(receipt + " ", inner) + C.reset);
+      }
+    } else {
+      if (showThinking && m.trail?.length) for (const l of workLines(m.trail, m.trail.map((e) => e.k).lastIndexOf("note"), inner - 4)) body.push("  " + l);
+      const lines: string[] = [...memoize(`ta|${themeKey()}|${bubbleText}|${m.text}`, () => prose(m.text).flatMap((l) => wrap(l, bubbleText)))];
+      while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+      body.push(...bubble(lines.length ? lines : [""], T.gray, T.text, !next || next.role !== "agent", "left", 1));
+    }
+  });
+  if (!welcomed) body.push(...welcomeCard(inner));
+  if (showThinking && (state.working || state.msgs[state.msgs.length - 1]?.role === "user") && tailTrail(state.trail).length) { body.push(state.working ? "" : "  " + C.gray + "stopped" + C.reset); for (const l of workLines(tailTrail(state.trail), -1, inner - 4)) body.push("  " + l); }
+  if (state.working) {
+    body.push("");
+    const k = tick % 3;
+    const dots = [0, 1, 2].map((d) => (d === k ? fg(T.text) : fg(T.sub)) + "●").join(" ");
+    body.push(...bubble([dots + C.reset], T.gray, T.text, true, "left", 1));
+    const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
+    const note = live ? (live.text.split("\n").find((l) => l.trim()) || "") : ""; // text renderer
+    const meta = [el, state.steps ? `${state.steps} step${state.steps === 1 ? "" : "s"}` : "", note].filter(Boolean).join(" · ");
+    if (meta) body.push("  " + fg(T.sub) + clip(meta, inner - 3) + C.reset);
+  }
+
+  // Navigation bar: "‹ Terminal", centred name and status, hairline.
+  const back = fg(T.blue) + "‹ Terminal" + C.reset;
+  const titleRow = back + " ".repeat(Math.max(1, Math.floor((inner - vis(state.agent)) / 2) - vis("‹ Terminal"))) + C.bold + state.agent + C.reset;
+  const subText = [foot.compacting ? "compacting…" : state.note || (state.working ? "typing…" : "Active"), infoText().text].filter(Boolean).join(" · ");
+  const nav = [titleRow, center(fg(state.note ? T.orange : T.sub) + subText + C.reset, inner), fg(T.hair) + "─".repeat(inner) + C.reset];
+
+  // Input bar: attachment chips, a rounded field, placeholder, and a send button.
+  const fw = inner, iw = fw - 7;
+  const iv = inputView(iw);
+  const shown = S.input ? iv.shown : [""];
+  const arrow = (S.input.trim() || attached.length ? fg(T.blue) : fg(T.hair)) + "⬆" + C.reset;
+  const edge = fg(T.hair);
+  const bar: string[] = [];
+  if (attached.length) {
+    const chips = attached.map((f) => `${bg(T.chip)}${fg(T.text)} ${ICONS[f.kind]} ${f.name}${f.bytes !== undefined ? ` · ${fmtBytes(f.bytes)}` : ""} ${C.reset}`).join(" ");
+    bar.push(" " + clip(chips, fw - 14) + "  " + fg(T.sub) + "⌫ removes" + C.reset);
+  }
+  bar.push(edge + "╭" + "─".repeat(fw - 2) + "╮" + C.reset);
+  shown.forEach((l, i) => {
+    const content = S.input ? l : fg(T.sub) + (lastPhotos.length ? "Message  ·  Ctrl+O views photos" : "Message") + C.reset;
+    const last = i === shown.length - 1;
+    bar.push(edge + "│" + C.reset + " " + content + " ".repeat(Math.max(0, fw - 4 - vis(content) - (last ? 2 : 0))) + (last ? arrow + " " : "") + edge + "│" + C.reset);
+  });
+  bar.push(edge + "╰" + "─".repeat(fw - 2) + "╯" + C.reset);
+
+  const BOTTOM = W < 70 ? 3 : 1;
+  const avail = Math.max(1, H - (nav.length + bar.length + BOTTOM));
+  const maxScroll = Math.max(0, body.length - avail);
+  if (first > 0 && S.scroll + avail * 2 > body.length) { tailN *= 2; return drawThread(W, H); }
+  if (!S.scroll && !searchMode) tailN = TAIL;
+  S.scroll = Math.min(S.scroll, maxScroll);
+  const end = body.length - S.scroll, start = Math.max(0, end - avail);
+  const view = body.slice(start, end);
+  const padTop = avail - view.length;
+  while (view.length < avail) view.unshift("");
+  if (S.scroll) view[view.length - 1] = fg(T.blue) + center(`↓ ${S.scroll} lines below · PgDn`, inner) + C.reset;
+  if (S.flash && Date.now() < S.flashUntil) nav[1] = fg(T.red) + center(S.flash, inner) + C.reset;
+
+  const rows = [...nav, ...view, ...bar];
+  let out = paintFrame(rows, margin, agentTitle || state.agent, H);
+  // Photo cards: only those fully on screen are drawn.
+  out += CLEAR_IMAGES;
+  hits = [];
+  const rowOf = (line: number) => nav.length + padTop + (line - start) + 1;
+  let pid = 1;
+  for (const c of cards) {
+    if (c.line < start || c.line + c.rows + c.fan > end - (S.scroll ? 1 : 0)) continue;
+    const top = rowOf(c.line), left = margin + c.x + 1;
+    for (let k = c.fan; k >= 1; k--) {
+      const im = c.imgs[k];
+      out += transmit(im) + place(im, top + c.fan - k, left + k * 2, c.cols, c.rows, -k, pid++);
+    }
+    out += transmit(c.imgs[0]) + place(c.imgs[0], top + c.fan, left, c.cols, c.rows, 0, pid++);
+    hits.push({ r0: top, r1: top + c.fan + c.rows, c0: left, c1: left + c.cols + c.fan * 2, imgs: c.imgs });
+  }
+  const inputRow = rows.length - 1 - (S.input ? shown.length - 1 - iv.row : 0);
+  const inputCol = margin + 3 + (S.input ? iv.col : 0);
+  fieldMap = S.input ? { top: inputRow - iv.row, col: margin + 3, lines: iv.lines } : null;
+  return out + `${E}${inputRow};${inputCol}H${E}?25h`;
+}
+export let rowMsg = new Map<number, string>();
+export let rowActs: { row: number; c0: number; c1: number; fn: () => void }[] = [];
+export const expandedSteps = new Set<string>();
+export let threadRows: [number, number] = [0, 0];
+// What chat mode shows under the field: Claude's mode, model and effort, and background work.
+export function infoText(): { text: string; modeCols: number } {
+  const agy = state.agent === "Antigravity";
+  const mode = !foot.mode ? "" : state.agent === "Claude" ? modeLabel(foot.mode) : agy ? foot.mode : "";
+  const model = agy ? agyModel : state.model ? state.model + (state.effort ? " · " + state.effort : "") : "";
+  const rest = [model, ...foot.extras, updateNote].filter(Boolean).join(" · ");
+  return { text: [mode, rest].filter(Boolean).join(" · "), modeCols: vis(mode) };
+}
+// The task list, above the field: one line folded (done/total and the current task), or every task.
+export function taskRows(width: number, phone: boolean): string[] {
+  const td = state.todos || [];
+  if (!td.length || (td.every((t) => t.status === "completed") && !state.working)) return [];
+  const done = td.filter((t) => t.status === "completed").length, cur = td.find((t) => t.status === "in_progress");
+  const open = S.tasksOpen ?? !phone;
+  const rows = [clip(fg(T.sub) + (open ? "▾" : "▸") + ` Tasks ${done}/${td.length}` + C.reset + (cur && !open ? "  " + fg(T.blue) + (cur.active || cur.text) + C.reset : ""), width)];
+  if (open) for (const t of td.slice(0, 10)) rows.push(clip(
+    t.status === "completed" ? fg(T.sub) + "  ✓ \x1b[9m" + t.text + C.reset
+      : t.status === "in_progress" ? fg(T.blue) + C.bold + "  ◼ " + (t.active || t.text) + C.reset
+      : fg(T.text) + "  ◻ " + t.text + C.reset, width));
+  if (open && td.length > 10) rows.push(fg(T.sub) + `    +${td.length - 10} more` + C.reset);
+  return rows;
+}

@@ -1,0 +1,232 @@
+// Reading the agent's screen: questions and menus, its footer, the draft in its input line, its
+// suggestion and on-screen errors. Each takes the captured text and changes nothing else, except that
+// readAgyFoot keeps the model it saw in agyModel.
+import { everMine } from "./sources.ts";
+
+// ----- your draft follows you between the terminal and chat mode -----
+// Read what's typed in the agent's input line (Claude "❯", Codex "›", Antigravity ">"). Text that arrives already
+// styled is the agent's grey suggestion, not something you typed.
+export function agentDraft(vt: string): { text: string; lines: number } {
+  // A menu on screen hides the input box, and its marked option ("› 1. Review hooks") looks like it.
+  const sc = plainText(vt);
+  if (parsePrompt(sc) || parseArrowMenu(sc)) return { text: "", lines: 0 };
+  const rows = stripOsc(vt.replace(/\r/g, "")).split("\n").slice(-12);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const line = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "");
+    let m = line.match(/^[❯›][  ](.*)$/);
+    // Antigravity: a blue ">" then a one-cell step, between two rules. Its own transcript also
+    // starts lines with ">", so only the line right under a rule counts.
+    const above = (rows[i - 1] || "").replace(/\x1b\[[0-9;]*m/g, "").trim();
+    // Typed text follows a one-cell step; its grey hint ("Accept-edits mode: …") a reset and a space.
+    if (!m && /^[─━]{4,}$/.test(above)) { m = line.match(/^>(.*)$/); if (m) m[1] = m[1].replace(/^(?:\x1b\[0?m)*(?: |\x1b\[1C)?/, ""); }
+    if (!m) continue;
+    // Typed text may follow a bare colour reset; a suggestion starts styled (cursor block, grey).
+    m[1] = m[1].replace(/^(\x1b\[0?m)+/, "");
+    if (/^\x1b\[/.test(m[1]) || !m[1].trim()) return { text: "", lines: 0 };
+    const plain = (l: string) => plainText(l).replace(/\s+$/, "");
+    // The agent wraps a long line onto indented rows, as it does a real newline. A row is a wrap
+    // when the next row's first word couldn't have fit after it; a word longer than a row is cut
+    // mid-word with no space. Pane width comes from the input box's rule, else the longest row.
+    const all = vt.replace(/\r/g, "").split("\n").map(plain), cols = (r: string) => [...r].length;
+    const rules = all.filter((r) => /^[─━]{4,}$/.test(r.trim())).map((r) => cols(r.trim()));
+    const width = rules.length ? Math.max(...rules) : Math.max(0, ...all.map(cols));
+    let text = plain(m[1]), prev = plain(rows[i]), lines = 1;
+    for (let k = i + 1; k < rows.length; k++) {
+      const t = plain(rows[k]); if (!t.trim() || /^[─━]{4,}/.test(t.trim())) break;
+      const body = t.replace(/^ {2}/, ""), first = body.match(/^\S*/)![0], last = prev.match(/\S*$/)![0];
+      text += cols(prev) + 1 + cols(first) <= width ? "\n" + body : cols(prev) >= width && cols(last) + cols(first) > width - 2 ? body : " " + body;
+      prev = t; lines++;
+    }
+    return { text, lines };
+  }
+  return { text: "", lines: 0 };
+}
+
+// ----- questions and permission prompts, read off the hidden agent pane -----
+export type Prompt = { question: string[]; options: { n: number; label: string; desc: string }[]; cur: number; kind?: "rewind" };
+export function parsePrompt(screen: string): Prompt | null {
+  const lines = screen.split("\n").slice(-50).map((l) => l.replace(/[│┃╭╮╰╯]/g, " ").replace(/\s+$/, ""));
+  const opt = /^\s*([❯›>▶→])?\s*(\d{1,2})[.)]\s+(.*\S)/;
+  let last = -1;
+  for (let i = lines.length - 1; i >= 0 && i >= lines.length - 14; i--) if (opt.test(lines[i])) { last = i; break; }
+  if (last < 0) return null;
+  const opts: { n: number; label: string; desc: string; marked: boolean; at: number }[] = [];
+  let gap = 0;
+  for (let i = last; i >= 0; i--) {
+    const m = lines[i].match(opt);
+    if (m) {
+      const n = +m[2];
+      if (opts.length && n !== opts[0].n - 1) break;
+      // Indented lines between this option and the next describe this one.
+      const desc = opts.length ? lines.slice(i + 1, opts[0].at).map((x) => x.trim()).filter(Boolean).join(" ") : "";
+      opts.unshift({ n, label: m[3].trim(), desc, marked: !!m[1], at: i });
+      gap = 0;
+      if (n === 1) break;
+    } else if (++gap > 3) break;
+  }
+  if (opts.length < 2 || opts[0].n !== 1 || !opts.some((o) => o.marked)) return null;
+  // Descriptions sit under their option; the walk above attached each to the wrong neighbour, so redo it.
+  for (let k = 0; k < opts.length; k++) {
+    const stop = k + 1 < opts.length ? opts[k + 1].at : Math.min(lines.length, opts[k].at + 3);
+    const d: string[] = [];
+    for (let i = opts[k].at + 1; i < stop; i++) { if (!/^\s{3,}\S/.test(lines[i])) break; d.push(lines[i].trim()); }
+    opts[k].desc = d.join(" ");
+  }
+  const question: string[] = [];
+  let i = opts[0].at - 1;
+  while (i >= 0 && !lines[i].trim()) i--;
+  for (; i >= 0 && question.length < 5; i--) {
+    const t = lines[i].trim();
+    if (!t || /^[─━═\-_]{4,}$/.test(t)) break;
+    question.unshift(t.replace(/^[☐☒✔]\s*/, ""));
+  }
+  return { question, options: opts.map(({ n, label, desc }) => ({ n, label, desc })), cur: Math.max(0, opts.findIndex((o) => o.marked)) };
+}
+// Unnumbered menus: the current choice has a marker in front and a hint line sits under them.
+// Antigravity's hint reads "↑/↓ Navigate · enter Confirm"; Claude's (folder trust) "enter to confirm ·
+// esc to cancel". Options are told apart by that marker or a two-space indent.
+export function parseArrowMenu(screen: string): Prompt | null {
+  const lines = screen.split("\n").slice(-40).map((l) => l.replace(/[│┃╭╮╰╯]/g, " ").replace(/\s+$/, ""));
+  // Claude's hint must be the whole row, so a reply that quotes those words isn't read as a menu.
+  const claudeHint = /^\s*enter to confirm\s*·\s*esc to cancel\s*$/i;
+  let hint = -1;
+  for (let i = lines.length - 1; i >= 0 && i >= lines.length - 8; i--) {
+    if (claudeHint.test(lines[i]) || (/↑\s*\/?\s*↓/.test(lines[i]) && /enter/i.test(lines[i]))) { hint = i; break; }
+  }
+  if (hint < 0) return null;
+  const claude = claudeHint.test(lines[hint]);
+  let end = hint - 1;
+  while (end >= 0 && !lines[end].trim()) end--;
+  // Claude's hint sits right under its options; further away it belongs to something else.
+  if (claude && hint - end > 2) return null;
+  const opt = /^(\s*)([>❯›▶])?\s*(\S.*)$/;
+  const opts: { label: string; marked: boolean; at: number }[] = [];
+  let indent = -1;
+  for (let i = end; i >= 0 && opts.length < 12; i--) {
+    const m = lines[i].match(opt);
+    if (!m || !lines[i].trim() || /^[─━═]{4,}/.test(lines[i].trim())) break;
+    const ind = m[2] ? m[1].length : m[1].length - 2;
+    if (indent >= 0 && ind !== indent) break;
+    indent = ind;
+    opts.unshift({ label: m[3].trim(), marked: !!m[2], at: i });
+  }
+  if (opts.length < 2 || opts.filter((o) => o.marked).length !== 1) return null;
+  // Its slash-command menu has the same hint; that's typing in progress, not a question.
+  if (/tab Complete/i.test(lines[hint]) || opts.every((o) => o.label.startsWith("/"))) return null;
+  const question: string[] = [];
+  let i = opts[0].at - 1;
+  while (i >= 0 && !lines[i].trim()) i--;
+  // The question can sit a paragraph or two above the explanation (Claude's trust prompt has three).
+  let paras = 0;
+  const maxParas = claude ? 3 : 2;
+  for (; i >= 0 && question.length < (claude ? 8 : 6); i--) {
+    const t = lines[i].trim();
+    if (/^[─━═\-_]{4,}$/.test(t)) break;
+    if (!t) { if (++paras >= maxParas || !lines[i - 1]?.trim()) break; continue; }
+    question.unshift(t);
+  }
+  return { question, options: opts.map((o, k) => ({ n: k + 1, label: o.label, desc: "" })), cur: opts.findIndex((o) => o.marked) };
+}
+// Claude's rewind picker (double Esc or /rewind): your earlier messages, unnumbered, with what each
+// would undo on the line under it. Entries are told from those lines by matching your messages.
+export function parseRewind(screen: string): Prompt | null {
+  const lines = screen.split("\n").slice(-60).map((l) => l.replace(/\s+$/, ""));
+  const end = lines.findLastIndex((l) => /enter to continue/.test(l));
+  if (end < 0) return null;
+  let start = -1;
+  for (let i = end - 1; i >= 0 && i > end - 50; i--) if (lines[i].trim() === "Rewind") { start = i; break; }
+  if (start < 0) return null;
+  const mine = [...everMine];
+  const isEntry = (t: string) => t === "(current)" || mine.some((u) => { const q = t.replace(/…$/, "").trim(); return q.length >= 2 && u.startsWith(q.slice(0, 40)); });
+  const options: Prompt["options"] = [];
+  let cur = 0;
+  for (let i = start + 1; i < end; i++) {
+    const raw = lines[i], marked = /^\s*❯\s/.test(raw), t = raw.replace(/^\s*❯?\s*/, "").trim();
+    if (!t) continue;
+    if (marked || isEntry(t)) { if (marked) cur = options.length; options.push({ n: options.length + 1, label: t, desc: "" }); }
+    else if (options.length) options[options.length - 1].desc = (options[options.length - 1].desc + " " + t).trim();
+  }
+  return options.length >= 2 ? { question: ["Rewind", "Go back to before which message?"], options, cur, kind: "rewind" } : null;
+}
+// Claude Code's footer: its mode ("⏵⏵ accept edits on", "⏸ plan mode on"), then whatever else is
+// running ("1 shell", "← 4 agents"). Also the low-context warning and compaction in progress.
+export type Foot = { mode: string; extras: string[]; ctx: string; compacting: boolean };
+export function readFoot(screen: string): Foot {
+  const rows = screen.split("\n").map((r) => r.trim()).filter(Boolean);
+  const tail = rows.slice(-6);
+  let mode = "", extras: string[] = [];
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const m = tail[i].match(/^(?:⏵⏵|⏸|⏵)\s+(.+?)\s+on\b\s*(.*)$/), q = /^\? for shortcuts/.test(tail[i]);
+    if (!m && !q) continue;
+    mode = m ? m[1].replace(/ mode$/, "") : "default";
+    extras = (m ? m[2] : tail[i]).split("·").map((x) => x.replace(/\(shift\+tab to cycle\)|\? for shortcuts/g, "").trim().replace(/^[←→↑↓]\s*/, ""))
+      .filter((x) => x && !/^esc to|to cycle|to manage|shortcuts|^ctrl\+|^shift\+|^tab to/i.test(x));
+    break;
+  }
+  const near = rows.slice(-15).join("\n");
+  const ctx = near.match(/Context left until auto-compact:\s*(\d+%)/)?.[1] || near.match(/Context low \((\d+%) remaining\)/)?.[1] || "";
+  return { mode, extras, ctx, compacting: /Compacting conversation/.test(near) };
+}
+// Antigravity's footer, bottom right: "accept-edits · Gemini 4 Hydrogen · medium" (mode, model, effort).
+export let agyModel = "";
+export function readAgyFoot(screen: string): Foot {
+  const rows = screen.split("\n").map((r) => r.trim()).filter(Boolean).slice(-3);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const m = rows[i].match(/(?:^|\s{2,})([a-z][\w-]*) · ([^·]+ · \S+)$/);
+    if (m) { agyModel = m[2]; return { mode: m[1], extras: [], ctx: "", compacting: false }; }
+  }
+  return { mode: "", extras: [], ctx: "", compacting: false };
+}
+export const modeLabel = (m: string) => (m === "plan" || m === "manual" ? "⏸ " : m === "default" ? "" : "⏵⏵ ") + (m === "default" ? "default mode" : m === "plan" || m === "auto" || m === "manual" ? m + " mode" : m);
+// Some screens (Codex's folder trust) draw at the top and pad the pane with rows holding one space,
+// which --trim keeps; they'd push the content out of the bottom-anchored windows the readers use.
+export function dropPadding(screen: string): string {
+  const rows = screen.split("\n");
+  let n = rows.length;
+  while (n > 0 && !plainText(rows[n - 1]).trim()) n--;
+  return rows.slice(0, n).join("\n");
+}
+// Screen text from a vt capture: cursor steps become spaces; colours, hyperlinks (OSC 8, as on
+// Claude's "Security guide" link) and any other escape sequences go.
+export function stripOsc(vt: string): string { return vt.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b[P^_X][^\x1b]*\x1b\\/g, ""); }
+export function plainText(vt: string): string {
+  return stripOsc(vt.replace(/\r/g, "")).replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "")
+    .replace(/\x1b[()#%][0-9A-Za-z@]/g, "").replace(/\x1b[^\[\]]?/g, "").replace(/\u00a0/g, " ");
+}
+// Claude's suggested next prompt: grey text in its empty input line (Tab accepts it there).
+export function readSuggestion(vt: string): string {
+  const rows = stripOsc(vt.replace(/\r/g, "")).split("\n").slice(-12);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const m = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "").match(/^[❯›][\u00a0 ](.*)$/);
+    if (!m) continue;
+    // Typed text starts plain; a suggestion starts styled (the cursor block, then grey).
+    if (!/^\x1b\[/.test(m[1].replace(/^(\x1b\[0?m)+/, ""))) return "";
+    const text = plainText(m[1]).trim();
+    // Claude's empty-field placeholder (Try "how does <filepath> work?") is an example, not a suggestion.
+    return text.length > 1 && !/^Try "[^"]+"$/.test(text) ? text : "";
+  }
+  return "";
+}
+export function codexError(screen: string): string {
+  const rows = screen.split("\n").slice(-20);
+  const i = rows.map((r) => r.trimStart().startsWith("■ ")).lastIndexOf(true);
+  if (i < 0) return "";
+  let e = rows[i].trim().slice(2);
+  for (let k = i + 1; k < rows.length && rows[k].trim() && !/^[›❯]/.test(rows[k].trim()); k++) e += " " + rows[k].trim();
+  const m = e.match(/"message":"((?:[^"\\]|\\.)*)"/);
+  return (m ? m[1].replace(/\\"/g, '"') : e).replace(/\s+/g, " ").trim().slice(0, 400);
+}
+// Antigravity prints a failed turn ("⚠ Individual quota reached…") on screen only, under your
+// message, and its conversation is left looking unfinished. Only a warning after your latest
+// message counts; the input box (between the last two rules) is left out.
+export function agyError(screen: string): string {
+  const rows = screen.split("\n").slice(-30).map((r) => r.trim());
+  const rules = rows.map((r, i) => (/^[─━]{20,}$/.test(r) ? i : -1)).filter((i) => i >= 0);
+  const end = rules.length >= 2 ? rules[rules.length - 2] : rows.length;
+  const body = rows.slice(0, end);
+  const w = body.map((r) => r.startsWith("⚠")).lastIndexOf(true);
+  if (w < 0 || body.map((r) => /^> \S/.test(r)).lastIndexOf(true) > w) return "";
+  let e = body[w].slice(1).trim();
+  for (let k = w + 1; k < body.length && body[k] && !/^(Error ID|[─━])/.test(body[k]); k++) e += " " + body[k];
+  return e.replace(/\s+/g, " ").trim().slice(0, 400);
+}
