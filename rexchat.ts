@@ -2391,7 +2391,7 @@ function agentDraft(vt: string): { text: string; lines: number } {
   const rows = stripOsc(vt.replace(/\r/g, "")).split("\n").slice(-12);
   for (let i = rows.length - 1; i >= 0; i--) {
     const line = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "");
-    let m = /^[❯›]\s+\d{1,2}[.)]\s/.test(plainText(line)) ? null : line.match(/^[❯›][  ](.*)$/);
+    let m = line.match(/^[❯›][  ](.*)$/);
     // Antigravity: a blue ">" then a one-cell step, between two rules. Its own transcript also
     // starts lines with ">", so only the line right under a rule counts.
     const above = (rows[i - 1] || "").replace(/\x1b\[[0-9;]*m/g, "").trim();
