@@ -51,7 +51,8 @@ if [ "${1:-}" = "--update" ]; then
   need tar
   need jq
   mkdir -p "$SHARE"
-  LOCK="$SHARE/.updating"
+  # The lock sits beside the installed copy, not in it: installing swaps that folder out.
+  LOCK="$SHARE.updating"
   if ! mkdir "$LOCK" 2>/dev/null; then
     # A lock left by an update that died more than an hour ago doesn't count.
     if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then rm -rf "$LOCK"; mkdir "$LOCK"; else say "An update is already running."; exit 0; fi
@@ -72,7 +73,7 @@ if [ "${1:-}" = "--uninstall" ]; then
   need jq
   remove_require
   rm -f "$REXCONF/chatmode.lua" "$BIN/rexchat"
-  rm -rf "$SHARE"
+  rm -rf "$SHARE" "$SHARE.new" "$SHARE.old" "$SHARE.updating"
   strip_hook "$HOME/.claude/settings.json"
   strip_hook "$HOME/.codex/hooks.json"
   rm -f "$HOME/.claude/commands/chat.md"
@@ -86,13 +87,23 @@ need bun
 need jq
 
 mkdir -p "$SHARE" "$BIN" "$REXCONF"
-cp "$SRC/rexchat.ts" "$SRC/chat-hook.sh" "$SRC/package.json" "$SHARE/"
-rm -rf "$SHARE/src" && cp -R "$SRC/src" "$SHARE/src"
-# An update runs the installed install.sh while this replaces it: rename a new copy over it, so
-# the running shell keeps reading the old file instead of the new one at the old offset.
-cp "$SRC/install.sh" "$SHARE/.install.sh.new" && mv -f "$SHARE/.install.sh.new" "$SHARE/install.sh"
+# Build the new copy beside the installed one, then swap the folders, so no view ever sees half
+# of each. An update runs the installed install.sh; renaming its folder keeps that open file intact.
+NEW="$SHARE.new"
+rm -rf "$NEW"
+mkdir -p "$NEW"
+cp "$SRC/rexchat.ts" "$SRC/chat-hook.sh" "$SRC/package.json" "$SRC/install.sh" "$NEW/"
+if [ -f "$SRC/bun.lock" ]; then cp "$SRC/bun.lock" "$NEW/"; fi
+cp -R "$SRC/src" "$NEW/src"
+# Start from the packages already installed, so an update offline keeps them.
+if [ -d "$SHARE/node_modules" ]; then cp -R "$SHARE/node_modules" "$NEW/node_modules"; fi
 # The canvas library draws the bubbles; without it chat mode falls back to plain text.
-( cd "$SHARE" && bun install --production --silent ) || echo "note: couldn't install @napi-rs/canvas; chat mode will use the text renderer"
+( cd "$NEW" && bun install --production --silent ) || echo "note: couldn't install @napi-rs/canvas; chat mode will use the text renderer"
+if [ -f "$SHARE/version.json" ]; then cp "$SHARE/version.json" "$NEW/"; fi
+rm -rf "$SHARE.old"
+mv "$SHARE" "$SHARE.old"
+mv "$NEW" "$SHARE"
+rm -rf "$SHARE.old"
 chmod +x "$SHARE/chat-hook.sh"
 BUN=$(command -v bun)
 # The viewer runs under the agent's program name (claude, codex, agy) so Rex's

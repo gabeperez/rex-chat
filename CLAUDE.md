@@ -17,6 +17,7 @@ See README.md for what it does and how it reads each agent's transcript.
 
 ## Checking a change
 
+- `bun install` once, then `bun run typecheck` and `bun test` must pass.
 - `bun build rexchat.ts --target=bun --outfile=/tmp/rexchat.js` must compile.
 - `shellcheck -S warning install.sh chat-hook.sh` must pass.
 - `rexchat dump --target BLOCK` prints what the viewer parsed from an agent pane, without drawing.
