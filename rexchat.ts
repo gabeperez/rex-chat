@@ -151,6 +151,14 @@ function stepLine(name: string, a: any = {}): string {
     case "TodoWrite": case "TaskCreate": case "TaskUpdate": return "Updated the to-do list";
     case "ExitPlanMode": return "Proposed a plan";
     case "AskUserQuestion": return "Asked you a question";
+    // Antigravity's tools.
+    case "run_command": return a.toolSummary ? `Ran: ${short(a.toolSummary, 70)}` : `Ran ${short(a.CommandLine || "")}`;
+    case "read_file": case "view_file": return `Read ${base(a.Path || a.AbsolutePath || "")}`;
+    case "write_file": return `Created ${base(a.Path || "")}` + (typeof a.Content === "string" ? ` (+${lineCount(a.Content)})` : "");
+    case "edit_file": return `Edited ${base(a.Path || "")}` + (typeof a.Replacement === "string" ? ` (+${lineCount(a.Replacement)} −${lineCount(a.Target)})` : "");
+    case "search_web": return `Searched the web for ${short(a.query || "", 40)}`;
+    case "grep_search": case "find_by_name": return `Searched ${short(a.Query || a.Pattern || "", 40)}`;
+    case "call_mcp_tool": return `Used ${String(a.ToolName || "a tool").replace(/_/g, " ")}`;
     case "apply_patch": {
       const files = [...String(a.input || a.patch || a || "").matchAll(/\*\*\* (?:Update|Add) File: (.+)/g)].map((m) => base(m[1]));
       return files.length ? `Edited ${files.join(", ")}` : "Edited files";
@@ -398,7 +406,8 @@ class CodexSource {
 // ---------- Antigravity (SQLite of protobuf steps) ----------
 function varint(b: Uint8Array, i: number): [number, number] {
   let r = 0, m = 1;
-  for (;;) { const c = b[i++]; r += (c & 0x7f) * m; m *= 128; if (c < 0x80) return [r, i]; }
+  // A record cut off mid-number must end the read, not spin forever.
+  for (;;) { if (i >= b.length || m > 2 ** 63) throw new Error("bad varint"); const c = b[i++]; r += (c & 0x7f) * m; m *= 128; if (c < 0x80) return [r, i]; }
 }
 // Top-level fields of a protobuf message: field -> list of raw values.
 function pb(b: Uint8Array): Map<number, (number | Uint8Array)[]> {
@@ -462,6 +471,7 @@ class AgySource {
       this.sig = sig;
     }
     const msgs: Msg[] = []; let working = false, since: number | null = null, steps = 0;
+    let turn: string[] = [], trail: Trail = [];
     if (this.db) {
       let rows: any[] = [];
       try { rows = this.db.query("select idx, step_type, status, step_payload from steps order by idx").all(); } catch {}
@@ -474,12 +484,27 @@ class AgySource {
           if (t instanceof Uint8Array) pushMsg(msgs, "user", dec.decode(t), at);
           const s = pbGet(b, 5, 1, 1);
           since = typeof s === "number" ? s * 1000 : Date.now();
-          steps = 0;
+          steps = 0; turn = []; trail = [];
         } else if (r.step_type === 15) {
-          const t = pbGet(b, 20, 1);
+          // A reply: its thinking (3), what it says (1) and its tool calls (7: name 2, JSON args 3).
+          const body = (pbGet(b, 20) as Uint8Array) || new Uint8Array();
+          const f = pb(body);
+          const think = f.get(3)?.[0];
+          if (think instanceof Uint8Array && think.length) trail.push({ k: "think", s: dec.decode(think).trim() });
+          const t = f.get(1)?.[0];
+          if (t instanceof Uint8Array && t.length) trail.push({ k: "note", s: dec.decode(t).trim() });
+          for (const c of f.get(7) || []) {
+            if (!(c instanceof Uint8Array)) continue;
+            const cf = pb(c), n = cf.get(2)?.[0], a = cf.get(3)?.[0];
+            let args: any = {};
+            try { if (a instanceof Uint8Array) args = JSON.parse(dec.decode(a)); } catch {}
+            const line = stepLine(n instanceof Uint8Array ? dec.decode(n) : "tool", args);
+            turn.push(line); trail.push({ k: "step", s: line });
+            steps++;
+          }
           if (t instanceof Uint8Array) pushMsg(msgs, "agent", dec.decode(t), at);
-          const calls = (pb((pbGet(b, 20) as Uint8Array) || new Uint8Array()).get(7) || []).length;
-          steps += calls;
+          const l = msgs[msgs.length - 1];
+          if (l?.role === "agent") { l.steps = turn; l.trail = trail; }
         }
       }
       const last = rows[rows.length - 1];
@@ -489,7 +514,7 @@ class AgySource {
         working = !(finalReply && last.status === 3);
       }
     }
-    this.cached = { agent: this.name, msgs, working, since, steps, note: this.db ? "" : "looking for the Antigravity conversation…" };
+    this.cached = { agent: this.name, msgs, working, since, steps, note: this.db ? "" : "looking for the Antigravity conversation…", trail };
     return this.cached;
   }
 }
@@ -1420,7 +1445,9 @@ function drawThreadGfx(W: number, H: number): string {
   const items: Item[] = msgs.filter((m) => m !== live && !(m.role === "user" && /^\[Request interrupted by user/.test(m.text.trim()))).map((m) => ({ role: m.role, text: m.text, at: m.at, steps: m.steps, trail: m.trail }));
   for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
   // With thinking shown, the turn in progress appears as it happens.
-  if (showThinking && state.working && state.trail?.length) items.push({ role: "agent", text: "", trail: state.trail, live: true });
+  // A turn that ended without a reply (stopped, or failed like a used-up quota) still shows its steps.
+  const unanswered = !state.working && state.msgs[state.msgs.length - 1]?.role === "user";
+  if (showThinking && (state.working || unanswered) && state.trail?.length) items.push({ role: "agent", text: "", trail: state.trail, live: true });
   const lastUser = items.map((m) => m.role).lastIndexOf("user");
 
   const body: string[] = [];
@@ -1521,7 +1548,7 @@ function drawThreadGfx(W: number, H: number): string {
         if (rest.length) body.push(fg(T.sub) + rightAlign(`▸ ${clip(attachLabel(rest), inner - 4)} `, inner) + C.reset);
         pushPlain(userLines(text, Math.max(16, Math.floor(inner * 0.8)) - 2), "right");
       } else {
-        body.push(label(state.agent, T.orange, m.at, m.live ? "working" : ""));
+        body.push(label(state.agent, T.orange, m.at, m.live && state.working ? "working" : m.live ? "stopped" : ""));
         if (showThinking && m.trail?.length) {
           // Everything but the final reply; a turn in progress shows all of it.
           const wl = workLines(m.trail, m.live ? -1 : m.trail.map((e) => e.k).lastIndexOf("note"), inner - 4);
@@ -1922,7 +1949,7 @@ function drawThread(W: number, H: number): string {
     }
   });
   if (!welcomed) body.push(...welcomeCard(inner));
-  if (showThinking && state.working && state.trail?.length) { body.push(""); for (const l of workLines(state.trail, -1, inner - 4)) body.push("  " + l); }
+  if (showThinking && (state.working || state.msgs[state.msgs.length - 1]?.role === "user") && state.trail?.length) { body.push(state.working ? "" : "  " + C.gray + "stopped" + C.reset); for (const l of workLines(state.trail, -1, inner - 4)) body.push("  " + l); }
   if (state.working) {
     body.push("");
     const k = tick % 3;
@@ -2071,12 +2098,17 @@ function quit() {
   bye();
 }
 // ----- your draft follows you between the terminal and chat mode -----
-// Read what's typed in the agent's input line (Claude "❯", Codex "›"). Text that arrives already
+// Read what's typed in the agent's input line (Claude "❯", Codex "›", Antigravity ">"). Text that arrives already
 // styled is the agent's grey suggestion, not something you typed.
 function agentDraft(vt: string): { text: string; lines: number } {
   const rows = vt.replace(/\r/g, "").split("\n").slice(-12);
   for (let i = rows.length - 1; i >= 0; i--) {
-    const m = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "").match(/^[❯›][  ](.*)$/);
+    const line = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "");
+    let m = line.match(/^[❯›][  ](.*)$/);
+    // Antigravity: a blue ">" then a one-cell step, between two rules. Its own transcript also
+    // starts lines with ">", so only the line right under a rule counts.
+    const above = (rows[i - 1] || "").replace(/\x1b\[[0-9;]*m/g, "").trim();
+    if (!m && /^[─━]{4,}$/.test(above)) m = line.match(/^>(?:\x1b\[1C| )?(.*)$/);
     if (!m) continue;
     // Typed text may follow a bare colour reset; a suggestion starts styled (cursor block, grey).
     m[1] = m[1].replace(/^(\x1b\[0?m)+/, "");
@@ -2114,6 +2146,8 @@ function bye() {
 
 if (args[0] === "dump") {
   refreshSource();
+  // Antigravity looks up its conversation in the background; wait for it here.
+  if (source instanceof AgySource) source.found = await source.find();
   if (source) state = source.poll();
   console.log(JSON.stringify({ ...state, msgs: state.msgs.length, last: state.msgs.slice(-3).map((m) => ({ role: m.role, text: prose(m.text).join("\n").replace(ESC_RE, "").slice(0, 300) })) }, null, 1));
   process.exit(0);
@@ -2362,6 +2396,42 @@ function parsePrompt(screen: string): Prompt | null {
   }
   return { question, options: opts.map(({ n, label, desc }) => ({ n, label, desc })), cur: Math.max(0, opts.findIndex((o) => o.marked)) };
 }
+// Antigravity's menus aren't numbered: the current choice has ">" in front, and a hint line under
+// them reads "↑/↓ Navigate · enter Confirm". Options are told apart by that marker or a two-space indent.
+function parseArrowMenu(screen: string): Prompt | null {
+  const lines = screen.split("\n").slice(-40).map((l) => l.replace(/[│┃╭╮╰╯]/g, " ").replace(/\s+$/, ""));
+  let hint = -1;
+  for (let i = lines.length - 1; i >= 0 && i >= lines.length - 8; i--) if (/↑\s*\/?\s*↓/.test(lines[i]) && /enter/i.test(lines[i])) { hint = i; break; }
+  if (hint < 0) return null;
+  let end = hint - 1;
+  while (end >= 0 && !lines[end].trim()) end--;
+  const opt = /^(\s*)([>❯›▶])?\s*(\S.*)$/;
+  const opts: { label: string; marked: boolean; at: number }[] = [];
+  let indent = -1;
+  for (let i = end; i >= 0 && opts.length < 12; i--) {
+    const m = lines[i].match(opt);
+    if (!m || !lines[i].trim()) break;
+    const ind = m[2] ? m[1].length : m[1].length - 2;
+    if (indent >= 0 && ind !== indent) break;
+    indent = ind;
+    opts.unshift({ label: m[3].trim(), marked: !!m[2], at: i });
+  }
+  if (opts.length < 2 || opts.filter((o) => o.marked).length !== 1) return null;
+  // Its slash-command menu has the same hint; that's typing in progress, not a question.
+  if (/tab Complete/i.test(lines[hint]) || opts.every((o) => o.label.startsWith("/"))) return null;
+  const question: string[] = [];
+  let i = opts[0].at - 1;
+  while (i >= 0 && !lines[i].trim()) i--;
+  // The question can sit a paragraph above the explanation; take up to two paragraphs.
+  let paras = 0;
+  for (; i >= 0 && question.length < 6; i--) {
+    const t = lines[i].trim();
+    if (/^[─━═\-_]{4,}$/.test(t)) break;
+    if (!t) { if (++paras >= 2 || !lines[i - 1]?.trim()) break; continue; }
+    question.unshift(t);
+  }
+  return { question, options: opts.map((o, k) => ({ n: k + 1, label: o.label, desc: "" })), cur: opts.findIndex((o) => o.marked) };
+}
 // Claude's rewind picker (double Esc or /rewind): your earlier messages, unnumbered, with what each
 // would undo on the line under it. Entries are told from those lines by matching your messages.
 function parseRewind(screen: string): Prompt | null {
@@ -2403,29 +2473,43 @@ function readFoot(screen: string): Foot {
   const ctx = near.match(/Context left until auto-compact:\s*(\d+%)/)?.[1] || near.match(/Context low \((\d+%) remaining\)/)?.[1] || "";
   return { mode, extras, ctx, compacting: /Compacting conversation/.test(near) };
 }
+// Antigravity's footer, bottom right: "accept-edits · Gemini 4 Hydrogen · medium" (mode, model, effort).
+let agyModel = "";
+function readAgyFoot(screen: string): Foot {
+  const rows = screen.split("\n").map((r) => r.trim()).filter(Boolean).slice(-3);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const m = rows[i].match(/(?:^|\s{2,})([a-z][\w-]*) · ([^·]+ · \S+)$/);
+    if (m) { agyModel = m[2]; return { mode: m[1], extras: [], ctx: "", compacting: false }; }
+  }
+  return { mode: "", extras: [], ctx: "", compacting: false };
+}
 const modeLabel = (m: string) => (m === "plan" || m === "manual" ? "⏸ " : m === "default" ? "" : "⏵⏵ ") + (m === "default" ? "default mode" : m === "plan" || m === "auto" || m === "manual" ? m + " mode" : m);
 // What chat mode shows under the field: Claude's mode, model and effort, and background work.
 function infoText(): { text: string; modeCols: number } {
-  const mode = state.agent === "Claude" && foot.mode ? modeLabel(foot.mode) : "";
-  const rest = [state.model ? state.model + (state.effort ? " · " + state.effort : "") : "", ...foot.extras].filter(Boolean).join(" · ");
+  const agy = state.agent === "Antigravity";
+  const mode = !foot.mode ? "" : state.agent === "Claude" ? modeLabel(foot.mode) : agy ? foot.mode : "";
+  const model = agy ? agyModel : state.model ? state.model + (state.effort ? " · " + state.effort : "") : "";
+  const rest = [model, ...foot.extras].filter(Boolean).join(" · ");
   return { text: [mode, rest].filter(Boolean).join(" · "), modeCols: vis(mode) };
 }
 // Shift+Tab, as in Claude Code: the next mode. "/mode plan" presses it until that mode is on.
 let cycling = false;
 async function cycleMode(want = "") {
-  if (state.agent !== "Claude") { flash = "Modes are a Claude Code feature"; flashUntil = Date.now() + 2500; return; }
+  const agy = state.agent === "Antigravity";
+  if (state.agent !== "Claude" && !agy) { forwardKey("shift+tab"); return; }
   if (cycling || TEST) return;
   cycling = true;
   try {
     for (let k = 0; k < 6; k++) {
       if (!(await rexSeq([["send-key", "-b", target, "shift+tab"]]))) break;
       await Bun.sleep(300);
-      const f = readFoot(plainText(await outOf([REX, "capture", "-b", target, "--trim"])));
+      const sc = plainText(await outOf([REX, "capture", "-b", target, "--trim"]));
+      const f = agy ? readAgyFoot(sc) : readFoot(sc);
       if (f.mode) foot = { ...foot, mode: f.mode, extras: f.extras };
       if (prompt || !want || foot.mode.startsWith(want)) break;
     }
   } finally { cycling = false; }
-  if (!prompt) { flash = foot.mode ? `Mode: ${modeLabel(foot.mode).replace(/^\S+ /, "")}` : "Mode changed"; flashUntil = Date.now() + 2500; }
+  if (!prompt) { flash = foot.mode ? `Mode: ${agy ? foot.mode : modeLabel(foot.mode).replace(/^\S+ /, "")}` : "Mode changed"; flashUntil = Date.now() + 2500; }
   lastFrame = ""; draw();
 }
 const plainText = (vt: string) => vt.replace(/\r/g, "").replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ");
@@ -2466,7 +2550,21 @@ function codexError(screen: string): string {
   let e = rows[i].trim().slice(2);
   for (let k = i + 1; k < rows.length && rows[k].trim() && !/^[›❯]/.test(rows[k].trim()); k++) e += " " + rows[k].trim();
   const m = e.match(/"message":"((?:[^"\\]|\\.)*)"/);
-  return short((m ? m[1].replace(/\\"/g, '"') : e).replace(/\s+/g, " "), 160);
+  return (m ? m[1].replace(/\\"/g, '"') : e).replace(/\s+/g, " ").trim().slice(0, 400);
+}
+// Antigravity prints a failed turn ("⚠ Individual quota reached…") on screen only, under your
+// message, and its conversation is left looking unfinished. Only a warning after your latest
+// message counts; the input box (between the last two rules) is left out.
+function agyError(screen: string): string {
+  const rows = screen.split("\n").slice(-30).map((r) => r.trim());
+  const rules = rows.map((r, i) => (/^[─━]{20,}$/.test(r) ? i : -1)).filter((i) => i >= 0);
+  const end = rules.length >= 2 ? rules[rules.length - 2] : rows.length;
+  const body = rows.slice(0, end);
+  const w = body.map((r) => r.startsWith("⚠")).lastIndexOf(true);
+  if (w < 0 || body.map((r) => /^> \S/.test(r)).lastIndexOf(true) > w) return "";
+  let e = body[w].slice(1).trim();
+  for (let k = w + 1; k < body.length && body[k] && !/^(Error ID|[─━])/.test(body[k]); k++) e += " " + body[k];
+  return e.replace(/\s+/g, " ").trim().slice(0, 400);
 }
 function pollPrompt() {
   if (capBusy || Date.now() - lastCap < (busy() ? 900 : 2500) || !target) return;
@@ -2475,16 +2573,20 @@ function pollPrompt() {
   new Response(pr.stdout).text().then((vt) => {
     const t = vt.replace(/\r/g, "").replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ");
     // Codex shows a failed request ("■ …") on screen only; it never reaches the transcript.
-    const err = state.agent === "Codex" ? codexError(t) : "";
+    const err = state.agent === "Codex" ? codexError(t) : state.agent === "Antigravity" ? agyError(t) : "";
     if (err !== agentError) { agentError = err; lastFrame = ""; draw(); }
     const sg = readSuggestion(vt);
     if (sg !== suggestion) { suggestion = sg; lastFrame = ""; }
+    if (state.agent === "Antigravity") {
+      const m0 = agyModel, f = readAgyFoot(t);
+      if (f.mode && (f.mode !== foot.mode || agyModel !== m0)) { foot = { ...foot, mode: f.mode }; lastFrame = ""; }
+    }
     if (state.agent === "Claude") {
       const f = readFoot(t);
       const nf = { mode: f.mode || foot.mode, extras: f.mode ? f.extras : foot.extras, ctx: f.ctx, compacting: f.compacting };
       if (JSON.stringify(nf) !== JSON.stringify(foot)) { foot = nf; lastFrame = ""; }
     }
-    const np = Date.now() < promptHold ? null : parsePrompt(t) ?? (state.agent === "Claude" ? parseRewind(t) : null);
+    const np = Date.now() < promptHold ? null : parsePrompt(t) ?? (state.agent === "Claude" ? parseRewind(t) : state.agent === "Antigravity" ? parseArrowMenu(t) : null);
     if (JSON.stringify(np) !== JSON.stringify(prompt)) {
       if (np && !prompt) notify(`${state.agent} needs you`, np.question[0] || np.options.map((o) => o.label).join(" / "));
       prompt = np; lastFrame = ""; draw();
@@ -2539,7 +2641,7 @@ const CODEX_CMDS: [string, string][] = [
   ["/model", "pick the model"], ["/approvals", "change approval mode"], ["/new", "start a new conversation"], ["/compact", "summarize the conversation"],
   ["/diff", "show the git diff"], ["/review", "review changes"], ["/status", "show session status"], ["/init", "write an AGENTS.md"], ["/mention", "mention a file"],
 ];
-const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/imessage", "chat mode: iMessage bubbles"], ["/thinking", "chat mode: show or hide thinking and steps (Ctrl+T)"], ["/mode", "switch Claude's mode (Shift+Tab); /mode plan picks one"], ["/tasks", "chat mode: show or fold the task list"], ["/welcome", "chat mode: show or hide the quick tips"], ["/code", "leave chat mode"]];
+const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/imessage", "chat mode: iMessage bubbles"], ["/thinking", "chat mode: show or hide thinking and steps (Ctrl+T)"], ["/mode", "switch the agent's mode (Shift+Tab); /mode plan picks one"], ["/tasks", "chat mode: show or fold the task list"], ["/welcome", "chat mode: show or hide the quick tips"], ["/code", "leave chat mode"]];
 function frontDesc(file: string): string {
   try {
     const lines = readFileSync(file, "utf8").split("\n");
@@ -2551,10 +2653,23 @@ function frontDesc(file: string): string {
     return short(v.replace(/^["']|["']$/g, ""), 70);
   } catch { return ""; }
 }
+// Antigravity's own commands (its menu also lists every skill, read from the skill folders below).
+const AGY_CMDS: [string, string][] = [
+  ["/add-dir", "add a directory to the workspace"], ["/agents", "list custom agents"], ["/artifact", "view and review artifacts"],
+  ["/btw", "ask a side question"], ["/changelog", "show release notes"], ["/clear", "start a new conversation"], ["/compact", "compact the conversation"],
+  ["/config", "open settings"], ["/context", "show what's using the context"], ["/copy", "copy the last reply"], ["/credits", "show remaining credits"],
+  ["/diff", "view uncommitted changes"], ["/effort", "set the reasoning effort"], ["/feedback", "send feedback"], ["/fork", "branch the conversation"],
+  ["/help", "list commands"], ["/hooks", "manage hooks"], ["/mcp", "manage MCP servers"], ["/model", "pick the model"], ["/open", "open a file"],
+  ["/permissions", "manage tool permissions"], ["/plan", "plan before acting"], ["/projects", "create and edit projects"], ["/rename", "rename the conversation"],
+  ["/resume", "resume an earlier conversation"], ["/rewind", "rewind the conversation"], ["/schedule", "run an instruction on a schedule"],
+  ["/skills", "list skills"], ["/tasks", "view background tasks"], ["/usage", "view model quota"],
+];
 function loadCommands(): Cmd[] {
   const out = new Map<string, string>();
   const kind = state.agent;
-  for (const [n, d] of kind === "Codex" ? CODEX_CMDS : kind === "Claude" ? CLAUDE_CMDS : []) out.set(n, d);
+  for (const [n, d] of kind === "Codex" ? CODEX_CMDS : kind === "Claude" ? CLAUDE_CMDS : kind === "Antigravity" ? AGY_CMDS : []) out.set(n, d);
+  if (kind === "Antigravity") for (const d of [join(HOME, ".gemini", "antigravity-cli", "builtin", "skills"), join(HOME, ".gemini", "skills"), join(HOME, ".agents", "skills")])
+    try { for (const f of readdirSync(d)) if (existsSync(join(d, f, "SKILL.md")) && !out.has("/" + f)) out.set("/" + f, frontDesc(join(d, f, "SKILL.md"))); } catch {}
   const cwd = foreground(target)?.cwd || "";
   const dirs = kind === "Claude" ? [join(HOME, ".claude"), cwd && join(cwd, ".claude")] : kind === "Codex" ? [join(HOME, ".codex")] : [];
   for (const d of dirs.filter(Boolean) as string[]) {
@@ -2739,6 +2854,8 @@ function loop() {
   try {
     refreshSource();
     if (source) state = source.poll();
+    // A turn that failed with an on-screen error is over, whatever the transcript says.
+    if (agentError && state.agent === "Antigravity" && state.working) state = { ...state, working: false };
   } catch (e: any) { state.note = String(e?.message || e).slice(0, 80); }
   if (prompt && state.note.startsWith("Waiting for you")) state.note = "";
   pollPrompt();
