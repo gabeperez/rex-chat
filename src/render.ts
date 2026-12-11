@@ -249,7 +249,15 @@ export const makeRenderer = (m: AppModel, crashesRef: Ref.Ref<number>, requestSh
       else body.push("", ...textBubble([[0, 1, 2].map((d) => (d === m.tick % 3 ? fg(T.text) : fg(T.sub)) + "●").join(" ") + C.reset], T.gray, T.text, true, "left", 1), ...(meta ? ["  " + fg(T.sub) + clip(meta, inner - 3) + C.reset] : []));
     }
 
-    const nav = W >= 70 ? [clip(`${C.bold}${st.agent}${C.reset}${fg(T.sub)} · chat${C.reset}` + (m.prompt || st.note ? `  ${fg(T.orange)}${m.prompt ? "needs you" : st.note}${C.reset}` : ""), inner)] : [];
+    // The text renderer's iMessage look has an iOS navigation bar: "‹ Terminal" (click leaves), the
+    // agent's name, then its state and mode/model centred under it; that row stands in for the info row.
+    const textNav = !gfx && !plain, inf = infoTextOf(m);
+    const nav = textNav ? [
+      fg(T.blue) + "‹ Terminal" + C.reset + " ".repeat(Math.max(1, Math.floor((inner - vis(st.agent)) / 2) - vis("‹ Terminal"))) + C.bold + st.agent + C.reset,
+      m.flash && now < m.flashUntil ? fg(T.red) + center(clip(m.flash, inner), inner) + C.reset
+        : center(fg(st.note ? T.orange : T.sub) + clip([m.foot.compacting ? "compacting…" : st.note || (st.working ? "typing…" : "Active"), inf.text].filter(Boolean).join(" · "), inner) + C.reset, inner),
+      fg(T.hair) + "─".repeat(inner) + C.reset,
+    ] : W >= 70 ? [clip(`${C.bold}${st.agent}${C.reset}${fg(T.sub)} · chat${C.reset}` + (m.prompt || st.note ? `  ${fg(T.orange)}${m.prompt ? "needs you" : st.note}${C.reset}` : ""), inner)] : [];
     const chipRows = taskRows(st.todos || [], st.working, m.tasksOpen, inner - 2, W < 70, T).map((r) => "  " + r), tRowsLen = chipRows.length;
     const trayImgs = gfx ? m.attached.filter((f) => f.kind === "image" && f.path).map((f) => media.loadImgSync(f.path!)).filter((x): x is Img => !!x) : [];
     const TRAY_R = 4, tileCols = Math.max(4, Math.round((TRAY_R * cellH) / cellW)), others = m.attached.filter((f) => !(gfx && f.kind === "image" && f.path && media.loadImgSync(f.path)));
@@ -264,8 +272,8 @@ export const makeRenderer = (m: AppModel, crashesRef: Ref.Ref<number>, requestSh
     const fieldCols = plain ? inner - 3 : gfx ? inner - 9 : inner - 7;
     const iv = inputView(m, fieldCols, memoize(`fs|${m.input}`, () => fieldStyles(m.input)), { text: fg(T.text), sub: fg(T.sub), chip: T.isDark ? "\x1b[48;2;58;58;62m" : "\x1b[48;2;214;214;219m" });
     const shown = m.input ? iv.shown : [""], canSend = !!(m.input.trim() || m.attached.length);
-    const mode: "send" | "stop" | "mic" = canSend ? "send" : st.working ? "stop" : "mic", ph = plain ? "Message" : "iMessage";
-    const hintIdle = plain || W < 60 ? ph : st.working ? `${ph}  ·  Ctrl+C stops  ·  Ctrl+F search` : `${ph}  ·  / commands  ·  Ctrl+F search  ·  Esc terminal`;
+    const mode: "send" | "stop" | "mic" = canSend ? "send" : st.working ? "stop" : "mic", ph = plain || textNav ? "Message" : "iMessage";
+    const hintIdle = textNav ? (m.lastPhotos.length ? "Message  ·  Ctrl+O views photos" : "Message") : plain || W < 60 ? ph : st.working ? `${ph}  ·  Ctrl+C stops  ·  Ctrl+F search` : `${ph}  ·  / commands  ·  Ctrl+F search  ·  Esc terminal`;
     const bar = shown.map((l, i) => {
       const content = m.search.active ? fg(T.text) + "Search: " + m.search.q + C.reset + fg(T.sub) + (m.search.q ? `   ${m.search.count ? `${(m.search.idx % m.search.count) + 1} of ${m.search.count}` : "no matches"}  ·  Enter older  ·  Esc done` : "   type to find in this chat  ·  Esc done") + C.reset
         : m.input ? fg(T.text) + l + C.reset : m.suggestion && !st.working && !m.prompt ? fg(T.sub) + clip(m.suggestion, fieldCols - 8) + "  " + fg(T.hair) + "Tab" + C.reset : fg(T.sub) + hintIdle + C.reset;
@@ -275,7 +283,7 @@ export const makeRenderer = (m: AppModel, crashesRef: Ref.Ref<number>, requestSh
       const last = i === shown.length - 1; return fg(T.hair) + "│" + C.reset + " " + fitL + " ".repeat(Math.max(0, inner - 4 - vis(fitL) - (last ? 2 : 0))) + (last ? (canSend ? fg(T.blue) : fg(T.hair)) + "⬆" + C.reset + " " : "") + fg(T.hair) + "│" + C.reset;
     });
 
-    let infoRow = -1, infoCols = 0; const padBottom = plain ? 3 : 0, inf = infoTextOf(m);
+    let infoRow = -1, infoCols = 0; const padBottom = plain ? 3 : 0;
     const alertLine = m.foot.compacting ? fg(T.orange) + "● Compacting the conversation…" : m.prompt ? fg(T.orange) + "● Waiting for your answer" : !st.working && m.agentError ? fg(T.red) + `● ${clip(`${st.agent}: ${m.agentError}`, inner - 4)}` : "";
     if (plain) {
       let status = alertLine ? alertLine + C.reset : st.working ? fg(T.blue) + `${SPIN[m.tick % SPIN.length]} Working${st.since ? " · " + fmtElapsed(now - st.since) : ""}${st.steps ? ` · ${st.steps} step${st.steps === 1 ? "" : "s"}` : ""}` + C.reset + (W < 70 ? "" : ((n) => n ? "  " + fg(T.sub) + n + C.reset : "")(live?.steps?.[live.steps.length - 1] || live?.text.split("\n").find((l) => l.trim()) || "")) : fg(T.sub) + "● Ready" + C.reset;
@@ -290,12 +298,12 @@ export const makeRenderer = (m: AppModel, crashesRef: Ref.Ref<number>, requestSh
       infoRow = -2; infoCols = inf.modeCols;
     } else {
       bar.unshift(gfx ? "" : fg(T.hair) + "╭" + "─".repeat(inner - 2) + "╮" + C.reset); bar.push(gfx ? "" : fg(T.hair) + "╰" + "─".repeat(inner - 2) + "╯" + C.reset);
-      const n = m.flash && now < m.flashUntil ? fg(T.orange) + m.flash : alertLine || (st.note ? fg(T.orange) + "● " + st.note : m.foot.ctx ? fg(T.orange) + `● ${m.foot.ctx} context left` : "");
+      const n = textNav ? alertLine || (m.foot.ctx ? fg(T.orange) + `● ${m.foot.ctx} context left` : "") : m.flash && now < m.flashUntil ? fg(T.orange) + m.flash : alertLine || (st.note ? fg(T.orange) + "● " + st.note : m.foot.ctx ? fg(T.orange) + `● ${m.foot.ctx} context left` : "");
       if (n) chipRows.push("  " + clip(n, inner - 4) + C.reset);
-      if (inf.text) { infoRow = chipRows.length; infoCols = inf.modeCols; chipRows.push("  " + fg(T.sub) + clip(inf.text, inner - 4) + C.reset); }
+      if (inf.text && !textNav) { infoRow = chipRows.length; infoCols = inf.modeCols; chipRows.push("  " + fg(T.sub) + clip(inf.text, inner - 4) + C.reset); }
     }
 
-    const top = nav.length, avail = Math.max(1, H - (top + chipRows.length + bar.length + (W < 70 && !plain ? 2 : 0))), maxScroll = Math.max(0, body.length - avail);
+    const top = nav.length, avail = Math.max(1, H - (top + chipRows.length + bar.length + (textNav ? (W < 70 ? 3 : 1) : W < 70 && !plain ? 2 : 0))), maxScroll = Math.max(0, body.length - avail);
     if (first > 0 && m.scroll + avail * 2 > body.length) { m.tailN *= 2; return drawThread(W, H, T, now, style, showThinking, welcomed, gfx); }
     if (!m.scroll && !m.search.active) m.tailN = TAIL_INITIAL;
     if (m.search.active && m.search.q) {

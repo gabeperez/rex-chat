@@ -79,4 +79,14 @@ describe("crash log", () => {
     expect(crashText("plain")).toBe("plain");
   });
 });
-
+test("text renderer shows the iOS navigation bar and a Message field", () => {
+  const s = render("imessage", false, 80, 20, () => {});
+  expect(s[0]).toMatch(/^ ‹ Terminal\s+Claude$/);
+  expect(s[1].trim()).toBe("Active · ⏵⏵ bypass permissions · Opus");
+  expect(s[2].trim()).toMatch(/^─+$/);
+  expect(s.filter((r) => r.includes("bypass permissions"))).toHaveLength(1);
+  expect(s[s.length - 2]).toMatch(/│ Message\s+⬆ │$/);
+  const g = render("imessage", true, 80, 20, () => {});
+  expect(g[0].trim()).toBe("Claude · chat");
+  expect(g.some((r) => r.includes("/ commands"))).toBe(true);
+});
