@@ -2714,12 +2714,14 @@ function parsePrompt(screen: string): Prompt | null {
 // esc to cancel". Options are told apart by that marker or a two-space indent.
 function parseArrowMenu(screen: string): Prompt | null {
   const lines = screen.split("\n").slice(-40).map((l) => l.replace(/[│┃╭╮╰╯]/g, " ").replace(/\s+$/, ""));
-  let hint = -1, claude = false;
+  // Claude's hint must be the whole row, so a reply that quotes those words isn't read as a menu.
+  const claudeHint = /^\s*enter to confirm\s*·\s*esc to cancel\s*$/i;
+  let hint = -1;
   for (let i = lines.length - 1; i >= 0 && i >= lines.length - 8; i--) {
-    claude = /enter to confirm|esc to cancel/i.test(lines[i]);
-    if (claude || (/↑\s*\/?\s*↓/.test(lines[i]) && /enter/i.test(lines[i]))) { hint = i; break; }
+    if (claudeHint.test(lines[i]) || (/↑\s*\/?\s*↓/.test(lines[i]) && /enter/i.test(lines[i]))) { hint = i; break; }
   }
   if (hint < 0) return null;
+  const claude = claudeHint.test(lines[hint]);
   let end = hint - 1;
   while (end >= 0 && !lines[end].trim()) end--;
   // Claude's hint sits right under its options; further away it belongs to something else.
