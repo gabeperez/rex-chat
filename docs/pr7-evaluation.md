@@ -22,8 +22,8 @@ The bar: the rewrite goes in only if it is as good or better everywhere that mat
 | Bugs | Testing found 10. Five were PR #7 only (3, 5, 7, 8, 10), all regressions from main. Five affected main too, counting bug 9, which our own fixes caused and which was fixed before release. All 10 are fixed on local branches |
 
 **Recommendation**
-1. Ship main's fixes now (`fix/eval-main`: bugs 1, 2, 4, 6, 9). They are real bugs users can hit today, such as Claude and Codex trust menus not showing and long drafts being split.
-2. Hold PR #7 until its idle cost comes down. The gap is mostly Effect's runtime: higher memory, extra CPU while idle, and slower startup. Since the project rule is "an idle view should make as few calls as possible", the idle CPU is the part to fix first. The PR #7 fixes (`fix/eval-pr7`) are ready to hand to its author.
+1. Ship main's fixes now (`fix/eval-main`: bugs 1, 2, 4, 6, 9). **Done: merged as #8.** They are real bugs users can hit today, such as Claude and Codex trust menus not showing and long drafts being split.
+2. Hold PR #7 until its idle cost comes down. The gap is mostly Effect's runtime: higher memory, extra CPU while idle, and slower startup. Since the project rule is "an idle view should make as few calls as possible", the idle CPU is the part to fix first. The PR #7 fixes are on branch [`fix/eval-pr7`](https://github.com/gabeperez/rex-chat/tree/fix/eval-pr7) for its author.
 3. If you value the tests and structure more than the extra ~80 ms and memory, PR #7 with these fixes is safe to switch to: nothing user-visible is worse.
 
 ## 1. Build and static checks
@@ -145,3 +145,4 @@ Not bugs (test artifacts): a pane running `zsh -c 'codex; …'` shows "no agent 
 - Retests: bugs 6, 7, 9, 10 pass live. Bug 1 failed live again (second cause found).
 - Section 5 (logging, updates, install) filled in; bugs 8 and 10 found. Codex menu retest found bug 9 (caused by the fixes).
 - Live feature tests on a real Haiku session: sending, several replies, stop, question cards, modes, plans, rewind, editing, settings sync. Bug 6 found during rewind.
+- Main's fixes merged as #8, with two review follow-ups (Claude's menu hint must be a whole row; drafts starting with a number are kept). PR #7's fixes pushed as `fix/eval-pr7`.
