@@ -101,6 +101,35 @@ describe("screen parsers", () => {
     expect(parseArrowMenu(slashMenu)).toBeNull();
   });
 
+  test("parses Claude's unnumbered folder-trust menu", () => {
+    const screen = [
+      " Quick safety check: Is this a project you created or one you trust? (Like your",
+      " own code, a well-known open source project, or work from your team). If not,",
+      " take a moment to review what's in this folder first.",
+      "",
+      " Claude Code'll be able to read, edit, and execute files here.",
+      "",
+      " Security guide",
+      "",
+      " ❯ No, exit",
+      "   Yes, I trust this folder",
+      "",
+      " enter to confirm · esc to cancel",
+    ].join("\n");
+    const p = parseArrowMenu(screen);
+    expect(p).not.toBeNull();
+    expect(p!.cur).toBe(0);
+    expect(p!.options.map((o) => o.label)).toEqual(["No, exit", "Yes, I trust this folder"]);
+    expect(p!.question[0]).toStartWith("Quick safety check:");
+    expect(p!.question).toContain("Claude Code'll be able to read, edit, and execute files here.");
+  });
+
+  test("does not read Claude's input box as a menu", () => {
+    const screen = ["● Done.", "", "────────────────────────", "❯ ", "────────────────────────", "  ? for shortcuts"].join("\n");
+    expect(parseArrowMenu(screen)).toBeNull();
+    expect(parsePrompt(screen)).toBeNull();
+  });
+
   test("parses Claude rewind picker", () => {
     const screen = [
       "Rewind",

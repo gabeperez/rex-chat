@@ -263,7 +263,7 @@ export const runViewSession = (target: string) => Effect.scoped(Effect.gen(funct
     const sg = readSuggestion(vt); if (sg !== m.suggestion) { m.suggestion = sg; dirty = true; }
     if (m.agent.agent === "Antigravity") { const r = readAgyFoot(t); if (r.foot.mode && (r.foot.mode !== m.foot.mode || r.model !== m.agyModel)) { m.agyModel = r.model; m.foot = { ...m.foot, mode: r.foot.mode }; dirty = true; } }
     else if (m.agent.agent === "Claude") { const f = readFoot(t), nf = { mode: f.mode || m.foot.mode, extras: f.mode ? f.extras : m.foot.extras, ctx: f.ctx, compacting: f.compacting }; if (JSON.stringify(nf) !== JSON.stringify(m.foot)) { m.foot = nf; dirty = true; } }
-    const np = (yield* Clock.currentTimeMillis) < m.promptHold ? null : parsePrompt(t) ?? (m.agent.agent === "Claude" ? parseRewind(t, sources.everMine) : m.agent.agent === "Antigravity" ? parseArrowMenu(t) : null);
+    const np = (yield* Clock.currentTimeMillis) < m.promptHold ? null : parsePrompt(t) ?? (m.agent.agent === "Claude" ? parseRewind(t, sources.everMine) ?? parseArrowMenu(t) : m.agent.agent === "Antigravity" ? parseArrowMenu(t) : null);
     if (JSON.stringify(np) !== JSON.stringify(m.prompt)) { if (np && !m.prompt) yield* renderer.notify(`${m.agent.agent} needs you`, np.question[0] || np.options.map((o) => o.label).join(" / ")); m.prompt = np; dirty = true; }
     if (dirty) drawSoon(true);
   });

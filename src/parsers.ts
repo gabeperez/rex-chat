@@ -174,19 +174,26 @@ export const parsePrompt = (screen: string): Prompt | null => {
   return { question: readQuestion(lines, opts[0].at, 5, 1), options: opts.map(({ n, label, desc }) => ({ n, label, desc })), cur: Math.max(0, opts.findIndex((o) => o.marked)) };
 };
 
+// Unnumbered menus: Antigravity's hint reads "↑/↓ Navigate · enter Confirm", Claude's (folder trust)
+// "enter to confirm · esc to cancel". Claude's sits right under its options, so a distant one is ignored.
 export const parseArrowMenu = (screen: string): Prompt | null => {
   const lines = cleanLines(screen, 40);
-  let hint = -1; for (let i = lines.length - 1; i >= Math.max(0, lines.length - 8); i--) if (/↑\s*\/?\s*↓/.test(lines[i]) && /enter/i.test(lines[i])) { hint = i; break; }
+  let hint = -1, claude = false;
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 8); i--) {
+    claude = /enter to confirm|esc to cancel/i.test(lines[i]);
+    if (claude || (/↑\s*\/?\s*↓/.test(lines[i]) && /enter/i.test(lines[i]))) { hint = i; break; }
+  }
   if (hint < 0) return null;
   let end = hint - 1; while (end >= 0 && !lines[end].trim()) end--;
+  if (claude && hint - end > 2) return null;
   const opts: { label: string; marked: boolean; at: number }[] = [];
   for (let i = end, ind = -1; i >= 0 && opts.length < 12; i--) {
-    const m = lines[i].match(/^(\s*)([>❯›▶])?\s*(\S.*)$/); if (!m || !lines[i].trim()) break;
+    const m = lines[i].match(/^(\s*)([>❯›▶])?\s*(\S.*)$/); if (!m || !lines[i].trim() || /^[─━═]{4,}/.test(lines[i].trim())) break;
     const curInd = m[2] ? m[1].length : m[1].length - 2; if (ind >= 0 && curInd !== ind) break;
     ind = curInd; opts.unshift({ label: m[3].trim(), marked: !!m[2], at: i });
   }
   if (opts.length < 2 || opts.filter((o) => o.marked).length !== 1 || /tab Complete/i.test(lines[hint]) || opts.every((o) => o.label.startsWith("/"))) return null;
-  return { question: readQuestion(lines, opts[0].at, 6, 2), options: opts.map((o, k) => ({ n: k + 1, label: o.label, desc: "" })), cur: opts.findIndex((o) => o.marked) };
+  return { question: readQuestion(lines, opts[0].at, claude ? 8 : 6, claude ? 3 : 2), options: opts.map((o, k) => ({ n: k + 1, label: o.label, desc: "" })), cur: opts.findIndex((o) => o.marked) };
 };
 
 export const parseRewind = (screen: string, everMine: ReadonlySet<string>): Prompt | null => {
