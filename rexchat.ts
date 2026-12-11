@@ -587,8 +587,9 @@ function chip(label: string, content: string): string {
 // Markdown link text -> URL, so a click on the text opens it.
 const links = new Map<string, string>();
 // Markdown to styled terminal lines. Two private markers tell wrap() a line must not wrap:
-// \u0002 = a code line (drawn on a darker panel, cut to width), \u0004 = a table row (cut to width).
-const CODE_MARK = "\u0002", ROW_MARK = "\u0004";
+// \u0002 = a code line (drawn on a darker panel, cut to width), \u0004 = a row cut to width, and
+// \u0005 = a whole table, laid out by wrap() once it knows the width.
+const CODE_MARK = "\u0002", ROW_MARK = "\u0004", TABLE_MARK = "\u0005";
 const panelBg = () => (T === DARK ? "\x1b[48;2;24;24;26m" : "\x1b[48;2;250;250;252m");
 const chipBg = () => (T === DARK ? "\x1b[48;2;58;58;62m" : "\x1b[48;2;214;214;219m");
 // Inline markdown: code spans, bold, italic, strikethrough, links.
@@ -633,15 +634,12 @@ function prose(text: string): string[] {
     if (/^\s*\|.*\|\s*$/.test(l)) {
       const raw: string[] = [];
       while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { raw.push(lines[i]); i++; } i--;
-      const rows = raw.filter((r) => !/^\s*\|?\s*:?-{2,}/.test(r)).map((r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim())));
-      const cols = Math.max(...rows.map((r) => r.length));
-      const w = Array.from({ length: cols }, (_, k) => Math.max(...rows.map((r) => vis(r[k] || ""))));
-      const pad = (c: string, k: number) => c + " ".repeat(Math.max(0, w[k] - vis(c)));
-      rows.forEach((r, k) => {
-        const cells = Array.from({ length: cols }, (_, j) => pad(r[j] || "", j));
-        out.push(ROW_MARK + (k === 0 ? "\x1b[1m" + cells.join("   ") + "\x1b[22m" : cells.join("   ")));
-        if (k === 0) out.push(ROW_MARK + fg(T.hair) + w.map((n) => "─".repeat(n)).join("───") + C.reset);
-      });
+      const isSep = (r: string) => /^\s*\|?\s*:?-{2,}/.test(r);
+      const split = (r: string) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const sep = raw.find(isSep);
+      const aligns = sep ? split(sep).map((c) => (c.endsWith(":") ? (c.startsWith(":") ? "c" : "r") : c.startsWith(":") ? "l" : "")) : [];
+      const rows = raw.filter((r) => !isSep(r)).map((r) => split(r).map(inline));
+      out.push(TABLE_MARK + JSON.stringify({ a: aligns, r: rows }));
       out.push(`${fg(T.sub)}${chip(`▦ table · ${rows.length - 1} rows · click to copy`, raw.join("\n"))}${C.reset}`);
       continue;
     }
@@ -668,6 +666,7 @@ function wrap(line: string, width: number): string[] {
     return [body + " ".repeat(Math.max(0, width - vis(body))) + "\x1b[49m" + C.reset];
   }
   if (line.startsWith(ROW_MARK)) return [clip(line.slice(1), width)];
+  if (line.startsWith(TABLE_MARK)) return layTable(JSON.parse(line.slice(1)), width);
   if (vis(line) <= width) return [line];
   // List items and quotes wrap under their text, not under the bullet.
   const lead = line.replace(ESC_RE, "").match(/^(\s*(?:[•◦☐☑▎] |\d+\. ))/);
@@ -684,6 +683,122 @@ function wrap(line: string, width: number): string[] {
   if (cur.replace(ESC_RE, "").trim()) out.push(cur);
   return out;
 }
+// ---------- tables ----------
+// A table fills the bubble: columns share the width by how much each holds, long cells wrap
+// inside their column, numbers line up on the right, and rows that wrap get a faint rule
+// between them. Too narrow for columns, each row becomes a small card instead.
+type Table = { a: string[]; r: string[][] };
+const TGAP = 3;
+// Close a cell's styles before the padding, so bold or a link colour can't run into the next column.
+const closeCell = (s: string) => s + (/\x1b\[38/.test(s) ? fg(T.text) : "") + (/\x1b\[(?:1|2|3|9)m/.test(s) ? "\x1b[22;23;29m" : "");
+const NUMERIC = /^[(+\-−~≈<>]*[¥$€£]?\s?\d[\d.,]*\s?(?:%|[kKmMbB]|ms|s|h|MB|GB|KB|TB|x|×|pt|px)?\)?$/;
+function layTable(t: Table, width: number): string[] {
+  const rows = t.r, n = Math.max(...rows.map((r) => r.length));
+  if (!rows.length || !n) return [];
+  const cell = (r: string[], k: number) => r[k] || "";
+  const longestWord = (c: string) => Math.max(0, ...c.replace(ESC_RE, "").split(/\s+/).map(vis));
+  const nat = Array.from({ length: n }, (_, k) => Math.max(1, ...rows.map((r) => vis(cell(r, k)))));
+  // Narrower than this, a column reads as a stack of single words: better as cards.
+  const minW = nat.map((v, k) => Math.min(v, Math.max(12, Math.min(18, Math.max(...rows.map((r) => longestWord(cell(r, k))))))));
+  const room = width - TGAP * (n - 1);
+  if (n > 1 && minW.reduce((a, b) => a + b, 0) > room) return tableCards(t, width);
+  const w = shortest(rows, fitColumns(nat, minW, Math.max(1, room)), minW);
+  const body = rows.slice(1);
+  const align = Array.from({ length: n }, (_, k) => {
+    if (t.a[k]) return t.a[k];
+    const vals = body.map((r) => cell(r, k).replace(ESC_RE, "").trim()).filter(Boolean);
+    return vals.length && vals.every((v) => NUMERIC.test(v)) ? "r" : "l";
+  });
+  const place = (s: string, k: number) => {
+    const pad = w[k] - vis(s);
+    if (pad <= 0) return s;
+    if (align[k] === "r") return " ".repeat(pad) + s;
+    if (align[k] === "c") return " ".repeat(pad >> 1) + s + " ".repeat(pad - (pad >> 1));
+    return s + " ".repeat(pad);
+  };
+  const total = w.reduce((a, b) => a + b, 0) + TGAP * (n - 1);
+  const wraps = body.some((r) => r.some((c, k) => vis(c) > w[k]));
+  const out: string[] = [];
+  rows.forEach((r, i) => {
+    const cols = Array.from({ length: n }, (_, k) => wrap((i === 0 ? "\x1b[1m" : "") + cell(r, k), w[k]).map(closeCell));
+    const h = Math.max(...cols.map((c) => c.length));
+    for (let j = 0; j < h; j++) out.push(cols.map((c, k) => place(c[j] ?? "", k)).join(" ".repeat(TGAP)).replace(/ +$/, ""));
+    if (i === 0) out.push(fg(T.hair) + "─".repeat(total) + C.reset);
+    else if (wraps && i < rows.length - 1) out.push(fg(T.hair) + "┈".repeat(total) + C.reset);
+  });
+  return out;
+}
+// Share the room between columns: those that fit in an even share keep their width, the rest
+// split what's left by how much they hold, never below the width of their longest word.
+function fitColumns(nat: number[], minW: number[], room: number): number[] {
+  const w = nat.slice();
+  const sum = (ks: number[]) => ks.reduce((a, k) => a + w[k], 0);
+  if (nat.reduce((a, b) => a + b, 0) <= room) return w;
+  let left = nat.map((_, k) => k), rem = room;
+  for (;;) {
+    const share = Math.floor(rem / left.length);
+    const fits = left.filter((k) => nat[k] <= share);
+    if (!fits.length) break;
+    for (const k of fits) rem -= nat[k];
+    left = left.filter((k) => nat[k] > share);
+    if (!left.length) return w;
+  }
+  const want = left.reduce((a, k) => a + nat[k], 0);
+  for (const k of left) w[k] = Math.max(minW[k], Math.floor((rem * nat[k]) / want));
+  for (let over = sum(left) - rem; over > 0; over--) {
+    const k = left.reduce((b, k) => (w[k] - minW[k] > w[b] - minW[b] ? k : b), left[0]);
+    if (w[k] <= minW[k]) break;
+    w[k]--;
+  }
+  for (let under = rem - sum(left); under > 0; under--) w[left.slice().sort((a, b) => nat[b] - w[b] - (nat[a] - w[a]))[0]]++;
+  return w;
+}
+// Move width between columns while that makes the table shorter: a column with room to spare
+// gives it to one whose cells wrap.
+function shortest(rows: string[][], w: number[], minW: number[]): number[] {
+  const lines = (c: string, k: number, x: number) => memoize(`tl|${x}|${c}`, () => (vis(c) <= x ? 1 : wrap(c, x).length));
+  const height = (ws: number[]) => rows.reduce((h, r) => h + Math.max(1, ...ws.map((x, k) => lines(r[k] || "", k, x))), 0);
+  let best = height(w);
+  for (let round = 0; round < 40; round++) {
+    let moved = false;
+    for (const d of [8, 4, 2, 1]) for (let a = 0; a < w.length; a++) for (let b = 0; b < w.length; b++) {
+      if (a === b || w[a] - d < minW[a]) continue;
+      const tryW = w.slice(); tryW[a] -= d; tryW[b] += d;
+      const h = height(tryW);
+      if (h < best) { best = h; w = tryW; moved = true; }
+    }
+    if (!moved) break;
+  }
+  return w;
+}
+// Narrow bubbles: each row as a card, its first cell as the title and the others under their headers.
+function tableCards(t: Table, width: number): string[] {
+  const [head, ...body] = t.r;
+  const labels = head.map((h) => h.replace(ESC_RE, ""));
+  // Labels sit beside their values; one too long for that column goes on its own line.
+  const lw = Math.min(14, Math.max(0, ...labels.slice(1).map(vis)));
+  const side = width - 4 - lw >= 20;
+  const out: string[] = [];
+  body.forEach((r, i) => {
+    if (i) out.push(fg(T.hair) + "┈".repeat(Math.max(1, width)) + C.reset);
+    out.push(...wrap("\x1b[1m" + (r[0] || ""), width).map(closeCell));
+    for (let k = 1; k < head.length; k++) {
+      const v = r[k] || "";
+      if (!v.replace(ESC_RE, "").trim()) continue;
+      const label = "\x1b[2m" + labels[k] + "\x1b[22m";
+      if (side && vis(labels[k]) <= lw) {
+        const tag = label + " ".repeat(Math.max(0, lw - vis(labels[k])));
+        wrap(v, width - 4 - lw).map(closeCell).forEach((l, j) => out.push("  " + (j ? " ".repeat(lw) : tag) + "  " + l));
+      } else {
+        out.push("  " + label);
+        out.push(...wrap(v, width - 4).map((l) => "    " + closeCell(l)));
+      }
+    }
+  });
+  return out;
+}
+const tablePlain = (line: string) => (JSON.parse(line.slice(1)) as Table).r.map((r) => r.map((c) => c.replace(ESC_RE, "")).join("  ")).join("\n");
+
 // The first n visible characters of a styled string (its escape codes kept), and the rest.
 const ESC_AT = new RegExp("^(?:" + ESC_RE.source + ")");
 function cutVis(s: string, n: number): [string, string] {
@@ -1165,7 +1280,8 @@ function bubble(lines: string[], fill: string, ink: string, tail: boolean, side:
   const cap = fg(fill);
   const out = [sp + cap + "▗" + "▄".repeat(bw - 2) + "▖" + C.reset];
   for (const l of lines) {
-    const body = l.split(C.reset).join(C.reset + bg(fill) + fg(ink));
+    // The end of a code span or a reset returns to the bubble's colours, not the view's.
+    const body = l.split(C.reset).join(C.reset + bg(fill) + fg(ink)).split("\x1b[49m").join(bg(fill));
     out.push(sp + bg(fill) + fg(ink) + "  " + body + " ".repeat(textW - vis(l)) + "  " + C.reset);
   }
   if (!tail) out.push(sp + cap + "▝" + "▀".repeat(bw - 2) + "▘" + C.reset);
@@ -1635,7 +1751,7 @@ function userLines(text: string, width: number): string[] {
   // Your messages get the same Markdown formatting as the agent's (lists, bold, code, links).
   return memoize(`u|${themeKey()}|${width}|${text}`, () => { const out: string[] = []; if (text) for (const l of prose(text)) out.push(...wrap(l, width)); return out; });
 }
-const plainOf = (m: { role: Role; text: string }) => memoize(`p|${m.role}|${m.text}`, () => m.role === "user" ? splitAttachments(m.text).text : prose(m.text).join("\n").replace(ESC_RE, "").replace(/[\u0002\u0004]/g, ""));
+const plainOf = (m: { role: Role; text: string }) => memoize(`p|${m.role}|${m.text}`, () => m.role === "user" ? splitAttachments(m.text).text : prose(m.text).map((l) => (l.startsWith(TABLE_MARK) ? tablePlain(l) : l)).join("\n").replace(ESC_RE, "").replace(/[\u0002\u0004]/g, ""));
 const splitMemo = (text: string) => memoize(`s|${text}`, () => splitAttachments(text));
 const widest = (lines: string[]) => memoize(`w|${lines.join("\u0000")}`, () => Math.max(1, ...lines.map(vis)));
 // Photos the agent names by path in a reply (a screenshot it took, images it made) show under it.
