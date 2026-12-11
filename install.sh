@@ -125,8 +125,7 @@ rex config reload >/dev/null 2>&1 || say "  Run 'rex config reload' once the Rex
 say "Installed. In any Claude Code, Codex or Antigravity pane: Ctrl+A then C, or 'Chat mode: toggle' in the command palette."
 
 if [ "${1:-}" = "--updated" ]; then
-  # An update keeps the /chat command in step if it was installed.
-  [ -f "$HOME/.claude/commands/chat.md" ] && cp "$SRC/commands/chat.md" "$HOME/.claude/commands/chat.md"
+  # Updates touch only rex-chat's own files; the agents' config is left as it is.
   say "Updated to $VER."
 elif [ "${1:-}" = "--hooks" ]; then
   add_hook "$HOME/.claude/settings.json"

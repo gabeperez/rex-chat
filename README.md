@@ -74,7 +74,7 @@ Chat mode keeps itself up to date. About once a day a chat view asks GitHub for 
 - `/update` checks and installs right away.
 - `/update off` stops automatic installs. You still see "Update vX.Y.Z available · /update" under the field when one is out. `/update on` turns them back on.
 - From a terminal: `~/.local/share/rex-chat/install.sh --update`.
-- A copy installed from a git checkout that isn't exactly a release counts as a development copy: it shows the notice but is never replaced on its own.
+- A copy installed from a git checkout that isn't exactly a release counts as a development copy: it shows the notice but is never replaced, even by `/update`. Update it from the checkout with `./install.sh`.
 
 To ship an update, run the **Release** workflow (Actions tab, or `gh workflow run release -f bump=patch`). It tags main as the next version and publishes the release; every install picks it up within a day.
 

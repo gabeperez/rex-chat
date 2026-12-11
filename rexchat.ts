@@ -2055,6 +2055,7 @@ async function checkUpdate(now = false) {
   const me = installed();
   if (!newer(tag, me.version)) { updateNote = ""; if (now) { flash = `rex-chat is up to date (${me.version || "development copy"})`; flashUntil = Date.now() + 3000; lastFrame = ""; draw(); } return; }
   const auto = (() => { try { return readFileSync(AUTO_FILE, "utf8").trim() !== "off"; } catch { return true; } })();
+  if (now && me.dev) { updateNote = `Update ${tag} available`; flash = `${tag} is out. This is a development copy, so update it from your checkout (./install.sh).`; flashUntil = Date.now() + 6000; lastFrame = ""; draw(); return; }
   if (!now && (me.dev || !auto)) { updateNote = `Update ${tag} available · /update`; lastFrame = ""; draw(); return; }
   updating = true; updateNote = `Updating to ${tag}…`; lastFrame = ""; draw();
   const log = join(dirname(CHECK_FILE), "update.log");
