@@ -923,6 +923,33 @@ function bubble(lines: string[], fill: string, ink: string, tail: boolean, side:
   return out;
 }
 const center = (text: string, w: number) => " ".repeat(Math.max(0, Math.floor((w - vis(text)) / 2))) + text;
+// First run: a short card at the bottom of the thread with the basics. It goes after your first
+// message and comes back with /welcome.
+const WELCOME_FILE = join(HOME, ".config", "rex-chat", "welcomed");
+let welcomed = existsSync(WELCOME_FILE);
+function setWelcomed(v: boolean) {
+  welcomed = v;
+  if (TEST) return;
+  try { mkdirSync(join(HOME, ".config", "rex-chat"), { recursive: true }); if (v) Bun.write(WELCOME_FILE, "1\n"); } catch {}
+}
+const WELCOME_TIPS = [
+  "Type and press Enter to message the agent. Shift+Enter adds a line.",
+  "Esc or /code goes back to the terminal. Ctrl+A then C switches again.",
+  "Type / for commands. Ctrl+F searches. Ctrl+T shows the agent's steps.",
+  "Up in an empty field edits a queued message or your last one.",
+  "/imessage or /plain picks the look. /light, /dark or /auto the colours.",
+  "The agent's own shortcuts still work here. /welcome shows this again.",
+];
+function welcomeCard(inner: number): string[] {
+  const w = Math.max(24, Math.min(inner - 2, 76));
+  const pad = " ".repeat(Math.max(0, Math.floor((inner - w) / 2)));
+  const row = (t: string, c: string) => pad + fg(T.sub) + "│ " + fg(c) + t + " ".repeat(Math.max(0, w - 4 - vis(t))) + fg(T.sub) + " │" + C.reset;
+  const out = ["", pad + fg(T.sub) + "╭" + "─".repeat(w - 2) + "╮" + C.reset, row("Welcome to chat mode", T.text), row("", T.text)];
+  for (const tip of WELCOME_TIPS) for (const [k, l] of wrap(tip, w - 6).entries()) out.push(row((k ? "  " : "• ") + l, T.text));
+  out.push(row("", T.text), row("This card goes away after your first message.", T.sub));
+  out.push(pad + fg(T.sub) + "╰" + "─".repeat(w - 2) + "╯" + C.reset);
+  return out;
+}
 const rightAlign = (text: string, w: number) => " ".repeat(Math.max(0, w - vis(text))) + text;
 const dayStamps = new Map<string, string>();
 function dayStamp(ms: number): string {
@@ -1474,6 +1501,7 @@ function drawThreadGfx(W: number, H: number): string {
     const from = body.length;
     try { renderItem(m, i); } finally { const t = plainOf(m); for (let k = from; k < body.length; k++) lineMsg[k] = t; }
   });
+  if (!welcomed) body.push(...welcomeCard(inner));
   function renderItem(m: Item, i: number) {
     const next = items[i + 1], prev = items[i - 1];
     if (plain) {
@@ -1885,6 +1913,7 @@ function drawThread(W: number, H: number): string {
       body.push(...bubble(lines.length ? lines : [""], T.gray, T.text, !next || next.role !== "agent", "left", 1));
     }
   });
+  if (!welcomed) body.push(...welcomeCard(inner));
   if (state.working) {
     body.push("");
     const k = tick % 3;
@@ -1965,9 +1994,11 @@ function send(text: string, submit = "enter") {
   if (!attached.length && thk) { setThinking(thk[1] ? thk[1] === "on" : !showThinking); return; }
   const md = text.trim().match(/^\/mode(?:\s+(\S+))?$/);
   if (!attached.length && md) { cycleMode((md[1] || "").toLowerCase()); return; }
+  if (!attached.length && text.trim() === "/welcome") { setWelcomed(!welcomed); return; }
   if (!attached.length && text.trim() === "/tasks") { tasksOpen = !(tasksOpen ?? (process.stdout.columns || 80) >= 70); return; }
   const sty = text.trim().match(/^\/(plain|imessage)$/);
   if (!attached.length && sty) { setStyle(sty[1] as any); flash = sty[1] === "plain" ? "Plain look" : "iMessage look"; flashUntil = Date.now() + 2500; return; }
+  if (!welcomed) setWelcomed(true);
   // Attachments go first as escaped paths, the way a terminal drop would type them.
   const paths = attached.map((f) => (f.path || "").replace(/ /g, "\\ ")).filter(Boolean);
   let full = [...paths, text.trim()].filter(Boolean).join(" ");
@@ -2480,7 +2511,7 @@ const CODEX_CMDS: [string, string][] = [
   ["/model", "pick the model"], ["/approvals", "change approval mode"], ["/new", "start a new conversation"], ["/compact", "summarize the conversation"],
   ["/diff", "show the git diff"], ["/review", "review changes"], ["/status", "show session status"], ["/init", "write an AGENTS.md"], ["/mention", "mention a file"],
 ];
-const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/imessage", "chat mode: iMessage bubbles"], ["/thinking", "chat mode: show or hide thinking and steps (Ctrl+T)"], ["/mode", "switch Claude's mode (Shift+Tab); /mode plan picks one"], ["/tasks", "chat mode: show or fold the task list"], ["/code", "leave chat mode"]];
+const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/imessage", "chat mode: iMessage bubbles"], ["/thinking", "chat mode: show or hide thinking and steps (Ctrl+T)"], ["/mode", "switch Claude's mode (Shift+Tab); /mode plan picks one"], ["/tasks", "chat mode: show or fold the task list"], ["/welcome", "chat mode: show or hide the quick tips"], ["/code", "leave chat mode"]];
 function frontDesc(file: string): string {
   try {
     const lines = readFileSync(file, "utf8").split("\n");

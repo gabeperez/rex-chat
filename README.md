@@ -25,6 +25,37 @@ Your messages are blue bubbles on the right and the agent's are gray on the left
 
 Toggle it on and off at any point in a session. The agent keeps running underneath, so switching back shows the full terminal exactly as it was.
 
+## Quick start
+
+1. Install [Rex](https://www.superlogical.com/rex), [Bun](https://bun.sh) and `jq` (`brew install jq`).
+2. Run:
+   ```sh
+   git clone https://github.com/gabeperez/rex-chat
+   cd rex-chat
+   ./install.sh --hooks
+   ```
+3. In Rex, open a pane running Claude Code, Codex or Antigravity (`claude`, `codex` or `agy`).
+4. Press **Ctrl+A then C**, or type `/chat`. The pane turns into a chat.
+5. Type a message and press Enter. Press **Esc** to get the terminal back.
+
+The first time you open chat mode, a card at the bottom lists the basics. It goes away after your first message; type `/welcome` to see it again.
+
+**Cheat sheet**
+
+| Do this | Press or type |
+| --- | --- |
+| Chat mode on or off | Ctrl+A then C, `/chat`, or Esc to leave |
+| New line | Shift+Enter |
+| Commands menu | `/` |
+| Search the conversation | Ctrl+F |
+| Show the agent's steps and thinking | Ctrl+T or `/thinking` |
+| Edit a queued or last message | Up in an empty field |
+| Stop the agent | Ctrl+C |
+| Change the look | `/imessage`, `/plain`, `/light`, `/dark`, `/auto` |
+| Show the tips again | `/welcome` |
+
+Something hidden or stuck? Run **Chat mode: bring back hidden agent panes** from the Rex command palette.
+
 ## Install
 
 Needs Rex, [Bun](https://bun.sh) and `jq`.
