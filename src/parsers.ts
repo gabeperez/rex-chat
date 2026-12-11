@@ -151,12 +151,15 @@ const joinCont = (rows: string[], start: number, head: string, stopRe: RegExp) =
 };
 
 export const agentDraft = (vt: string) => {
+  // A menu on screen hides the input box, and its marked option ("› 1. Review hooks") looks like it.
+  const sc = plainText(vt);
+  if (parsePrompt(sc) || parseArrowMenu(sc)) return { text: "", lines: 0 };
   const rows = vt.replace(/\r/g, "").split("\n").slice(-12);
   for (let i = rows.length - 1; i >= 0; i--) {
     const line = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "");
     // Antigravity: typed text follows a one-cell step; its grey hint ("Accept-edits mode: …") a reset and a space.
     const agy = !/^[❯›]/.test(line) && /^[─━]{4,}$/.test((rows[i - 1] || "").replace(/\x1b\[[0-9;]*m/g, "").trim());
-    const m = line.match(/^[❯›][\u00a0 ](.*)$/) ?? (agy ? line.match(/^>(.*)$/) : null);
+    const m = /^[❯›]\s+\d{1,2}[.)]\s/.test(plainText(line)) ? null : line.match(/^[❯›][\u00a0 ](.*)$/) ?? (agy ? line.match(/^>(.*)$/) : null);
     if (!m) continue;
     const stripped = (agy ? m[1].replace(/^(?:\x1b\[0?m)*(?: |\x1b\[1C)?/, "") : m[1]).replace(/^(\x1b\[0?m)+/, ""); if (/^\x1b\[/.test(stripped) || !stripped.trim()) return { text: "", lines: 0 };
     // The agent wraps a long line onto indented rows, as it does a real newline. A row is a wrap

@@ -186,6 +186,16 @@ describe("screen parsers", () => {
     expect(agentDraft(box("❯\u00a0see " + "a".repeat(74), "  " + "b".repeat(20) + " end")).text).toBe("see " + "a".repeat(74) + "b".repeat(20) + " end");
   });
 
+  test("a menu on screen is not taken for the agent's input draft", async () => {
+    const screen = await Bun.file(new URL("./fixtures/codex-hooks-menu.txt", import.meta.url)).text();
+    expect(parsePrompt(dropPadding(screen))!.options.map((o) => o.label)).toEqual(["Review hooks", "Trust all and continue", "Continue without trusting (hooks won't run)"]);
+    expect(agentDraft(screen)).toEqual({ text: "", lines: 0 });
+    expect(agentDraft(dropPadding(screen))).toEqual({ text: "", lines: 0 });
+    const trust = [" Claude Code'll be able to read, edit, and execute files here.", "", " ❯ No, exit", "   Yes, I trust this folder", "", " enter to confirm · esc to cancel"].join("\n");
+    expect(agentDraft(trust)).toEqual({ text: "", lines: 0 });
+    expect(agentDraft(["─".repeat(40), "› fix the hooks", "─".repeat(40), "  gpt-5 · 80% left"].join("\n")).text).toBe("fix the hooks");
+  });
+
   test("parses drafts, suggestions, and screen-only errors", () => {
     expect(agentDraft("❯ hello world")).toEqual({ text: "hello world", lines: 1 });
     expect(agentDraft("❯ \x1b[90msuggested prompt\x1b[0m")).toEqual({ text: "", lines: 0 });
