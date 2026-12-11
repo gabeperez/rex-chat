@@ -41,8 +41,15 @@ Notes: three PR runs on the small session first looked like timeouts. They were 
 
 ## 3. Accuracy (what each build reads from the same agent panes)
 
-Pending.
+Both builds' `dump` run against the same live pane, every message compared (a test-only switch prints them all).
 
+| Pane | Messages (main / PR) | Roles | Text | Steps per message | Trail per message |
+|---|---|---|---|---|---|
+| This session (Claude, about 630 messages) | 634 / 634 | identical | 1 differs, see note | identical | identical |
+| Fresh test Claude | identical | identical | identical | identical | identical |
+| Fresh test Codex | 0 / 0 | | | | |
+
+Note: the one text difference is where the dump's 300-character cut falls inside a code card (PR's card text includes the code rows' marker). What reaches the screen is the same.
 ## 4. Features, one by one
 
 Result per build: ✅ works, ⚠️ works with a problem, ❌ broken, – not tested (reason given).
@@ -50,26 +57,26 @@ Result per build: ✅ works, ⚠️ works with a problem, ❌ broken, – not te
 | Feature | main | PR #7 | Notes |
 |---|---|---|---|
 | Open chat mode (Ctrl+A then C / palette) and leave it (Esc), agent pane restored | pending | pending | |
-| Send a message; it shows as yours, then the reply | pending | pending | |
-| Each reply its own message (several in one turn) | pending | pending | |
-| Working status: elapsed, step count, latest step | pending | pending | |
-| Stop the agent (Ctrl+C / stop button), message back in the field | pending | pending | |
-| Questions and permission prompts as option cards, answered from chat | pending | pending | |
-| Claude folder-trust menu (bug 1) | pending | pending | |
-| Codex trust menus (bug 2) | pending | pending | |
+| Send a message; it shows as yours, then the reply | ✅ | ✅ | Real Haiku task: file created and run, steps and reply shown |
+| Each reply its own message (several in one turn) | ✅ | ✅ | Alpha / ls / Bravo / pwd / Charlie: identical |
+| Working status: elapsed, step count, latest step | ✅ | ✅ | Also shows background shells ("1 shell") |
+| Stop the agent (Ctrl+C / stop button), message back in the field | ✅ | ✅ | Claude shows Interrupted; message returns to the field |
+| Questions and permission prompts as option cards, answered from chat | ✅ | ✅ | Claude's question tool, answered with 2. Real permission prompts not reachable: this machine's settings allow the commands tried |
+| Claude folder-trust menu (bug 1) | ❌ → fixed | ❌ → fixed | Retest pending |
+| Codex trust menus (bug 2) | ❌ → fixed | ❌ → fixed | Retest pending |
 | Antigravity trust menu | pending | pending | |
-| Drafts move into chat on open and back on leave/close (bug 3) | pending | pending | |
-| Text editor field: cursor, selection, undo, Cmd+A, formatting keys | pending | pending | |
-| Shift+Enter new line; Up recalls last message | pending | pending | |
+| Drafts move into chat on open and back on leave/close (bug 3) | ⚠️ (bug 6) | ❌ → fixed (bug 3), ⚠️ (bug 6) | Both turn the agent's soft wraps into real line breaks (bug 6) |
+| Text editor field: cursor, selection, undo, Cmd+A, formatting keys | ✅ | ✅ | Cursor moves and inserts; undo is word by word in both |
+| Shift+Enter new line; Up recalls last message | ✅ | ✅ | Up recall identical |
 | Slash menu: agent commands, skills, chat commands | pending | pending | |
 | Search (Ctrl+F) | pending | pending | |
-| Thinking/steps toggle (Ctrl+T), synced across open views | pending | pending | |
-| Looks: iMessage and plain, no leftovers on switch | pending | pending | |
-| Themes: light, dark, auto | pending | pending | |
-| Modes: shown, Shift+Tab and /mode switch (Claude, Antigravity) | pending | pending | |
-| Task list | pending | pending | |
-| Plans (plan mode approval) | pending | pending | |
-| Rewind | pending | pending | |
+| Thinking/steps toggle (Ctrl+T), synced across open views | ✅ | ✅ | Second view follows at once |
+| Looks: iMessage and plain, no leftovers on switch | ✅ | ✅ | Second view follows at once |
+| Themes: light, dark, auto | ✅ | ✅ | Second view follows at once |
+| Modes: shown, Shift+Tab and /mode switch (Claude, Antigravity) | ✅ | ✅ | /mode manual, /mode plan work. Claude's modes here: bypass, auto, manual, accept edits, plan |
+| Task list | – | – | Not testable live: this Claude setup has no task tool |
+| Plans (plan mode approval) | ✅ | ✅ | Plan in the thread, approval options under it |
+| Rewind | ✅ | ✅ | Card, cancel with (current), and a real restore: thread drops the message, it returns to the field |
 | Photos and files: attach, thumbnails, open | pending | pending | |
 | Links: favicon icon, wraps inside the bubble | pending | pending | |
 | Copy: drag, double-click a bubble, code cards | pending | pending | |
@@ -93,6 +100,8 @@ Each bug is logged here when found, fixed by a helper in a separate worktree (`f
 | 1 | Claude Code's "trust this folder?" menu (unnumbered, `❯` marker) never shows as a card, so a new folder can't be answered from chat | both | fixed: main `27e5edd`, PR `f6f6739`, 2 new tests; retest pending |
 | 2 | Menus drawn high on screen are missed: Codex pads the pane with rows of single spaces, which pushes the menu out of the 14-line window the reader checks | both | fixed: main `f408210`, PR `19aca23`, fixture test; retest pending |
 | 3 | Closing a chat view loses the text typed in its field. main hands it back to the agent's input; PR #7 drops it (its runtime ignored the hang-up signal a closing pane sends) | PR #7 only | fixed: PR `8647a11`, 4 new tests; retest pending |
+| 5 | `rexchat dump` piped into another program is cut off at 512 bytes (output not flushed before exit). Root cause not pinned down; fixed by waiting for the write | PR #7 only | fixed: PR `30186f2`, 1 new test |
+| 6 | Drafts taken from the agent's input get real line breaks where the agent's screen wrapped them, so a long one-line message is sent split | both | sent for fixing |
 | 4 | Claude's empty-field example (`Try "how does <filepath> work?"`) shows as a Tab suggestion; Tab would fill the field with it | both | fixed: main `8bdddf2`, PR `7072ada`, 1 new test; retest pending |
 
 Not bugs (test artifacts): a pane running `zsh -c 'codex; …'` shows "no agent running" in both builds, because the shell stays in front.
@@ -103,3 +112,5 @@ Not bugs (test artifacts): a pane running `zsh -c 'codex; …'` shows "no agent 
 - Section 1 filled in.
 - Bugs 1 to 3 found while answering the agents' first-run menus from chat; fixes running in parallel.
 - Section 2 (speed) filled in. Bug 4 found while timing.
+- Section 3 (accuracy) filled in; bug 5 found there.
+- Live feature tests on a real Haiku session: sending, several replies, stop, question cards, modes, plans, rewind, editing, settings sync. Bug 6 found during rewind.
