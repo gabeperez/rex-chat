@@ -1243,7 +1243,8 @@ function workLines(tr: Trail, skip: number, width: number): string[] {
   return out;
 }
 const STYLE_FILE = join(HOME, ".config", "rex-chat", "style");
-let chatStyle: "plain" | "imessage" = (() => { try { return readFileSync(STYLE_FILE, "utf8").trim() === "imessage" ? "imessage" : "plain"; } catch { return "plain"; } })();
+// Tests can pick the look without touching the saved setting: REXCHAT_STYLE=imessage.
+let chatStyle: "plain" | "imessage" = (() => { if (TEST && process.env.REXCHAT_STYLE) return process.env.REXCHAT_STYLE === "imessage" ? "imessage" : "plain"; try { return readFileSync(STYLE_FILE, "utf8").trim() === "imessage" ? "imessage" : "plain"; } catch { return "plain"; } })();
 function setStyle(v: "plain" | "imessage", save = true) {
   chatStyle = v;
   if (save) try { mkdirSync(join(HOME, ".config", "rex-chat"), { recursive: true }); Bun.write(STYLE_FILE, v + "\n"); } catch {}
@@ -1324,6 +1325,11 @@ function dayStamp(ms: number): string {
   let v = dayStamps.get(k);
   if (v === undefined) { if (dayStamps.size > 5000) dayStamps.clear(); v = dayStampOf(ms, now); dayStamps.set(k, v); }
   return v;
+}
+// When a message was read, as iMessage words it: the time today, otherwise the day.
+function readWhen(ms: number): string {
+  const st = dayStamp(ms);
+  return st.startsWith("Today ") ? st.slice(6) : st.slice(0, st.lastIndexOf(" "));
 }
 function dayStampOf(ms: number, now: Date): string {
   const d = new Date(ms);
@@ -1556,14 +1562,14 @@ const PANEL = () => (T === DARK ? rgb(24, 24, 26) : rgb(250, 250, 252));
 const INLINE = () => (T === DARK ? rgb(58, 58, 62) : rgb(214, 214, 219));
 const SELECT = () => (T === DARK ? rgb(38, 79, 140) : rgb(179, 215, 255));
 const FOUND = () => rgb(255, 214, 10);
-function putPic(pc: Pic, screenRow: number, col: number, cols: number, rows: number, from: number, to: number, z = -1): string {
+function putPic(pc: Pic, screenRow: number, col: number, cols: number, rows: number, from: number, to: number, z = -1, c0 = 0, cw = cols): string {
   if (to <= from) return "";
   const pid = (pidCount.get(pc.id) ?? 0) + 1;
   pidCount.set(pc.id, pid);
   placedNow.add(`${pc.id}:${pid}`);
   // Source crop in image pixels.
   const ih = rows * cellH * pc.sc, y = Math.round((from / rows) * ih), h = Math.round(((to - from) / rows) * ih);
-  return sendPic(pc) + `${E}${screenRow + from};${col}H\x1b_Ga=p,i=${pc.id},p=${pid},x=0,y=${y},w=${Math.round(cols * cellW * pc.sc)},h=${h},c=${cols},r=${to - from},C=1,z=${z},q=2\x1b\\`;
+  return sendPic(pc) + `${E}${screenRow + from};${col + c0}H\x1b_Ga=p,i=${pc.id},p=${pid},x=${Math.round(c0 * cellW * pc.sc)},y=${y},w=${Math.round(cw * cellW * pc.sc)},h=${h},c=${cw},r=${to - from},C=1,z=${z},q=2\x1b\\`;
 }
 function retirePlacements(): string {
   let out = "";
@@ -1573,29 +1579,33 @@ function retirePlacements(): string {
 }
 const hex = (c: string) => "#" + c.split(";").map((n) => Number(n).toString(16).padStart(2, "0")).join("");
 
-// iMessage bubble: text rows plus half a row of padding above and below; a tail on the last
-// bubble of a run. The picture spans n+2 rows; consecutive bubbles start n+1 rows apart.
-function bubblePic(textCols: number, n: number, fill: string, side: "left" | "right", tail: boolean): { pc: Pic; cols: number; textOff: number } {
-  const cols = textCols + 5, W = cols * cellW, H = (n + 2) * cellH;
-  const tailRoom = cellW;
-  // Sides fall on cell edges: the text rows are plain coloured cells (so the terminal's own selection
-  // shows on them) and only the top and bottom rows come from this picture.
-  const pad = cellW;
-  const textX0 = (side === "left" ? 1 : 0) * tailRoom + 2 * cellW;
-  const x0 = textX0 - pad, x1 = textX0 + textCols * cellW + pad;
-  const y0 = cellH * 0.5, y1 = cellH * (n + 1.5) - 2;
-  const rad = Math.max(4, Math.min(18, cellH * 0.5 - 2)), tl = Math.min(16, cellH * 0.5 - 2);
-  const pc = makePic(`b2|${textCols}|${n}|${fill}|${side}|${tail}|${cellW}x${cellH}`, W, H, (g) => {
+// iMessage bubble. The words stay terminal text on cells coloured like the bubble, so they can be
+// selected and copied; this picture only paints around them: the half rows above and below, and the
+// padding columns at each side, which is where the round corners and the tail live. A bubble of up to
+// three text rows has a picture of its own height; a taller one repeats its middle row.
+// Proportions are iMessage's: corner radius about one line, a gap of about a fifth of a line between
+// bubbles from the same sender, and the tail hanging under the last bubble of a run.
+function bubblePic(textCols: number, n: number, fill: string, side: "left" | "right", tail: boolean, padX: number): { pc: Pic; cols: number; rows: number } {
+  const rows = Math.min(n, 3), cols = textCols + 2 * padX, W = cols * cellW, H = (rows + 2) * cellH;
+  const gap = Math.max(1, Math.round(cellH * 0.1));
+  const x0 = 0, x1 = W, y0 = cellH * 0.5 + gap, y1 = cellH * (rows + 1.5) - gap;
+  // The corner may not cut into the first text cell: its corner sits padX cells in and half a row down.
+  const px = padX * cellW, py = cellH * 0.5 - gap;
+  const rad = Math.min(cellH * 1.05, (y1 - y0) / 2, px + py + Math.sqrt(2 * px * py));
+  const pc = makePic(`b3|${textCols}|${rows}|${fill}|${side}|${tail}|${padX}|${cellW}x${cellH}`, W, H, (g) => {
     g.fillStyle = hex(fill);
-    g.beginPath(); g.roundRect(x0, y0, x1 - x0, y1 - y0, Math.min(rad, (y1 - y0) / 2)); g.fill();
+    g.beginPath(); g.roundRect(x0, y0, x1 - x0, y1 - y0, rad); g.fill();
     if (tail) {
-      g.beginPath();
-      if (side === "right") { g.moveTo(x1 - 12, y1 - tl); g.quadraticCurveTo(x1 - 2, y1 - 2, x1 + 6, y1); g.quadraticCurveTo(x1 - 8, y1 + 1, x1 - 20, y1 - 6); }
-      else { g.moveTo(x0 + 12, y1 - tl); g.quadraticCurveTo(x0 + 2, y1 - 2, x0 - 6, y1); g.quadraticCurveTo(x0 + 8, y1 + 1, x0 + 20, y1 - 6); }
-      g.fill();
+      // A small hook under the corner, curling outward and down: points in iMessage units, one line = 20.
+      const u = cellH / 20, d = side === "left" ? 1 : -1, cx = side === "left" ? x0 : x1;
+      const P = (x: number, y: number) => [cx + d * x * u, y1 + y * u] as const;
+      g.beginPath(); g.moveTo(...P(22, -1));
+      g.quadraticCurveTo(...P(15, 1.5), ...P(5, 7));
+      g.quadraticCurveTo(...P(10, 0.5), ...P(8, -7));
+      g.closePath(); g.fill();
     }
   });
-  return { pc, cols, textOff: textX0 / cellW };
+  return { pc, cols, rows };
 }
 
 // Photo stack: the front photo with up to two cards peeking out behind its right edge.
@@ -1693,7 +1703,9 @@ function composePic(cols: number, rows: number, mode: "send" | "stop" | "mic"): 
 }
 // Thumbnails of photos about to be sent: rounded cards with a small remove badge.
 function trayPic(imgs: Img[], tileCols: number, rows: number, badge = true): Pic | null {
-  if (!imgs.every((o) => { const im = loadCanvasImage(o.png); return im && im.width > 0; })) return null;
+  // Photos decode in the background, and the size is known before the pixels are: wait for both, or
+  // an empty picture gets drawn and kept.
+  if (!imgs.every((o) => { const im = loadCanvasImage(o.png); return im && im.complete && im.width > 0; })) return null;
   const dark = T === DARK;
   return makePic(`tray|${imgs.map((i) => i.id).join(",")}|${tileCols}x${rows}|${dark}|${cellW}x${cellH}|${badge}`, imgs.length * (tileCols + 1) * cellW, rows * cellH, (g, _w, h) => {
     const tw = tileCols * cellW;
@@ -1726,7 +1738,7 @@ function typingPic(k: number): Pic {
   });
 }
 
-type Layer = { line: number; rows: number; col: number; cols: number; pc: Pic; z?: number; caps?: number };
+type Layer = { line: number; rows: number; col: number; cols: number; pc: Pic; z?: number; bub?: { n: number; rows: number; pad: number } };
 let stackHits: { r0: number; r1: number; c0: number; c1: number; key: string; imgs: Img[] }[] = [];
 
 // Laying out a message (markdown, wrapping, widths) is the costly part of a frame, and a sent
@@ -1800,22 +1812,25 @@ function drawThreadGfx(W: number, H: number): string {
   let prevAt = 0;
   // A bubble: picture behind, text on top. Returns nothing; pushes rows.
   const fills: { line: number; col: number; cols: number; rgb: string }[] = [];
+  // Bubbles from the same sender share a row: the one above's lower edge and the next one's upper
+  // edge. Anything else that follows a bubble first closes that row.
+  const padX = inner >= 40 ? 2 : 1, edge = inner >= 40 ? 1 : 0; // edge: iMessage keeps bubbles off the screen's sides
+  let capOpen = false;
   const pushBubble = (lines: string[], side: "left" | "right", fill: string, ink: string, tail: boolean) => {
     const textCols = widest(lines);
-    // The edges don't depend on the line count: a 3-row picture gives the top and bottom rows.
-    const b = bubblePic(textCols, 1, fill, side, tail);
-    const col = side === "right" ? inner - b.cols : 0;
-    layers.push({ line: body.length, rows: lines.length + 2, col, cols: b.cols, pc: b.pc, z: -2, caps: lines.length });
-    body.push("");
-    const x0 = col + b.textOff;
+    const b = bubblePic(textCols, lines.length, fill, side, tail, padX);
+    const col = side === "right" ? inner - b.cols - edge : edge;
+    body.push(""); // its top edge; after another bubble, also that one's bottom edge
+    layers.push({ line: body.length - 1, rows: lines.length + 2, col, cols: b.cols, pc: b.pc, z: -2, bub: { n: lines.length, rows: b.rows, pad: padX } });
     for (const l of lines) {
-      // A code line's panel runs the bubble's full width; other rows take the bubble's colour.
+      // A code line's panel keeps its own colour; other text cells take the bubble's.
       const rowBg = l.startsWith(panelBg()) ? panelBg() : bg(fill), sty = rowBg + fg(ink);
       const t = l.split(C.reset).join(C.reset + sty).replace(/\x1b\[49m/g, rowBg);
-      body.push(" ".repeat(x0 - 1) + sty + " " + t + " ".repeat(Math.max(0, textCols - vis(l))) + " " + C.reset);
+      body.push(" ".repeat(col + padX) + sty + t + " ".repeat(Math.max(0, textCols - vis(l))) + C.reset);
     }
+    capOpen = true;
   };
-  const close = () => body.push(""); // room for the last bubble's lower half-row
+  const close = () => { if (capOpen) { body.push(""); capOpen = false; } }; // the last bubble's lower half-row
   // Plain look: your text right-aligned on a tinted block, the agent's indented under its name.
   const pushPlain = (lines: string[], side: "left" | "right") => {
     const w = side === "right" ? widest(lines) : 0;
@@ -1868,10 +1883,11 @@ function drawThreadGfx(W: number, H: number): string {
   prevAt = items[first - 1]?.at || 0;
   items.forEach((m, i) => {
     if (i < first) return;
-    if (m.role === "event") { body.push("", fg(T.sub) + center(`── ${m.text} ──`, inner) + C.reset, ""); return; }
+    if (m.role === "event") { close(); body.push("", fg(T.sub) + center(`── ${m.text} ──`, inner) + C.reset, ""); return; }
     const from = body.length;
     try { renderItem(m, i); } finally { const t = plainOf(m); for (let k = from; k < body.length; k++) lineMsg[k] = t; }
   });
+  close();
   if (!welcomed) body.push(...welcomeCard(inner));
   function renderItem(m: Item, i: number) {
     const next = items[i + 1], prev = items[i - 1];
@@ -1902,36 +1918,42 @@ function drawThreadGfx(W: number, H: number): string {
       }
       return;
     }
-    if (m.at && (!prevAt || m.at - prevAt > 15 * 60 * 1000)) { body.push(""); body.push(fg(T.sub) + center(dayStamp(m.at), inner) + C.reset); }
+    if (m.at && (!prevAt || m.at - prevAt > 15 * 60 * 1000)) {
+      // iMessage's divider: the day in bold, the time in regular weight.
+      close(); const st = dayStamp(m.at), k = st.lastIndexOf(" ");
+      body.push("", " ".repeat(Math.max(0, Math.floor((inner - vis(st)) / 2))) + fg(T.sub) + C.bold + st.slice(0, k) + "\x1b[22m" + st.slice(k) + C.reset);
+    }
     if (m.at) prevAt = m.at;
-    if (prev && prev.role !== m.role) body.push("");
+    if (prev && prev.role !== m.role) close();
     const runEnd = !next || next.role !== m.role;
     if (m.role === "user") {
       const { text, files } = splitMemo(m.text);
       const imgs = files.filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
       const rest = files.filter((f) => !imgs.some((g) => g.src === f.path));
-      if (imgs.length) pushPhotos(imgs);
+      if (imgs.length) { close(); pushPhotos(imgs); }
       if (rest.length) { pushBubble([attachLabel(rest)], "right", T.chip, T.text, false); }
       const lines = userLines(text, maxText);
       if (lines.length) pushBubble(lines, "right", T.fill, T.onBlue, runEnd);
-      if (lines.length || rest.length) close();
+      if (runEnd) close();
       if (i === lastUser) {
-        const agentAfter = items.slice(i + 1).some((x) => x.role === "agent");
-        const receipt = m.pending ? (state.working ? "Queued" : "Sending…") : state.working || agentAfter ? "Read" : "Delivered";
-        // Its own row: the row above holds the bubble's bottom edge and tail.
-        body.push(fg(T.sub) + rightAlign(receipt + "  ", inner) + C.reset);
+        const reply = items.slice(i + 1).find((x) => x.role === "agent");
+        const receipt = m.pending ? (state.working ? "Queued" : "Sending…") : state.working || reply ? "Read" : "Delivered";
+        // "Read 20:01" like iMessage: the word in bold, then when the agent picked it up.
+        const when = receipt === "Read" && reply?.at ? " " + readWhen(reply.at) : "";
+        close(); body.push(fg(T.sub) + rightAlign(C.bold + receipt + "\x1b[22m" + when + " ".repeat(padX + edge), inner) + C.reset);
       }
     } else {
       if (showThinking && m.trail?.length) {
+        close();
         const wl = workLines(m.trail, m.live ? -1 : m.trail.map((e) => e.k).lastIndexOf("note"), Math.min(inner - 4, maxText + 6));
         for (const l of wl) body.push("  " + l);
         if (m.live) return;
       }
       const shown = agentPhotos(m.text);
       pushBubble(agentLines(shown.length ? withoutPhotoPaths(m.text) : m.text, maxText), "left", T.gray, T.text, runEnd && !shown.length);
-      if (shown.length) { body.push(""); pushPhotos(shown, "left"); }
+      if (shown.length) { close(); pushPhotos(shown, "left"); }
       if (runEnd) close();
-      if (runEnd && !showThinking && m.steps?.length) { pushSteps(m); body.push(""); }
+      if (runEnd && !showThinking && m.steps?.length) pushSteps(m);
     }
   }
   if (prompt) {
@@ -1948,13 +1970,14 @@ function drawThreadGfx(W: number, H: number): string {
     });
     if (body.length && body[body.length - 1] !== "") body.push("");
     if (plain) body.push(label(state.agent, T.orange, undefined, "needs you"));
+    close();
     const first = plain ? body.length : body.length + 1; // pushBubble adds a spacer row first
     if (plain) pushPlain(lines, "left"); else pushBubble(lines, "left", T.gray, T.text, true);
     prompt.options.forEach((_, k) => {
       const end = k + 1 < optLine.length ? optLine[k + 1] : lines.length;
       for (let r = optLine[k]; r < end; r++) lineActs.push({ line: first + r, c0: 0, c1: maxText + 6, fn: () => choosePrompt(k) });
     });
-    close();
+    if (plain) body.push(""); else close();
     body.push("  " + fg(T.sub) + `Tap an option or press its number` + C.reset, "");
   } else if (state.working && !plain) {
     layers.push({ line: body.length, rows: 3, col: 0, cols: 9, pc: typingPic(tick % 3) });
@@ -2143,11 +2166,14 @@ function drawThreadGfx(W: number, H: number): string {
   for (const L of layers) {
     const relTop = L.line - start;
     const from = Math.max(0, -relTop), to = Math.min(L.rows, visLines - relTop);
-    if (L.caps !== undefined) {
-      // A bubble: row 0 of its 3-row picture on its top row, row 2 on its bottom row; text rows are cells.
-      for (const [line, pr] of [[0, 0], [L.caps + 1, 2]]) {
-        const r = relTop + line;
-        if (r >= 0 && r < visLines) out += putPic(L.pc, firstRow + r - pr, margin + L.col + 1, L.cols, 3, pr, pr + 1, L.z ?? -1);
+    if (L.bub) {
+      const { n, rows, pad } = L.bub, sc = margin + L.col + 1;
+      for (let r = Math.max(0, from); r < Math.min(n + 2, to); r++) {
+        // Bubble row r shows picture row pr: caps and the first and last text rows 1:1, the middle repeated.
+        const pr = r === 0 ? 0 : r === n + 1 ? rows + 1 : n <= 3 ? r : r === 1 ? 1 : r === n ? 3 : 2;
+        const at = firstRow + relTop + r - pr;
+        if (r === 0 || r === n + 1) out += putPic(L.pc, at, sc, L.cols, rows + 2, pr, pr + 1, L.z ?? -1);
+        else out += putPic(L.pc, at, sc, L.cols, rows + 2, pr, pr + 1, L.z ?? -1, 0, pad) + putPic(L.pc, at, sc, L.cols, rows + 2, pr, pr + 1, L.z ?? -1, L.cols - pad, pad);
       }
       continue;
     }
@@ -2165,12 +2191,15 @@ function drawThreadGfx(W: number, H: number): string {
     stackHits.push({ r0, r1, c0, c1, key: st.key, imgs: st.imgs });
   }
   for (const sp of strips) {
+    // Like a single photo, a row of thumbnails shows whatever part of it is on screen.
     const relTop = sp.line - start;
-    if (relTop < 0 || relTop + sp.rows > visLines) continue; // only whole rows of thumbnails
-    const r0 = firstRow + relTop, c0 = margin + 1 + sp.col;
+    const from = Math.max(0, -relTop), to = Math.min(sp.rows, visLines - relTop);
+    if (to <= from) continue;
+    const c0 = margin + 1 + sp.col;
     const tp = trayPic(sp.imgs, sp.tc, sp.rows, false);
-    if (tp) out += putPic(tp, r0, c0, sp.imgs.length * (sp.tc + 1), sp.rows, 0, sp.rows, 0);
-    sp.imgs.forEach((im, i) => hits.push({ r0, r1: r0 + sp.rows - 1, c0: c0 + i * (sp.tc + 1), c1: c0 + i * (sp.tc + 1) + sp.tc - 1, imgs: [im] }));
+    if (tp) out += putPic(tp, firstRow + relTop, c0, sp.imgs.length * (sp.tc + 1), sp.rows, from, to, 0);
+    const r0 = firstRow + relTop + from, r1 = firstRow + relTop + to - 1;
+    sp.imgs.forEach((im, i) => hits.push({ r0, r1, c0: c0 + i * (sp.tc + 1), c1: c0 + i * (sp.tc + 1) + sp.tc - 1, imgs: [im] }));
   }
   out += linkIcons();
   const barTop = rows.length - barRows + 1;
@@ -2634,7 +2663,7 @@ function syncPrefs() {
   const th = read(THINK_FILE) === "on";
   if (th !== showThinking) setThinking(th, false);
   const st = read(STYLE_FILE) === "imessage" ? "imessage" : "plain";
-  if (st !== chatStyle) setStyle(st, false);
+  if (st !== chatStyle && !(TEST && process.env.REXCHAT_STYLE)) setStyle(st, false);
   const tp = read(THEME_FILE);
   const want = tp === "light" || tp === "dark" ? tp : "auto";
   if (want !== themePref) setTheme(want, false);
