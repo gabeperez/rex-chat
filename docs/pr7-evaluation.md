@@ -87,9 +87,19 @@ Result per build: ✅ works, ⚠️ works with a problem, ❌ broken, – not te
 | Text-only renderer (no canvas) | pending | pending | |
 | iPhone Rex app | pending | pending | |
 
-## 5. Logging and failure handling
+## 5. Logging, updates and install
 
-Pending.
+| Check | main | PR #7 | Notes |
+|---|---|---|---|
+| Crash log (`~/.local/state/rex-chat/crash.log`) | ✅ time + full stack | ⚠️ no stack (bug 8) | PR logs `Cause([Die(Error: …)])` only |
+| Errors thrown outside the main loop are caught, logged, view keeps going | ✅ | ❌ (bug 8) | main: `uncaughtException` / `unhandledRejection` with a 50-per-10s limit |
+| Debug log (`REXCHAT_DEBUG=1` or the `debug` file) to render.log | ✅ | ❌ (bug 8) | PR reads the switch but writes nothing |
+| Update log (`update.log`) | ✅ | ✅ | Same code path |
+| Old-version notice in the info row | ✅ | ✅ | "Update v1.0.3 available" in both |
+| Fresh install time (bun cache warm) | 0.2 s | 0.2 s | |
+| Installed size | 29 MB | 126 MB | |
+| Re-install with package download failing | ✅ (barely uses packages) | ✅ keeps the old copy, says so, exits 1 | |
+| Text renderer matches the graphics one | ✅ | ⚠️ (bug 10) | |
 
 ## 6. Bugs found
 
@@ -104,6 +114,7 @@ Each bug is logged here when found, fixed by a helper in a separate worktree (`f
 | 6 | Drafts taken from the agent's input get real line breaks where the agent's screen wrapped them, so a long one-line message is sent split | both | fixed: main `81d1a54`, PR `fedfed2`, 1 new test |
 | 7 | With a photo attached, PR #7 draws the bottom of the screen one row too low: the message field and its hints drop off screen | PR #7 only | sent for fixing |
 | 8 | PR #7 logging: crash log lines have no stack trace (`Cause([Die(Error: boom)])`), errors thrown outside its Effect code are not caught or logged, and `REXCHAT_DEBUG` writes nothing to render.log | PR #7 only | sent for fixing |
+| 10 | PR #7's text renderer (for terminals without graphics) lost main's navigation bar: the "‹ Terminal" back control (clicking it leaves chat mode), the centred name with its status line, and the "Message" placeholder | PR #7 only | sent for fixing |
 | 9 | Codex menus (folder trust, hooks review) are also read as a draft, so the field fills with the menu text and number keys type instead of answering. Caused by the fixes for bugs 2 and 6, not in the original main | both (fix branches only) | sent for fixing |
 | 4 | Claude's empty-field example (`Try "how does <filepath> work?"`) shows as a Tab suggestion; Tab would fill the field with it | both | fixed: main `8bdddf2`, PR `7072ada`, 1 new test; retest pending |
 
@@ -116,4 +127,5 @@ Not bugs (test artifacts): a pane running `zsh -c 'codex; …'` shows "no agent 
 - Bugs 1 to 3 found while answering the agents' first-run menus from chat; fixes running in parallel.
 - Section 2 (speed) filled in. Bug 4 found while timing.
 - Section 3 (accuracy) filled in; bug 5 found there.
+- Section 5 (logging, updates, install) filled in; bugs 8 and 10 found. Codex menu retest found bug 9 (caused by the fixes).
 - Live feature tests on a real Haiku session: sending, several replies, stop, question cards, modes, plans, rewind, editing, settings sync. Bug 6 found during rewind.
