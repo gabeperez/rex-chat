@@ -56,7 +56,7 @@ Result per build: ✅ works, ⚠️ works with a problem, ❌ broken, – not te
 
 | Feature | main | PR #7 | Notes |
 |---|---|---|---|
-| Open chat mode (Ctrl+A then C / palette) and leave it (Esc), agent pane restored | pending | pending | |
+| Open chat mode (Ctrl+A then C / palette) and leave it (Esc), agent pane restored | – | – | The shortcut always opens the installed copy, so it can't pick a build. Leaving by closing the view was tested under drafts |
 | Send a message; it shows as yours, then the reply | ✅ | ✅ | Real Haiku task: file created and run, steps and reply shown |
 | Each reply its own message (several in one turn) | ✅ | ✅ | Alpha / ls / Bravo / pwd / Charlie: identical |
 | Working status: elapsed, step count, latest step | ✅ | ✅ | Also shows background shells ("1 shell") |
@@ -64,12 +64,12 @@ Result per build: ✅ works, ⚠️ works with a problem, ❌ broken, – not te
 | Questions and permission prompts as option cards, answered from chat | ✅ | ✅ | Claude's question tool, answered with 2. Real permission prompts not reachable: this machine's settings allow the commands tried |
 | Claude folder-trust menu (bug 1) | ❌ → fixed | ❌ → fixed | Retest pending |
 | Codex trust menus (bug 2) | ❌ → fixed | ❌ → fixed | Retest pending |
-| Antigravity trust menu | pending | pending | |
+| Antigravity trust menu | – | – | Antigravity didn't ask in a new folder this time. Antigravity itself: identical screens, draft round-trip and a sent message all work in both |
 | Drafts move into chat on open and back on leave/close (bug 3) | ⚠️ (bug 6) | ❌ → fixed (bug 3), ⚠️ (bug 6) | Both turn the agent's soft wraps into real line breaks (bug 6) |
 | Text editor field: cursor, selection, undo, Cmd+A, formatting keys | ✅ | ✅ | Cursor moves and inserts; undo is word by word in both |
 | Shift+Enter new line; Up recalls last message | ✅ | ✅ | Up recall identical |
-| Slash menu: agent commands, skills, chat commands | pending | pending | |
-| Search (Ctrl+F) | pending | pending | |
+| Slash menu: agent commands, skills, chat commands | ✅ | ✅ | /kick finds the skill, /rew finds the agent command |
+| Search (Ctrl+F) | ✅ | ✅ | Same matches (1 of 4) |
 | Thinking/steps toggle (Ctrl+T), synced across open views | ✅ | ✅ | Second view follows at once |
 | Looks: iMessage and plain, no leftovers on switch | ✅ | ✅ | Second view follows at once |
 | Themes: light, dark, auto | ✅ | ✅ | Second view follows at once |
@@ -77,15 +77,15 @@ Result per build: ✅ works, ⚠️ works with a problem, ❌ broken, – not te
 | Task list | – | – | Not testable live: this Claude setup has no task tool |
 | Plans (plan mode approval) | ✅ | ✅ | Plan in the thread, approval options under it |
 | Rewind | ✅ | ✅ | Card, cancel with (current), and a real restore: thread drops the message, it returns to the field |
-| Photos and files: attach, thumbnails, open | pending | pending | |
-| Links: favicon icon, wraps inside the bubble | pending | pending | |
-| Copy: drag, double-click a bubble, code cards | pending | pending | |
-| Notifications while on another tab | pending | pending | |
-| Agent errors shown (Codex request errors, Antigravity quota) | pending | pending | |
-| Welcome card for first-time users | pending | pending | |
-| Updates: daily check, notice, /update, /update on|off | pending | pending | |
-| Text-only renderer (no canvas) | pending | pending | |
-| iPhone Rex app | pending | pending | |
+| Photos and files: attach, thumbnails, open | ✅ | ⚠️ (bug 7) | Pasting a file path attaches it with a thumbnail in both; PR pushes the field off screen |
+| Links: favicon icon, wraps inside the bubble | – | – | Icons are images; not checked by screen capture |
+| Copy: drag, double-click a bubble, code cards | – | – | Needs a real mouse; code and table cards render the same in both |
+| Notifications while on another tab | – | – | Not checked |
+| Agent errors shown (Codex request errors, Antigravity quota) | – | – | No error came up during testing |
+| Welcome card for first-time users | ✅ | ✅ | Shown, same text |
+| Updates: daily check, notice, /update, /update on|off | ✅ | ✅ | Notice checked in both; same code. /update not run, so nothing was installed |
+| Text-only renderer (no canvas) | ✅ | ⚠️ (bug 10) |  |
+| iPhone Rex app | – | – | Not reachable from this machine |
 
 ## 5. Logging, updates and install
 
