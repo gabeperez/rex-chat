@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+      - name: Viewer compiles
+        run: bun build rexchat.ts --target=bun --outfile=/tmp/rexchat.js
+      - name: Shell scripts parse and pass shellcheck
+        run: |
+          sh -n install.sh
+          sh -n chat-hook.sh
+          shellcheck -S warning install.sh chat-hook.sh
+      - name: Lua config parses
+        run: |
+          sudo apt-get install -y -qq lua5.4 >/dev/null
+          luac5.4 -p chatmode.lua
+      - name: No em dashes in the README
+        run: "! grep -n '—' README.md"
+      - name: No secrets in the history
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

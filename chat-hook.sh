@@ -10,5 +10,6 @@ if [ -z "$REX_BLOCK" ]; then
   printf '%s\n' '{"decision":"block","reason":"Chat mode needs Rex: this terminal is not a Rex pane."}'
   exit 0
 fi
+# shellcheck disable=SC1010 # "do" is a rex subcommand here
 rex do chat_mode -s "$REX_BLOCK" -b "$REX_BLOCK" >/dev/null 2>&1 &
 printf '%s\n' '{"decision":"block","reason":"Chat mode on. Press Esc, type /code, or Ctrl+A then C to return to the terminal."}'
