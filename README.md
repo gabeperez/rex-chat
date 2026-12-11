@@ -104,6 +104,7 @@ The images are drawn with [@napi-rs/canvas](https://github.com/Brooooooklyn/canv
 - **Copying.** Drag over text to copy it, or double-click a bubble to copy the whole message. Code blocks and tables show as one-line cards; click one to copy its contents. Links open on the device you're using.
 - **Notifications.** While you're on another tab, chat mode sends a notification when the agent replies or needs you.
 - **Shift+Enter** starts a new line.
+- **The agent's own shortcuts.** Keys chat mode doesn't use go to the agent as you pressed them, so Ctrl and Alt shortcuts, function keys and Ctrl+Enter work as they do in the terminal, in Claude Code, Codex or Antigravity. Up in an empty field brings back a queued message to edit, or the last one you sent; press it again to go further back. Chat mode keeps Enter, Esc, Tab, Shift+Tab, Page Up and Page Down, Ctrl+C, Ctrl+U, Ctrl+F, Ctrl+O and Ctrl+T for itself.
 - **Drafts carry over.** Text half-typed in the agent's input moves into the chat field when you switch to chat mode, and back when you leave.
 - **Plans.** In plan mode, the plan Claude asks you to approve shows in the thread, with the approval options under it. Pick "Tell Claude what to change" and type your changes as a normal message.
 - **Modes.** The row under the field shows Claude's mode (bypass, auto, manual, accept edits, plan), the model and effort, and anything running in the background (shells, agents). Shift+Tab, a tap on the mode, or `/mode` switches to the next mode, as in the terminal; `/mode plan` keeps switching until plan mode is on.

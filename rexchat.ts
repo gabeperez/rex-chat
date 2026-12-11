@@ -18,8 +18,10 @@ type Todo = { id: string; text: string; active?: string; status: string };
 type State = { agent: string; msgs: Msg[]; working: boolean; since: number | null; steps: number; note: string; trail?: Trail; todos?: Todo[]; model?: string; effort?: string };
 
 // ---------- rex helpers ----------
+let rexErr = "";
 function rexJson(args: string[]): any {
   const r = Bun.spawnSync([REX, ...args], { stdout: "pipe", stderr: "pipe" });
+  rexErr = r.exitCode === 0 ? "" : r.stderr.toString();
   if (r.exitCode !== 0) return null;
   try { return JSON.parse(r.stdout.toString()); } catch { return null; }
 }
@@ -727,12 +729,22 @@ const spin = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"; let tick = 0;
 // Which agent runs in the pane. The first look waits for the answer; re-checks every 3 s run in the
 // background so the screen never stalls on them.
 let procBusy = false;
+let targetMissing = 0;
+// Rex is asked about the agent pane quickly only while something is going on: the agent working,
+// a question on screen, or you typing. A quiet chat checks a few times less often.
+let lastInputAt = Date.now();
+const busy = () => state.working || !!prompt || cycling || Date.now() - lastInputAt < 10000;
 function refreshSource() {
   if (!source) {
     if (Date.now() - lastProc < 1000) return;
-    lastProc = Date.now(); applyProc(foreground(target)); return;
+    lastProc = Date.now();
+    const p = foreground(target);
+    // The agent pane was closed: a view with nothing to show would poll Rex forever, so it ends
+    // (and Rex closes its pane).
+    if (!p && /not found/i.test(rexErr)) { if (++targetMissing >= 5 && !TEST) bye(); } else targetMissing = 0;
+    applyProc(p); return;
   }
-  if (procBusy || Date.now() - lastProc < 3000) return;
+  if (procBusy || Date.now() - lastProc < (busy() ? 3000 : 8000)) return;
   lastProc = Date.now(); procBusy = true;
   outOf([REX, "block", "call", "-b", target, "process"]).then((t) => {
     let f: any = null; try { f = JSON.parse(t).foreground; } catch {}
@@ -819,12 +831,12 @@ const rgb = (r: number, g: number, b: number) => `${r};${g};${b}`;
 // iOS system colours for dark and light appearance.
 const DARK = {
   base: rgb(0, 0, 0), text: rgb(255, 255, 255), onBlue: rgb(255, 255, 255),
-  blue: rgb(10, 132, 255), gray: rgb(38, 38, 41), chip: rgb(44, 44, 46),
+  blue: rgb(10, 132, 255), fill: rgb(0, 98, 220), gray: rgb(38, 38, 41), chip: rgb(44, 44, 46),
   sub: rgb(142, 142, 147), hair: rgb(56, 56, 58), orange: rgb(255, 159, 10), red: rgb(255, 69, 58),
 };
 const LIGHT = {
   base: rgb(255, 255, 255), text: rgb(0, 0, 0), onBlue: rgb(255, 255, 255),
-  blue: rgb(0, 122, 255), gray: rgb(233, 233, 235), chip: rgb(242, 242, 247),
+  blue: rgb(0, 122, 255), fill: rgb(0, 98, 220), gray: rgb(233, 233, 235), chip: rgb(242, 242, 247),
   sub: rgb(142, 142, 147), hair: rgb(198, 198, 200), orange: rgb(255, 149, 0), red: rgb(255, 59, 48),
 };
 // Appearance: "auto" follows the terminal's background colour; /light and /dark pin it.
@@ -1502,7 +1514,7 @@ function drawThreadGfx(W: number, H: number): string {
       if (imgs.length) pushPhotos(imgs);
       if (rest.length) { pushBubble([attachLabel(rest)], "right", T.chip, T.text, false); }
       const lines = userLines(text, maxText);
-      if (lines.length) pushBubble(lines, "right", T.blue, T.onBlue, runEnd);
+      if (lines.length) pushBubble(lines, "right", T.fill, T.onBlue, runEnd);
       if (lines.length || rest.length) close();
       if (i === lastUser) {
         const agentAfter = items.slice(i + 1).some((x) => x.role === "agent");
@@ -1610,7 +1622,7 @@ function drawThreadGfx(W: number, H: number): string {
   const menuTop = chipRows.length;
   if (plain) menu.forEach((c, k) => {
     const on = k === menuSel, w = inner - ind;
-    const panel = on ? bg(T.blue) : bg(T.gray);
+    const panel = on ? bg(T.fill) : bg(T.gray);
     const nameW = Math.min(18, Math.max(...menu.map((m) => m.name.length)));
     const name = (on ? fg(T.onBlue) + C.bold : fg(T.blue) + C.bold) + c.name + "\x1b[22m" + " ".repeat(Math.max(0, nameW - c.name.length));
     const desc = c.desc ? "  " + (on ? fg(T.onBlue) : fg(T.sub)) + c.desc : "";
@@ -1861,7 +1873,7 @@ function drawThread(W: number, H: number): string {
       if (rest.length) body.push(...bubble([attachLabel(rest)], T.chip, T.text, false, "right", inner));
       const lines: string[] = [];
       if (text) lines.push(...memoize(`tu|${bubbleText}|${text}`, () => text.split("\n").flatMap((l) => wrap(l, bubbleText))));
-      if (lines.length) body.push(...bubble(lines, T.blue, T.onBlue, !next || next.role !== "user", "right", inner));
+      if (lines.length) body.push(...bubble(lines, T.fill, T.onBlue, !next || next.role !== "user", "right", inner));
       if (i === lastUser) {
         const agentAfter = items.slice(i + 1).some((x) => x.role === "agent");
         const receipt = m.pending ? (state.working ? "Queued" : "Sending…") : state.working || agentAfter ? "Read" : "Delivered";
@@ -1944,7 +1956,7 @@ function drawThread(W: number, H: number): string {
   return out + `${E}${inputRow};${inputCol}H${E}?25h`;
 }
 
-function send(text: string) {
+function send(text: string, submit = "enter") {
   if (!text.trim() && !attached.length) return;
   if (!attached.length && /^\/(code|terminal|exit-chat)$/.test(text.trim())) return quit();
   const th = text.trim().match(/^\/(light|dark|auto)$/);
@@ -1968,7 +1980,7 @@ function send(text: string) {
   const item = { text: full.replace(/\x1b\[20[01]~/g, ""), at: Date.now() };
   // /rewind only opens Claude's picker; it never becomes a message.
   if (full.trim() !== "/rewind") pending.push(item);
-  rexSeq([["send-key", "-b", target, "ctrl+u"], ["send", "-b", target, "--", full], 350, ["send-key", "-b", target, "enter"]]).then((ok) => {
+  rexSeq([["send-key", "-b", target, "ctrl+u"], ["send", "-b", target, "--", full], 350, ["send-key", "-b", target, submit]]).then((ok) => {
     if (ok) return;
     pending = pending.filter((x) => x !== item);
     if (!input) input = text;
@@ -2026,6 +2038,8 @@ function agentDraft(vt: string): { text: string; lines: number } {
   for (let i = rows.length - 1; i >= 0; i--) {
     const m = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "").match(/^[❯›][  ](.*)$/);
     if (!m) continue;
+    // Typed text may follow a bare colour reset; a suggestion starts styled (cursor block, grey).
+    m[1] = m[1].replace(/^(\x1b\[0?m)+/, "");
     if (/^\x1b\[/.test(m[1]) || !m[1].trim()) return { text: "", lines: 0 };
     const plain = (l: string) => l.replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/ /g, " ").replace(/\s+$/, "");
     const out = [plain(m[1])];
@@ -2039,6 +2053,8 @@ async function takeDraft() {
   const d = agentDraft(await outOf([REX, "capture", "-b", target, "--format", "vt", "--trim"]));
   if (!d.text || input) return;
   input = d.text; lastFrame = ""; draw();
+  // A queued message brought back to edit is no longer queued.
+  pending = pending.filter((p) => p.text.trim() !== d.text.trim());
   const keys: string[][] = [];
   for (let k = 0; k < d.lines; k++) { keys.push(["send-key", "-b", target, "ctrl+u"]); if (k < d.lines - 1) keys.push(["send-key", "-b", target, "backspace"]); }
   rexSeq(keys);
@@ -2065,20 +2081,68 @@ if (args[0] === "dump") {
 
 process.stdout.write(E + "?1049h" + E + "2J" + E + "?1002h" + E + "?1006h" + E + "?1004h" + E + "?2004h" + E + ">1u" + "\x1b]11;?\x07" + E + "16t");
 process.stdin.setRawMode?.(true);
+// Keys chat mode has no use for go to the agent pane as pressed, so its own shortcuts keep
+// working (Claude, Codex or Antigravity alike). Chat mode keeps typing, Enter, Esc, Tab,
+// Shift+Tab, paging, Ctrl+C, Ctrl+U, and its Ctrl+F, Ctrl+O and Ctrl+T.
+const FWD = "\uE000", SUBMIT = "\uE002", KEY_END = "\uE001";
+const keyName = (mods: number, k: string) => [mods & 8 && "super", mods & 4 && "ctrl", mods & 2 && "alt", mods & 1 && "shift", k].filter(Boolean).join("+");
+const CSI_KEYS: Record<string, string> = { A: "up", B: "down", C: "right", D: "left", H: "home", F: "end", P: "f1", Q: "f2", R: "f3", S: "f4" };
+const TILDE_KEYS: Record<string, string> = { "2": "insert", "3": "delete", "5": "pageup", "6": "pagedown", "15": "f5", "17": "f6", "18": "f7", "19": "f8", "20": "f9", "21": "f10", "23": "f11", "24": "f12" };
+function csiKey(seq: string): string {
+  const m = seq.match(/^\x1b\[(\d*)(?:;(\d+))?([~A-Z])$/);
+  if (!m) return "";
+  const mods = Math.max(0, (+m[2] || 1) - 1) & 15;
+  const k = m[3] === "~" ? TILDE_KEYS[m[1]] : CSI_KEYS[m[3]];
+  // Bare cursor keys would move a cursor the field doesn't have; only modified ones go over.
+  if (!k || (!mods && /^(left|right|home|end|insert|delete)$/.test(k))) return "";
+  return keyName(mods, k);
+}
+function forwardKey(name: string) {
+  if (!name || !target) return;
+  if (process.env.REXCHAT_DEBUG) try { require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `forward ${name}\n`); } catch {}
+  rexSeq([["send-key", "-b", target, name]]).then(() => setTimeout(() => { lastCap = 0; pollPrompt(); }, 150));
+}
+// Up and Down with an empty field act as in the agent's own input: Up brings back a queued
+// message to edit, or the last one sent. Pressed again, it walks back through what you sent.
+let histAt = -1, histText = "";
+function historyKey(dir: "up" | "down") {
+  const mine = state.msgs.filter((m) => m.role === "user").map((m) => splitMemo(m.text).text.trim()).filter(Boolean);
+  if (!input || (histAt < 0 && dir === "up" && input === histText)) {
+    if (dir === "down") { scroll = Math.max(0, scroll - 1); return; }
+    if (!input) {
+      histAt = -1;
+      // The agent can take a moment to fill its input; look a few times.
+      rexSeq([["send-key", "-b", target, "up"]]).then(async () => {
+        for (const ms of [150, 300, 500, 800]) { await Bun.sleep(ms); await takeDraft(); if (input) break; }
+        histText = input;
+      });
+      return;
+    }
+  }
+  if (input !== histText && histAt < 0) { scroll = Math.max(0, scroll + (dir === "up" ? 1 : -1)); return; }
+  // Walking: the field holds what an earlier Up or Down put there.
+  let i = histAt < 0 ? mine.lastIndexOf(input) : histAt;
+  if (i < 0) i = mine.length;
+  i = dir === "up" ? Math.max(0, i - 1) : i + 1;
+  if (i >= mine.length) { histAt = -1; input = histText = ""; return; }
+  histAt = i; input = histText = mine[i];
+}
 process.stdin.resume();
 const PAGE = () => Math.max(1, (process.stdout.rows || 24) - 8);
 // Input can arrive batched (typed text plus Enter in one read), so walk it key by key.
 process.stdin.on("data", (d: Buffer) => {
+  lastInputAt = Date.now();
   let s = d.toString("utf8");
   // With the kitty keyboard protocol on, some keys arrive as CSI <code>;<mods> u. Turn them back
   // into the plain bytes the rest of this handler understands; Shift+Enter becomes Esc+Enter.
   s = s.replace(/\x1b\[(\d+)(?::\d+)*(?:;(\d+)(?::\d+)?)?u/g, (_m, c, m) => {
-    const code = +c, mods = Math.max(0, (+m || 1) - 1);
-    if (code === 13) return mods ? "\x1b\r" : "\r";
-    if (code === 27) return "\x1b";
-    if (code === 9) return mods & 1 ? "\x1b[Z" : "\t";
-    if (code === 127) return "\x7f";
-    if (mods & 4 && code >= 97 && code <= 122) return String.fromCharCode(code - 96); // Ctrl+letter
+    const code = +c, mods = Math.max(0, (+m || 1) - 1) & 15;
+    if (code === 13) return !mods ? "\r" : mods & 12 ? SUBMIT + keyName(mods, "enter") + KEY_END : "\x1b\r";
+    if (code === 27) return mods ? FWD + keyName(mods, "escape") + KEY_END : "\x1b";
+    if (code === 9) return !mods ? "\t" : mods === 1 ? "\x1b[Z" : FWD + keyName(mods, "tab") + KEY_END;
+    if (code === 127) return !mods ? "\x7f" : FWD + keyName(mods, "backspace") + KEY_END;
+    if (mods === 4 && code >= 97 && code <= 122) return String.fromCharCode(code - 96); // Ctrl+letter
+    if (mods & 14 && code >= 32 && code < 0xe000) return FWD + keyName(mods, code === 32 ? "space" : String.fromCodePoint(code).toLowerCase()) + KEY_END;
     return String.fromCodePoint(code);
   });
   const escape = () => {
@@ -2089,6 +2153,14 @@ process.stdin.on("data", (d: Buffer) => {
   };
   if (s === "\x1b" || s === "\x1b\x1b") { if (escape()) { draw(); return; } return quit(); }
   while (s.length) {
+    const fk = s.match(/^([\uE000\uE002])([^\uE001]*)\uE001/);
+    if (fk) {
+      s = s.slice(fk[0].length);
+      // Ctrl+Enter and the like: send what's in the field with that key instead of Enter.
+      if (fk[1] === SUBMIT && input.trim()) { const t = input; input = ""; send(t, fk[2]); }
+      else forwardKey(fk[2]);
+      continue;
+    }
     const paste = s.match(/^\x1b\[200~([\s\S]*?)(\x1b\[201~|$)/);
     if (paste) { takePaste(paste[1]); s = s.slice(paste[0].length); continue; }
     const osc = s.match(/^\x1b\]11;rgb:([0-9a-f]+)\/([0-9a-f]+)\/([0-9a-f]+)(\x07|\x1b\\)/i);
@@ -2119,8 +2191,10 @@ process.stdin.on("data", (d: Buffer) => {
         menuSel = (menuSel + (k === "\x1b[A" ? n - 1 : 1)) % n;
       } else if (k === "\x1b[5~") scroll += PAGE();
       else if (k === "\x1b[6~") scroll = Math.max(0, scroll - PAGE());
+      else if ((k === "\x1b[A" || k === "\x1b[B") && !searchMode) historyKey(k === "\x1b[A" ? "up" : "down");
       else if (k === "\x1b[A") scroll += 1;
       else if (k === "\x1b[B") scroll = Math.max(0, scroll - 1);
+      else { const n = csiKey(k); if (n && !searchMode) forwardKey(n); }
       s = s.slice(k.length); continue;
     }
     // Shift+Enter (and Option+Enter, Ctrl+J) start a new line. Terminals spell it several ways;
@@ -2129,6 +2203,7 @@ process.stdin.on("data", (d: Buffer) => {
     if (nl && !preview) { input += "\n"; s = s.slice(nl[0].length); continue; }
     const ch = [...s][0]; s = s.slice(ch.length);
     // A lone Esc leaves; an escape sequence we don't know is dropped rather than read as Esc.
+    if (ch === "\x1b" && /^[^\[O\x1b]/.test(s)) { const c2 = [...s][0]; s = s.slice(c2.length); forwardKey(keyName(2, c2 === "\x7f" ? "backspace" : c2 < " " ? String.fromCharCode(c2.charCodeAt(0) + 96) : c2.toLowerCase())); continue; }
     if (ch === "\x1b") { if (s.length) { s = s.replace(/^[[O]?[^A-Za-z~]*[A-Za-z~]?/, ""); continue; } if (escape()) continue; return quit(); }
     if (preview) { if (ch === "\r" || ch === "q" || ch === " ") preview = null; continue; }
     if (ch === "\x0f") { if (lastPhotos.length) preview = { imgs: lastPhotos, idx: 0 }; continue; }
@@ -2156,6 +2231,7 @@ process.stdin.on("data", (d: Buffer) => {
     else if (ch === "\x7f" || ch === "\b") { if (input) input = [...input].slice(0, -1).join(""); else attached.pop(); }
     else if (ch === "\x15") input = "";
     else if (ch >= " ") input += ch;
+    else if (ch < " " && ch !== "\t") forwardKey("ctrl+" + String.fromCharCode(ch.charCodeAt(0) + 96));
   }
   absorbPaths();
   draw();
@@ -2261,7 +2337,7 @@ function readFoot(screen: string): Foot {
     if (!m && !q) continue;
     mode = m ? m[1].replace(/ mode$/, "") : "default";
     extras = (m ? m[2] : tail[i]).split("·").map((x) => x.replace(/\(shift\+tab to cycle\)|\? for shortcuts/g, "").trim().replace(/^[←→↑↓]\s*/, ""))
-      .filter((x) => x && !/^esc to|to cycle|shortcuts|^ctrl\+|^shift\+|^tab to/i.test(x));
+      .filter((x) => x && !/^esc to|to cycle|to manage|shortcuts|^ctrl\+|^shift\+|^tab to/i.test(x));
     break;
   }
   const near = rows.slice(-15).join("\n");
@@ -2317,7 +2393,7 @@ function readSuggestion(vt: string): string {
     const m = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "").match(/^[❯›][\u00a0 ](.*)$/);
     if (!m) continue;
     // Typed text starts plain; a suggestion starts styled (the cursor block, then grey).
-    if (!/^\x1b\[/.test(m[1])) return "";
+    if (!/^\x1b\[/.test(m[1].replace(/^(\x1b\[0?m)+/, ""))) return "";
     const text = m[1].replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ").trim();
     return text.length > 1 ? text : "";
   }
@@ -2334,7 +2410,7 @@ function codexError(screen: string): string {
   return short((m ? m[1].replace(/\\"/g, '"') : e).replace(/\s+/g, " "), 160);
 }
 function pollPrompt() {
-  if (capBusy || Date.now() - lastCap < 900 || !target) return;
+  if (capBusy || Date.now() - lastCap < (busy() ? 900 : 2500) || !target) return;
   capBusy = true; lastCap = Date.now();
   const pr = Bun.spawn([REX, "capture", "-b", target, "--format", "vt", "--trim"], { stdout: "pipe", stderr: "ignore" });
   new Response(pr.stdout).text().then((vt) => {
@@ -2592,7 +2668,7 @@ process.on("unhandledRejection", survive);
 // Mirror the agent pane's title (the task name Claude sets) so the sidebar entry doesn't change.
 let agentTitle = "", titleAt = 0;
 function refreshTitle() {
-  if (Date.now() - titleAt < 2000) return;
+  if (Date.now() - titleAt < (busy() ? 2000 : 8000)) return;
   titleAt = Date.now();
   const pr = Bun.spawn([REX, "block", "call", "-b", target, "title"], { stdout: "pipe", stderr: "ignore" });
   new Response(pr.stdout).text().then((o) => { const t = JSON.parse(o || "{}").title; if (typeof t === "string") agentTitle = t; }).catch(() => {});
