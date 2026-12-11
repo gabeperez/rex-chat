@@ -2385,7 +2385,10 @@ function quit() {
 // Read what's typed in the agent's input line (Claude "❯", Codex "›", Antigravity ">"). Text that arrives already
 // styled is the agent's grey suggestion, not something you typed.
 function agentDraft(vt: string): { text: string; lines: number } {
-  const rows = vt.replace(/\r/g, "").split("\n").slice(-12);
+  // A menu on screen hides the input box, and its marked option ("› 1. Review hooks") looks like it.
+  const sc = plainText(vt);
+  if (parsePrompt(sc) || parseArrowMenu(sc)) return { text: "", lines: 0 };
+  const rows = stripOsc(vt.replace(/\r/g, "")).split("\n").slice(-12);
   for (let i = rows.length - 1; i >= 0; i--) {
     const line = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "");
     let m = line.match(/^[❯›][  ](.*)$/);
@@ -2398,16 +2401,27 @@ function agentDraft(vt: string): { text: string; lines: number } {
     // Typed text may follow a bare colour reset; a suggestion starts styled (cursor block, grey).
     m[1] = m[1].replace(/^(\x1b\[0?m)+/, "");
     if (/^\x1b\[/.test(m[1]) || !m[1].trim()) return { text: "", lines: 0 };
-    const plain = (l: string) => l.replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/ /g, " ").replace(/\s+$/, "");
-    const out = [plain(m[1])];
-    for (let k = i + 1; k < rows.length; k++) { const t = plain(rows[k]); if (!t.trim() || /^[─━]{4,}/.test(t.trim())) break; out.push(t.replace(/^ {2}/, "")); }
-    return { text: out.join("\n"), lines: out.length };
+    const plain = (l: string) => plainText(l).replace(/\s+$/, "");
+    // The agent wraps a long line onto indented rows, as it does a real newline. A row is a wrap
+    // when the next row's first word couldn't have fit after it; a word longer than a row is cut
+    // mid-word with no space. Pane width comes from the input box's rule, else the longest row.
+    const all = vt.replace(/\r/g, "").split("\n").map(plain), cols = (r: string) => [...r].length;
+    const rules = all.filter((r) => /^[─━]{4,}$/.test(r.trim())).map((r) => cols(r.trim()));
+    const width = rules.length ? Math.max(...rules) : Math.max(0, ...all.map(cols));
+    let text = plain(m[1]), prev = plain(rows[i]), lines = 1;
+    for (let k = i + 1; k < rows.length; k++) {
+      const t = plain(rows[k]); if (!t.trim() || /^[─━]{4,}/.test(t.trim())) break;
+      const body = t.replace(/^ {2}/, ""), first = body.match(/^\S*/)![0], last = prev.match(/\S*$/)![0];
+      text += cols(prev) + 1 + cols(first) <= width ? "\n" + body : cols(prev) >= width && cols(last) + cols(first) > width - 2 ? body : " " + body;
+      prev = t; lines++;
+    }
+    return { text, lines };
   }
   return { text: "", lines: 0 };
 }
 async function takeDraft() {
   if (TEST) return;
-  const d = agentDraft(await outOf([REX, "capture", "-b", target, "--format", "vt", "--trim"]));
+  const d = agentDraft(dropPadding(await outOf([REX, "capture", "-b", target, "--format", "vt", "--trim"])));
   if (!d.text || input) return;
   input = d.text; lastFrame = ""; draw();
   // A queued message brought back to edit is no longer queued.
@@ -2695,21 +2709,29 @@ function parsePrompt(screen: string): Prompt | null {
   }
   return { question, options: opts.map(({ n, label, desc }) => ({ n, label, desc })), cur: Math.max(0, opts.findIndex((o) => o.marked)) };
 }
-// Antigravity's menus aren't numbered: the current choice has ">" in front, and a hint line under
-// them reads "↑/↓ Navigate · enter Confirm". Options are told apart by that marker or a two-space indent.
+// Unnumbered menus: the current choice has a marker in front and a hint line sits under them.
+// Antigravity's hint reads "↑/↓ Navigate · enter Confirm"; Claude's (folder trust) "enter to confirm ·
+// esc to cancel". Options are told apart by that marker or a two-space indent.
 function parseArrowMenu(screen: string): Prompt | null {
   const lines = screen.split("\n").slice(-40).map((l) => l.replace(/[│┃╭╮╰╯]/g, " ").replace(/\s+$/, ""));
+  // Claude's hint must be the whole row, so a reply that quotes those words isn't read as a menu.
+  const claudeHint = /^\s*enter to confirm\s*·\s*esc to cancel\s*$/i;
   let hint = -1;
-  for (let i = lines.length - 1; i >= 0 && i >= lines.length - 8; i--) if (/↑\s*\/?\s*↓/.test(lines[i]) && /enter/i.test(lines[i])) { hint = i; break; }
+  for (let i = lines.length - 1; i >= 0 && i >= lines.length - 8; i--) {
+    if (claudeHint.test(lines[i]) || (/↑\s*\/?\s*↓/.test(lines[i]) && /enter/i.test(lines[i]))) { hint = i; break; }
+  }
   if (hint < 0) return null;
+  const claude = claudeHint.test(lines[hint]);
   let end = hint - 1;
   while (end >= 0 && !lines[end].trim()) end--;
+  // Claude's hint sits right under its options; further away it belongs to something else.
+  if (claude && hint - end > 2) return null;
   const opt = /^(\s*)([>❯›▶])?\s*(\S.*)$/;
   const opts: { label: string; marked: boolean; at: number }[] = [];
   let indent = -1;
   for (let i = end; i >= 0 && opts.length < 12; i--) {
     const m = lines[i].match(opt);
-    if (!m || !lines[i].trim()) break;
+    if (!m || !lines[i].trim() || /^[─━═]{4,}/.test(lines[i].trim())) break;
     const ind = m[2] ? m[1].length : m[1].length - 2;
     if (indent >= 0 && ind !== indent) break;
     indent = ind;
@@ -2721,12 +2743,13 @@ function parseArrowMenu(screen: string): Prompt | null {
   const question: string[] = [];
   let i = opts[0].at - 1;
   while (i >= 0 && !lines[i].trim()) i--;
-  // The question can sit a paragraph above the explanation; take up to two paragraphs.
+  // The question can sit a paragraph or two above the explanation (Claude's trust prompt has three).
   let paras = 0;
-  for (; i >= 0 && question.length < 6; i--) {
+  const maxParas = claude ? 3 : 2;
+  for (; i >= 0 && question.length < (claude ? 8 : 6); i--) {
     const t = lines[i].trim();
     if (/^[─━═\-_]{4,}$/.test(t)) break;
-    if (!t) { if (++paras >= 2 || !lines[i - 1]?.trim()) break; continue; }
+    if (!t) { if (++paras >= maxParas || !lines[i - 1]?.trim()) break; continue; }
     question.unshift(t);
   }
   return { question, options: opts.map((o, k) => ({ n: k + 1, label: o.label, desc: "" })), cur: opts.findIndex((o) => o.marked) };
@@ -2802,7 +2825,7 @@ async function cycleMode(want = "") {
     for (let k = 0; k < 6; k++) {
       if (!(await rexSeq([["send-key", "-b", target, "shift+tab"]]))) break;
       await Bun.sleep(300);
-      const sc = plainText(await outOf([REX, "capture", "-b", target, "--trim"]));
+      const sc = dropPadding(plainText(await outOf([REX, "capture", "-b", target, "--trim"])));
       const f = agy ? readAgyFoot(sc) : readFoot(sc);
       if (f.mode) foot = { ...foot, mode: f.mode, extras: f.extras };
       if (prompt || !want || foot.mode.startsWith(want)) break;
@@ -2811,7 +2834,21 @@ async function cycleMode(want = "") {
   if (!prompt) { flash = foot.mode ? `Mode: ${agy ? foot.mode : modeLabel(foot.mode).replace(/^\S+ /, "")}` : "Mode changed"; flashUntil = Date.now() + 2500; }
   lastFrame = ""; draw();
 }
-const plainText = (vt: string) => vt.replace(/\r/g, "").replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ");
+// Some screens (Codex's folder trust) draw at the top and pad the pane with rows holding one space,
+// which --trim keeps; they'd push the content out of the bottom-anchored windows the readers use.
+function dropPadding(screen: string): string {
+  const rows = screen.split("\n");
+  let n = rows.length;
+  while (n > 0 && !plainText(rows[n - 1]).trim()) n--;
+  return rows.slice(0, n).join("\n");
+}
+// Screen text from a vt capture: cursor steps become spaces; colours, hyperlinks (OSC 8, as on
+// Claude's "Security guide" link) and any other escape sequences go.
+function stripOsc(vt: string): string { return vt.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b[P^_X][^\x1b]*\x1b\\/g, ""); }
+function plainText(vt: string): string {
+  return stripOsc(vt.replace(/\r/g, "")).replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "")
+    .replace(/\x1b[()#%][0-9A-Za-z@]/g, "").replace(/\x1b[^\[\]]?/g, "").replace(/\u00a0/g, " ");
+}
 // The task list, above the field: one line folded (done/total and the current task), or every task.
 let tasksOpen: boolean | null = null;
 function taskRows(width: number, phone: boolean): string[] {
@@ -2830,14 +2867,15 @@ function taskRows(width: number, phone: boolean): string[] {
 // Claude's suggested next prompt: grey text in its empty input line (Tab accepts it there).
 let suggestion = "";
 function readSuggestion(vt: string): string {
-  const rows = vt.replace(/\r/g, "").split("\n").slice(-12);
+  const rows = stripOsc(vt.replace(/\r/g, "")).split("\n").slice(-12);
   for (let i = rows.length - 1; i >= 0; i--) {
     const m = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "").match(/^[❯›][\u00a0 ](.*)$/);
     if (!m) continue;
     // Typed text starts plain; a suggestion starts styled (the cursor block, then grey).
     if (!/^\x1b\[/.test(m[1].replace(/^(\x1b\[0?m)+/, ""))) return "";
-    const text = m[1].replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ").trim();
-    return text.length > 1 ? text : "";
+    const text = plainText(m[1]).trim();
+    // Claude's empty-field placeholder (Try "how does <filepath> work?") is an example, not a suggestion.
+    return text.length > 1 && !/^Try "[^"]+"$/.test(text) ? text : "";
   }
   return "";
 }
@@ -2869,8 +2907,9 @@ function pollPrompt() {
   if (capBusy || Date.now() - lastCap < (busy() ? 900 : 2500) || !target) return;
   capBusy = true; lastCap = Date.now();
   const pr = Bun.spawn([REX, "capture", "-b", target, "--format", "vt", "--trim"], { stdout: "pipe", stderr: "ignore" });
-  new Response(pr.stdout).text().then((vt) => {
-    const t = vt.replace(/\r/g, "").replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ");
+  new Response(pr.stdout).text().then((raw) => {
+    const vt = dropPadding(raw);
+    const t = plainText(vt);
     // Codex shows a failed request ("■ …") on screen only; it never reaches the transcript.
     const err = state.agent === "Codex" ? codexError(t) : state.agent === "Antigravity" ? agyError(t) : "";
     if (err !== agentError) { agentError = err; lastFrame = ""; draw(); }
@@ -2885,7 +2924,7 @@ function pollPrompt() {
       const nf = { mode: f.mode || foot.mode, extras: f.mode ? f.extras : foot.extras, ctx: f.ctx, compacting: f.compacting };
       if (JSON.stringify(nf) !== JSON.stringify(foot)) { foot = nf; lastFrame = ""; }
     }
-    const np = Date.now() < promptHold ? null : parsePrompt(t) ?? (state.agent === "Claude" ? parseRewind(t) : state.agent === "Antigravity" ? parseArrowMenu(t) : null);
+    const np = Date.now() < promptHold ? null : parsePrompt(t) ?? (state.agent === "Claude" ? parseRewind(t) ?? parseArrowMenu(t) : state.agent === "Antigravity" ? parseArrowMenu(t) : null);
     if (JSON.stringify(np) !== JSON.stringify(prompt)) {
       if (np && !prompt) notify(`${state.agent} needs you`, np.question[0] || np.options.map((o) => o.label).join(" / "));
       prompt = np; lastFrame = ""; draw();
