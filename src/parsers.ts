@@ -128,6 +128,13 @@ export const attachLabel = (files: readonly Attach[]) => {
 
 // ---- VT screen scrapers ----
 export const plainText = (vt: string) => vt.replace(/\r/g, "").replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ");
+// Some screens (Codex's folder trust) draw at the top and pad the pane with rows holding one space,
+// which --trim keeps; they'd push the content out of the bottom-anchored windows the readers use.
+export const dropPadding = (screen: string) => {
+  const rows = screen.split("\n"); let n = rows.length;
+  while (n > 0 && !plainText(rows[n - 1]).trim()) n--;
+  return rows.slice(0, n).join("\n");
+};
 const cleanLines = (s: string, tail: number) => s.split("\n").slice(-tail).map((l) => l.replace(/[│┃╭╮╰╯]/g, " ").replace(/\s+$/, ""));
 const readQuestion = (lines: string[], from: number, maxLines: number, maxParas: number) => {
   const q: string[] = []; let i = from - 1; while (i >= 0 && !lines[i].trim()) i--;

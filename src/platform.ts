@@ -2,7 +2,7 @@ import { Clock, Config, Context, Deferred, Duration, Effect, FileSystem, Layer, 
 import { Base64 } from "effect/encoding";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { homedir } from "os";
-import { short, type ChatStyle, type Prefs, type Proc, type SlashCmd, type ThemePref } from "./parsers.ts";
+import { dropPadding, short, type ChatStyle, type Prefs, type Proc, type SlashCmd, type ThemePref } from "./parsers.ts";
 
 export const orElse = <A, B>(eff: Effect.Effect<A, any>, fallback: B) => eff.pipe(Effect.catch(() => Effect.succeed(fallback)));
 
@@ -56,7 +56,7 @@ const makeRexClient = Effect.gen(function* () {
   return {
     json, output, run, seq, open: (t: string) => run(["open", t]),
     enqueueSeq: (steps: readonly RexSeqStep[]) => Deferred.make<boolean>().pipe(Effect.flatMap((done) => Queue.offer(q, { steps, done })), Effect.asVoid),
-    capture: (t: string, vt = false) => output(vt ? ["capture", "-b", t, "--format", "vt", "--trim"] : ["capture", "-b", t, "--trim"]),
+    capture: (t: string, vt = false) => output(vt ? ["capture", "-b", t, "--format", "vt", "--trim"] : ["capture", "-b", t, "--trim"]).pipe(Effect.map(dropPadding)),
     title: (t: string) => json<{ title?: unknown }>(["block", "call", "-b", t, "title"]).pipe(Effect.map(({ data }) => typeof data?.title === "string" ? Option.some(data.title) : Option.none())),
     foreground: (t: string) => json<any>(["block", "call", "-b", t, "process"]).pipe(Effect.map(({ data, stderr }) => { const f = data?.foreground; return { proc: (f?.pid ? { pid: +f.pid, name: String(f.name || ""), argv0: String(f.argv0 || ""), path: String(f.path || ""), script: String(f.script || ""), cwd: String(f.cwd || "") } : null) as Proc | null, stderr }; })),
   };

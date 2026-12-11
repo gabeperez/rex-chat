@@ -5,11 +5,13 @@ import {
   agyError,
   clip,
   codexError,
+  dropPadding,
   parseArrowMenu,
   parsePrompt,
   parseProtobuf,
   parseRewind,
   parseTerminalInput,
+  plainText,
   pbGet,
   plainMarkdownContext,
   prettyModel,
@@ -128,6 +130,16 @@ describe("screen parsers", () => {
     const screen = ["● Done.", "", "────────────────────────", "❯ ", "────────────────────────", "  ? for shortcuts"].join("\n");
     expect(parseArrowMenu(screen)).toBeNull();
     expect(parsePrompt(screen)).toBeNull();
+  });
+
+  test("reads a menu drawn at the top of a pane padded with blank rows", async () => {
+    const vt = await Bun.file(new URL("./fixtures/codex-trust.vt", import.meta.url)).text();
+    expect(parsePrompt(plainText(vt))).toBeNull();
+    const p = parsePrompt(plainText(dropPadding(vt)));
+    expect(p).not.toBeNull();
+    expect(p!.question[0]).toStartWith("Trust this folder? Codex can read, edit, and run files here");
+    expect(p!.cur).toBe(0);
+    expect(p!.options.map((o) => o.label)).toEqual(["Trust and continue", "Back to Agent Command Center"]);
   });
 
   test("parses Claude rewind picker", () => {
