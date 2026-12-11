@@ -2022,38 +2022,47 @@ function drawThread(W: number, H: number): string {
 }
 
 // ----- updates -----
-// About once a day a chat view asks GitHub for the newest rex-chat. If the installed copy is
-// older, it installs the new one in the background (install.sh --update); the next chat view
-// runs it. Turned off (/update off) or on a development copy, it only says an update is out.
+// About once a day a chat view asks GitHub for the newest release of rex-chat. Only published
+// releases count, never whatever is on main. If the installed copy is older, it installs the
+// release in the background (install.sh --update); the next chat view runs it. Turned off
+// (/update off) or on a development copy, it only says an update is out.
 const REPO = "gabeperez/rex-chat";
 const SHARE = dirname(import.meta.path);
 const AUTO_FILE = join(HOME, ".config", "rex-chat", "autoupdate");
 const CHECK_FILE = join(HOME, ".local", "state", "rex-chat", "update-check");
 let updateNote = "", updating = false;
-function installed(): { sha: string; dev: boolean } {
-  try { const v = JSON.parse(readFileSync(join(SHARE, "version.json"), "utf8")); return { sha: String(v.sha || ""), dev: !!v.dev }; } catch { return { sha: "", dev: true }; }
+function installed(): { version: string; dev: boolean } {
+  try { const v = JSON.parse(readFileSync(join(SHARE, "version.json"), "utf8")); return { version: String(v.version || ""), dev: !!v.dev }; } catch { return { version: "", dev: true }; }
+}
+// "v1.2.10" > "v1.2.9"; anything unreadable counts as oldest.
+function newer(a: string, b: string): boolean {
+  const n = (v: string) => (v.match(/\d+/g) || []).map(Number);
+  const x = n(a), y = n(b);
+  for (let k = 0; k < Math.max(x.length, y.length); k++) if ((x[k] || 0) !== (y[k] || 0)) return (x[k] || 0) > (y[k] || 0);
+  return false;
 }
 async function checkUpdate(now = false) {
   if (TEST || updating || !existsSync(join(SHARE, "install.sh"))) return;
   if (!now) try { if (Date.now() - statSync(CHECK_FILE).mtimeMs < 20 * 3600e3) return; } catch {}
-  try { mkdirSync(dirname(CHECK_FILE), { recursive: true }); writeFileSync(CHECK_FILE, new Date().toISOString()); } catch {}
-  let sha = "";
+  let tag = "";
   try {
-    const r = await fetch(`https://api.github.com/repos/${REPO}/commits/main`, { headers: { "User-Agent": "rex-chat", Accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(8000) });
-    if (r.ok) sha = String((await r.json())?.sha || "");
+    const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { "User-Agent": "rex-chat", Accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(8000) });
+    if (r.ok) tag = String((await r.json())?.tag_name || "");
   } catch {}
-  if (!sha) { if (now) { flash = "Couldn't reach GitHub to check for updates"; flashUntil = Date.now() + 4000; lastFrame = ""; draw(); } return; }
+  if (!/^v?\d+(\.\d+)*$/.test(tag)) { if (now) { flash = "Couldn't reach GitHub to check for updates"; flashUntil = Date.now() + 4000; lastFrame = ""; draw(); } return; }
+  // Only a check that got an answer waits a day; a failed one tries again next time.
+  try { mkdirSync(dirname(CHECK_FILE), { recursive: true }); writeFileSync(CHECK_FILE, tag + "\n"); } catch {}
   const me = installed();
-  if (sha === me.sha) { updateNote = ""; if (now) { flash = "rex-chat is up to date"; flashUntil = Date.now() + 3000; lastFrame = ""; draw(); } return; }
+  if (!newer(tag, me.version)) { updateNote = ""; if (now) { flash = `rex-chat is up to date (${me.version || "development copy"})`; flashUntil = Date.now() + 3000; lastFrame = ""; draw(); } return; }
   const auto = (() => { try { return readFileSync(AUTO_FILE, "utf8").trim() !== "off"; } catch { return true; } })();
-  if (!now && (me.dev || !auto)) { updateNote = "Update available · /update"; lastFrame = ""; draw(); return; }
-  updating = true; updateNote = "Updating rex-chat…"; lastFrame = ""; draw();
+  if (!now && (me.dev || !auto)) { updateNote = `Update ${tag} available · /update`; lastFrame = ""; draw(); return; }
+  updating = true; updateNote = `Updating to ${tag}…`; lastFrame = ""; draw();
   const log = join(dirname(CHECK_FILE), "update.log");
-  const pr = Bun.spawn(["sh", "-c", `sh "$0" --update "$1" >"$2" 2>&1`, join(SHARE, "install.sh"), sha, log], { stdout: "ignore", stderr: "ignore" });
+  const pr = Bun.spawn(["sh", "-c", `sh "$0" --update "$1" >"$2" 2>&1`, join(SHARE, "install.sh"), tag, log], { stdout: "ignore", stderr: "ignore" });
   const code = await pr.exited;
   updating = false;
-  updateNote = code === 0 ? "rex-chat updated · reopen chat mode to use it" : "Update failed · /update tries again";
-  flash = code === 0 ? "rex-chat updated. Reopen chat mode to use the new version." : `Update failed, see ${log.replace(HOME, "~")}`;
+  updateNote = code === 0 ? `Updated to ${tag} · reopen chat mode to use it` : "Update failed · /update tries again";
+  flash = code === 0 ? `rex-chat ${tag} installed. Reopen chat mode to use it.` : `Update failed, see ${log.replace(HOME, "~")}`;
   flashUntil = Date.now() + 6000; lastFrame = ""; draw();
 }
 function setAutoUpdate(on: boolean) {
