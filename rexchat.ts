@@ -718,6 +718,145 @@ function wrapLine(text: string, width: number): string[] {
   out.push(cur);
   return out;
 }
+// ---------- editing the field ----------
+// The field edits like a Mac text field and a shell prompt: a cursor, a selection, word and line
+// moves, deletes, undo, copy and paste. Positions count UTF-16 units and step over surrogate pairs.
+// Code that sets `input` wholesale (history, drafts, sending) leaves the cursor at the end.
+let cur = 0, anchor: number | null = null, curFor = "", killed = "", lastEdit = "";
+const undos: { t: string; c: number }[] = [], redos: { t: string; c: number }[] = [];
+function syncCur() {
+  if (input !== curFor) { cur = input.length; anchor = null; curFor = input; lastEdit = ""; if (!input) { undos.length = 0; redos.length = 0; } }
+  cur = Math.max(0, Math.min(cur, input.length));
+  if (anchor !== null) anchor = Math.max(0, Math.min(anchor, input.length));
+}
+// Typing runs undo as one step; any other kind of change is a step of its own.
+function setText(t: string, c: number, kind = "") {
+  if (t !== input && (!kind || kind !== lastEdit)) { undos.push({ t: input, c: cur }); if (undos.length > 300) undos.shift(); redos.length = 0; }
+  input = t; cur = c; anchor = null; curFor = t; lastEdit = kind;
+}
+function fieldSel(): [number, number] | null { return anchor === null || anchor === cur ? null : [Math.min(anchor, cur), Math.max(anchor, cur)]; }
+function insertText(t: string, kind = "") {
+  syncCur();
+  const [a, b] = fieldSel() || [cur, cur];
+  setText(input.slice(0, a) + t + input.slice(b), a + t.length, kind);
+}
+function cutRange(a: number, b: number, keep = true) {
+  if (a > b) [a, b] = [b, a];
+  if (a === b) return;
+  if (keep) killed = input.slice(a, b);
+  setText(input.slice(0, a) + input.slice(b), a);
+}
+const lowSur = (i: number) => { const c = input.charCodeAt(i); return c >= 0xdc00 && c <= 0xdfff; };
+const stepL = (i: number) => { if (i <= 0) return 0; i--; if (i > 0 && lowSur(i)) i--; return i; };
+const stepR = (i: number) => { if (i >= input.length) return input.length; i++; if (i < input.length && lowSur(i)) i++; return i; };
+const wordCh = (ch: string | undefined) => !!ch && /[\p{L}\p{N}_]/u.test(ch);
+const wordL = (i: number) => { while (i > 0 && !wordCh(input[i - 1])) i = stepL(i); while (i > 0 && wordCh(input[i - 1])) i = stepL(i); return i; };
+const wordR = (i: number) => { while (i < input.length && !wordCh(input[i])) i = stepR(i); while (i < input.length && wordCh(input[i])) i = stepR(i); return i; };
+const lineStart = (i: number) => input.lastIndexOf("\n", i - 1) + 1;
+const lineEnd = (i: number) => { const k = input.indexOf("\n", i); return k < 0 ? input.length : k; };
+// Up and Down inside a message of several lines: same column on the line above or below.
+function lineMove(dir: -1 | 1, extend: boolean): boolean {
+  syncCur();
+  const s0 = lineStart(cur), col = cur - s0;
+  if (dir < 0 && s0 === 0) return false;
+  const e0 = lineEnd(cur);
+  if (dir > 0 && e0 === input.length) return false;
+  const t0 = dir < 0 ? lineStart(s0 - 1) : e0 + 1;
+  moveTo(Math.min(t0 + col, lineEnd(t0)), extend);
+  return true;
+}
+function moveTo(to: number, extend: boolean) {
+  if (extend) { if (anchor === null) anchor = cur; cur = to; if (anchor === cur) anchor = null; }
+  else { cur = to; anchor = null; }
+  lastEdit = "";
+}
+// One editing key, by name ("alt+left", "super+backspace", "ctrl+w"). False: not an editing key,
+// so it goes on to the agent as before.
+function editKey(name: string): boolean {
+  if (!name || searchMode || preview) return false;
+  syncCur();
+  const parts = name.split("+"), key = parts.pop()!, m = new Set(parts);
+  const sh = m.has("shift"), sup = m.has("super"), alt = m.has("alt"), ctl = m.has("ctrl");
+  const sel = fieldSel();
+  const del = (to: number, cut = false) => { if (sel) cutRange(sel[0], sel[1], false); else cutRange(cur, to, cut); };
+  switch (key) {
+    case "left": case "right": {
+      const L = key === "left";
+      if (sel && !sh && !sup && !alt && !ctl) { moveTo(L ? sel[0] : sel[1], false); return true; }
+      moveTo(sup ? (L ? lineStart(cur) : lineEnd(cur)) : alt || ctl ? (L ? wordL(cur) : wordR(cur)) : L ? stepL(cur) : stepR(cur), sh);
+      return true;
+    }
+    case "home": case "end": moveTo(ctl || sup ? (key === "home" ? 0 : input.length) : key === "home" ? lineStart(cur) : lineEnd(cur), sh); return true;
+    case "up": case "down":
+      if (sup || (ctl && !sh)) { moveTo(key === "up" ? 0 : input.length, sh); return true; }
+      if (alt) { moveTo(key === "up" ? lineStart(cur) : lineEnd(cur), sh); return true; }
+      return sh ? (lineMove(key === "up" ? -1 : 1, true) || (moveTo(key === "up" ? 0 : input.length, true), true)) : false;
+    case "backspace":
+      if (!input) return true;
+      del(sup ? lineStart(cur) === cur ? stepL(cur) : lineStart(cur) : alt || ctl ? wordL(cur) : stepL(cur), sup || alt || ctl);
+      return true;
+    case "delete":
+      del(sup ? lineEnd(cur) === cur ? stepR(cur) : lineEnd(cur) : alt || ctl ? wordR(cur) : stepR(cur), sup || alt || ctl);
+      return true;
+  }
+  if (sup && !alt && !ctl) {
+    if (key === "a") { anchor = 0; cur = input.length; if (!input) anchor = null; return true; }
+    if (key === "z" && !sh) { const u = undos.pop(); if (u) { redos.push({ t: input, c: cur }); input = u.t; cur = u.c; anchor = null; curFor = input; lastEdit = ""; } return true; }
+    if ((key === "z" && sh) || key === "y") { const r = redos.pop(); if (r) { undos.push({ t: input, c: cur }); input = r.t; cur = r.c; anchor = null; curFor = input; lastEdit = ""; } return true; }
+    if (key === "c") { if (sel) copyText(input.slice(sel[0], sel[1])); return true; }
+    if (key === "x") { if (sel) { copyText(input.slice(sel[0], sel[1])); cutRange(sel[0], sel[1], false); } return true; }
+    if (key === "v") { try { const t = Bun.spawnSync(["pbpaste"]).stdout.toString(); if (t) takePaste(t); } catch {} return true; }
+    return false;
+  }
+  if (ctl && !alt && !sup && !sh) switch (key) {
+    case "a": moveTo(lineStart(cur), false); return true;
+    case "e": moveTo(lineEnd(cur), false); return true;
+    case "b": moveTo(stepL(cur), false); return true;
+    case "h": if (input) del(stepL(cur)); return true;
+    case "k": if (!input) return false; if (sel) del(cur); else cutRange(cur, lineEnd(cur) === cur ? stepR(cur) : lineEnd(cur)); return true;
+    case "u": if (sel) del(cur); else cutRange(lineStart(cur) === cur ? stepL(cur) : lineStart(cur), cur); return true;
+    case "w": if (input) del(wordL(cur), true); return true;
+    case "y": if (killed) insertText(killed); return true;
+    case "d": if (!input) return false; del(stepR(cur)); return true;
+  }
+  if (alt && !ctl && !sup && !sh) switch (key) {
+    case "b": moveTo(wordL(cur), false); return true;
+    case "f": moveTo(wordR(cur), false); return true;
+    case "d": del(wordR(cur), true); return true;
+  }
+  return false;
+}
+// The field's lines for drawing: the window of up to `max` wrapped lines around the cursor, the
+// selection in reverse video, and the cursor's line (within that window) and column.
+function inputView(width: number, max = 5): { shown: string[]; row: number; col: number; lines: { s: string; at: number }[] } {
+  syncCur();
+  const lines: { s: string; at: number }[] = [];
+  let off = 0;
+  for (const p of input.split("\n")) { let o = off; for (const l of wrapLine(p, width)) { lines.push({ s: l, at: o }); o += l.length; } off += p.length + 1; }
+  let li = 0;
+  for (let k = 0; k < lines.length; k++) if (lines[k].at <= cur) li = k;
+  const start = Math.max(0, Math.min(li, lines.length - max));
+  const sel = fieldSel();
+  const shown = lines.slice(start, start + max).map(({ s, at }) => {
+    if (!sel || sel[1] <= at || sel[0] >= at + s.length) return s;
+    const a = Math.max(0, sel[0] - at), b = Math.min(s.length, sel[1] - at);
+    return s.slice(0, a) + "\x1b[7m" + s.slice(a, b) + "\x1b[27m" + s.slice(b);
+  });
+  return { shown, row: li - start, col: vis(input.slice(lines[li].at, cur)), lines: lines.slice(start, start + max) };
+}
+// Where the field's text sits on screen, so a click can put the cursor there.
+let fieldMap: { top: number; col: number; lines: { s: string; at: number }[] } | null = null;
+function clickField(x: number, y: number, extend: boolean): boolean {
+  const f = fieldMap;
+  if (!f || !input || y < f.top || y >= f.top + f.lines.length || x < f.col - 1) return false;
+  syncCur();
+  const { s, at } = f.lines[y - f.top];
+  let i = 0;
+  while (i < s.length && vis(s.slice(0, i + 1)) <= x - f.col) i++;
+  if (i < s.length && lowSur(at + i)) i++;
+  moveTo(Math.min(input.length, at + i), extend);
+  return true;
+}
 // "21:50" today, "Dec 9 21:50" on other days.
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 function stamp(ms: number): string {
@@ -1658,8 +1797,8 @@ function drawThreadGfx(W: number, H: number): string {
 
   // Compose bar: "+" button, rounded field (picture) and the typed text on top.
   const fieldCols = plain ? inner - 3 : inner - 9;
-  const inLines = input ? wrapInput(input, fieldCols) : [""];
-  const shown = inLines.slice(-5);
+  const iv = inputView(fieldCols);
+  const shown = input ? iv.shown : [""];
   const canSend = !!(input.trim() || attached.length);
   const mode: "send" | "stop" | "mic" = canSend ? "send" : state.working ? "stop" : "mic";
   let barRows = shown.length + 2;
@@ -1855,8 +1994,9 @@ function drawThreadGfx(W: number, H: number): string {
   }
   placedLast.clear(); placedNow.clear(); pidCount.clear();
   out = frameText + (out !== lastImg ? ((lastImg = out), "\x1b_Ga=d,d=a,q=2\x1b\\" + out) : "");
-  const inputRow = plain ? rows.length - padBottom : rows.length - 1;
-  const inputCol = margin + ind + 1 + (input ? vis(shown[shown.length - 1]) : 0);
+  const inputRow = (plain ? rows.length - padBottom : rows.length - 1) - (input ? shown.length - 1 - iv.row : 0);
+  const inputCol = margin + ind + 1 + (input ? iv.col : 0);
+  fieldMap = input ? { top: inputRow - iv.row, col: margin + ind + 1, lines: iv.lines } : null;
   return out + `${E}${inputRow};${inputCol}H${E}?25h`;
 }
 // The text renderer's photo cards use their own placements; clear them when switching.
@@ -1979,8 +2119,8 @@ function drawThread(W: number, H: number): string {
 
   // Input bar: attachment chips, a rounded field, placeholder, and a send button.
   const fw = inner, iw = fw - 7;
-  const inLines = input ? wrapInput(input, iw) : [""];
-  const shown = inLines.slice(-5);
+  const iv = inputView(iw);
+  const shown = input ? iv.shown : [""];
   const arrow = (input.trim() || attached.length ? fg(T.blue) : fg(T.hair)) + "⬆" + C.reset;
   const edge = fg(T.hair);
   const bar: string[] = [];
@@ -2026,8 +2166,9 @@ function drawThread(W: number, H: number): string {
     out += transmit(c.imgs[0]) + place(c.imgs[0], top + c.fan, left, c.cols, c.rows, 0, pid++);
     hits.push({ r0: top, r1: top + c.fan + c.rows, c0: left, c1: left + c.cols + c.fan * 2, imgs: c.imgs });
   }
-  const inputRow = rows.length - 1;
-  const inputCol = margin + 3 + (input ? vis(shown[shown.length - 1]) : 0);
+  const inputRow = rows.length - 1 - (input ? shown.length - 1 - iv.row : 0);
+  const inputCol = margin + 3 + (input ? iv.col : 0);
+  fieldMap = input ? { top: inputRow - iv.row, col: margin + 3, lines: iv.lines } : null;
   return out + `${E}${inputRow};${inputCol}H${E}?25h`;
 }
 
@@ -2157,7 +2298,10 @@ function takePaste(raw: string) {
     return rest.replace(PATH_RE, (m) => (isFile(m) ? (add(m), " ") : m)).replace(/ {2,}/g, " ");
   });
   const rest = kept.join("\n").replace(/^\n+|\n+$/g, "");
-  if (rest.trim()) input += (input && !/[\s]$/.test(input) && !rest.startsWith("\n") ? " " : "") + rest;
+  if (!rest.trim()) return;
+  syncCur();
+  const before = input.slice(0, fieldSel()?.[0] ?? cur);
+  insertText((before && !/\s$/.test(before) && !rest.startsWith("\n") ? " " : "") + rest);
 }
 
 // Swap the agent back into this pane's place; the action closes this pane.
@@ -2228,11 +2372,18 @@ process.stdout.write(E + "?1049h" + E + "2J" + E + "?1002h" + E + "?1006h" + E +
 process.stdin.setRawMode?.(true);
 // Keys chat mode has no use for go to the agent pane as pressed, so its own shortcuts keep
 // working (Claude, Codex or Antigravity alike). Chat mode keeps typing, Enter, Esc, Tab,
-// Shift+Tab, paging, Ctrl+C, Ctrl+U, and its Ctrl+F, Ctrl+O and Ctrl+T.
+// Shift+Tab, paging, Ctrl+C, its Ctrl+F, Ctrl+O and Ctrl+T, and the editing keys (see editKey).
 const FWD = "\uE000", SUBMIT = "\uE002", KEY_END = "\uE001";
 const keyName = (mods: number, k: string) => [mods & 8 && "super", mods & 4 && "ctrl", mods & 2 && "alt", mods & 1 && "shift", k].filter(Boolean).join("+");
 const CSI_KEYS: Record<string, string> = { A: "up", B: "down", C: "right", D: "left", H: "home", F: "end", P: "f1", Q: "f2", R: "f3", S: "f4" };
 const TILDE_KEYS: Record<string, string> = { "2": "insert", "3": "delete", "5": "pageup", "6": "pagedown", "15": "f5", "17": "f6", "18": "f7", "19": "f8", "20": "f9", "21": "f10", "23": "f11", "24": "f12" };
+function csiName(seq: string): string {
+  const m = seq.match(/^\x1b\[(\d*)(?:;(\d+))?([~A-Z])$/);
+  if (!m) return "";
+  const mods = Math.max(0, (+m[2] || 1) - 1) & 15;
+  const k = m[3] === "~" ? TILDE_KEYS[m[1]] : CSI_KEYS[m[3]];
+  return k ? keyName(mods, k) : "";
+}
 function csiKey(seq: string): string {
   const m = seq.match(/^\x1b\[(\d*)(?:;(\d+))?([~A-Z])$/);
   if (!m) return "";
@@ -2325,7 +2476,7 @@ process.stdin.on("data", (d: Buffer) => {
       s = s.slice(fk[0].length);
       // Ctrl+Enter and the like: send what's in the field with that key instead of Enter.
       if (fk[1] === SUBMIT && input.trim()) { const t = input; input = ""; send(t, fk[2]); }
-      else forwardKey(fk[2]);
+      else if (!editKey(fk[2])) forwardKey(fk[2]);
       continue;
     }
     const paste = s.match(/^\x1b\[200~([\s\S]*?)(\x1b\[201~|$)/);
@@ -2356,6 +2507,10 @@ process.stdin.on("data", (d: Buffer) => {
       } else if ((k === "\x1b[A" || k === "\x1b[B") && slashMatches().length) {
         const n = slashMatches().length;
         menuSel = (menuSel + (k === "\x1b[A" ? n - 1 : 1)) % n;
+      } else if (!searchMode && (k === "\x1b[A" || k === "\x1b[B") && input.includes("\n") && lineMove(k === "\x1b[A" ? -1 : 1, false)) {
+        // Up and Down move between the lines of a message of several lines.
+      } else if (!searchMode && editKey(csiName(k))) {
+        // An editing key: arrows, Home and End, Delete, with or without Shift, Option or Cmd.
       } else if (k === "\x1b[5~") scroll += PAGE();
       else if (k === "\x1b[6~") scroll = Math.max(0, scroll - PAGE());
       else if ((k === "\x1b[A" || k === "\x1b[B") && !searchMode) historyKey(k === "\x1b[A" ? "up" : "down");
@@ -2367,10 +2522,10 @@ process.stdin.on("data", (d: Buffer) => {
     // Shift+Enter (and Option+Enter, Ctrl+J) start a new line. Terminals spell it several ways;
     // the Esc+Enter form must be caught here or the bare Esc would leave chat mode.
     const nl = s.match(/^(\x1b\r|\x1b\n|\x1b\[13;\d+u|\x1b\[27;\d+;13~|\n)/);
-    if (nl && !preview) { input += "\n"; s = s.slice(nl[0].length); continue; }
+    if (nl && !preview) { insertText("\n"); s = s.slice(nl[0].length); continue; }
     const ch = [...s][0]; s = s.slice(ch.length);
     // A lone Esc leaves; an escape sequence we don't know is dropped rather than read as Esc.
-    if (ch === "\x1b" && /^[^\[O\x1b]/.test(s)) { const c2 = [...s][0]; s = s.slice(c2.length); forwardKey(keyName(2, c2 === "\x7f" ? "backspace" : c2 < " " ? String.fromCharCode(c2.charCodeAt(0) + 96) : c2.toLowerCase())); continue; }
+    if (ch === "\x1b" && /^[^\[O\x1b]/.test(s)) { const c2 = [...s][0]; s = s.slice(c2.length); const n = keyName(2, c2 === "\x7f" || c2 === "\b" ? "backspace" : c2 < " " ? String.fromCharCode(c2.charCodeAt(0) + 96) : c2.toLowerCase()); if (!editKey(n)) forwardKey(n); continue; }
     if (ch === "\x1b") { if (s.length) { s = s.replace(/^[[O]?[^A-Za-z~]*[A-Za-z~]?/, ""); continue; } if (escape()) continue; return quit(); }
     if (preview) { if (ch === "\r" || ch === "q" || ch === " ") preview = null; continue; }
     if (ch === "\x0f") { if (lastPhotos.length) preview = { imgs: lastPhotos, idx: 0 }; continue; }
@@ -2395,10 +2550,10 @@ process.stdin.on("data", (d: Buffer) => {
       menuSel = 0;
       const t = input; input = ""; send(t);
     }
-    else if (ch === "\x7f" || ch === "\b") { if (input) input = [...input].slice(0, -1).join(""); else attached.pop(); }
-    else if (ch === "\x15") input = "";
-    else if (ch >= " ") input += ch;
-    else if (ch < " " && ch !== "\t") forwardKey("ctrl+" + String.fromCharCode(ch.charCodeAt(0) + 96));
+    else if (ch === "\x7f" || ch === "\b") { if (input) editKey("backspace"); else attached.pop(); }
+    else if (ch === "\x1f") editKey("super+z"); // Ctrl+_ (Ctrl+/), the shell's undo
+    else if (ch >= " ") insertText(ch, ch === " " ? "space" : "type");
+    else if (ch < " " && ch !== "\t") { const n = "ctrl+" + String.fromCharCode(ch.charCodeAt(0) + 96); if (!editKey(n)) forwardKey(n); }
   }
   absorbPaths();
   draw();
@@ -2842,10 +2997,15 @@ function openLink(url: string) {
   rexSeq([["open", url]]);
   flash = `Opening ${short(url, 50)}`; flashUntil = Date.now() + 2000;
 }
+let fieldDrag = false;
 function onMouse(b: number, x: number, y: number, press: boolean) {
   // Left button: press starts a possible selection, motion extends it, release copies or clicks.
   if (!preview && (b === 0 || b === 32)) {
-    if (b === 0 && press) { drag = { x, y, moved: false }; if (sel) { sel = null; lastFrame = ""; } return; }
+    if (b === 0 && press) {
+      if (clickField(x, y, false)) { fieldDrag = true; draw(); return; }
+      drag = { x, y, moved: false }; if (sel) { sel = null; lastFrame = ""; } return;
+    }
+    if (fieldDrag) { if (b === 32) { const a = anchor ?? cur; if (clickField(x, y, false)) { anchor = a === cur ? null : a; draw(); } } else fieldDrag = false; return; }
     if (b === 32 && drag) { if (Math.abs(x - drag.x) >= 2 || y !== drag.y) drag.moved = true; if (drag.moved) sel = { ax: drag.x, ay: drag.y, bx: x, by: y }; return; }
     if (b === 0 && !press) {
       const d = drag; drag = null;

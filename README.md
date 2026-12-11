@@ -45,6 +45,11 @@ The first time you open chat mode, a card at the bottom lists the basics. It goe
 | --- | --- |
 | Chat mode on or off | Ctrl+A then C, `/chat`, or Esc to leave |
 | New line | Shift+Enter |
+| Move by word or to the line's ends | Option+←/→, Cmd+←/→ (or Ctrl+A, Ctrl+E) |
+| Select text | Shift with any move, Cmd+A, or drag in the field |
+| Delete a word or to the line's start | Option+Delete, Cmd+Delete (or Ctrl+W, Ctrl+U) |
+| Undo, redo | Cmd+Z, Cmd+Shift+Z |
+| Copy, cut, paste | Cmd+C, Cmd+X, Cmd+V |
 | Commands menu | `/` |
 | Search the conversation | Ctrl+F |
 | Show the agent's steps and thinking | Ctrl+T or `/thinking` |
@@ -146,7 +151,8 @@ The images are drawn with [@napi-rs/canvas](https://github.com/Brooooooklyn/canv
 - **Copying.** Drag over text to copy it, or double-click a bubble to copy the whole message. Code blocks and tables show as one-line cards; click one to copy its contents. Links open on the device you're using.
 - **Notifications.** While you're on another tab, chat mode sends a notification when the agent replies or needs you.
 - **Shift+Enter** starts a new line.
-- **The agent's own shortcuts.** Keys chat mode doesn't use go to the agent as you pressed them, so Ctrl and Alt shortcuts, function keys and Ctrl+Enter work as they do in the terminal, in Claude Code, Codex or Antigravity. Up in an empty field brings back a queued message to edit, or the last one you sent; press it again to go further back. Chat mode keeps Enter, Esc, Tab, Shift+Tab, Page Up and Page Down, Ctrl+C, Ctrl+U, Ctrl+F, Ctrl+O and Ctrl+T for itself.
+- **The agent's own shortcuts.** Keys chat mode doesn't use go to the agent as you pressed them, so Ctrl and Alt shortcuts, function keys and Ctrl+Enter work as they do in the terminal, in Claude Code, Codex or Antigravity. Up in an empty field brings back a queued message to edit, or the last one you sent; press it again to go further back. Chat mode keeps Enter, Esc, Tab, Shift+Tab, Page Up and Page Down, Ctrl+C, Ctrl+F, Ctrl+O and Ctrl+T for itself.
+- **Editing the message.** The field edits like a Mac text field and a shell prompt. Arrows move the cursor, Option moves by word and Cmd to the start or end of the line, and Shift with any of these selects. Click in the field to place the cursor, or drag to select. Option+Delete and Cmd+Delete delete a word or to the line's start, Fn+Delete deletes forward. Cmd+A, Cmd+Z, Cmd+Shift+Z, Cmd+C, Cmd+X and Cmd+V work as usual. The shell's keys work too: Ctrl+A, Ctrl+E, Ctrl+B, Ctrl+K, Ctrl+U, Ctrl+W, Ctrl+Y, Ctrl+D, and Option+B, Option+F, Option+D. In a message of several lines, Up and Down move between its lines.
 - **Drafts carry over.** Text half-typed in the agent's input moves into the chat field when you switch to chat mode, and back when you leave.
 - **Plans.** In plan mode, the plan Claude asks you to approve shows in the thread, with the approval options under it. Pick "Tell Claude what to change" and type your changes as a normal message.
 - **Modes.** The row under the field shows the agent's mode (Claude's bypass, auto, manual, accept edits or plan; Antigravity's accept-edits, auto and the rest), the model and effort, and anything running in the background (shells, agents). Shift+Tab, a tap on the mode, or `/mode` switches to the next mode, as in the terminal; `/mode plan` keeps switching until plan mode is on.
