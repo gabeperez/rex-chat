@@ -175,6 +175,17 @@ describe("screen parsers", () => {
     expect(readSuggestion("❯\u00a0\x1b[0mfix the build")).toBe("");
   });
 
+  test("joins the agent's soft-wrapped input rows but keeps real newlines", () => {
+    const rule = "─".repeat(80);
+    const box = (...rows: string[]) => ["● Done.", "", rule, ...rows, rule, "  ? for shortcuts"].join("\n");
+    expect(agentDraft(box(
+      "❯\u00a0this is one long single line draft for main that is definitely longer than",
+      "  eighty columns so the agent input wraps it onto two rows",
+    ))).toEqual({ text: "this is one long single line draft for main that is definitely longer than eighty columns so the agent input wraps it onto two rows", lines: 2 });
+    expect(agentDraft(box("❯\u00a0first line", "  second line")).text).toBe("first line\nsecond line");
+    expect(agentDraft(box("❯\u00a0see " + "a".repeat(74), "  " + "b".repeat(20) + " end")).text).toBe("see " + "a".repeat(74) + "b".repeat(20) + " end");
+  });
+
   test("parses drafts, suggestions, and screen-only errors", () => {
     expect(agentDraft("❯ hello world")).toEqual({ text: "hello world", lines: 1 });
     expect(agentDraft("❯ \x1b[90msuggested prompt\x1b[0m")).toEqual({ text: "", lines: 0 });

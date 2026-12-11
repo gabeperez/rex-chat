@@ -159,9 +159,20 @@ export const agentDraft = (vt: string) => {
     const m = line.match(/^[❯›][\u00a0 ](.*)$/) ?? (agy ? line.match(/^>(.*)$/) : null);
     if (!m) continue;
     const stripped = (agy ? m[1].replace(/^(?:\x1b\[0?m)*(?: |\x1b\[1C)?/, "") : m[1]).replace(/^(\x1b\[0?m)+/, ""); if (/^\x1b\[/.test(stripped) || !stripped.trim()) return { text: "", lines: 0 };
-    const out = [plainText(stripped).replace(/\s+$/, "")];
-    for (let k = i + 1; k < rows.length; k++) { const t = plainText(rows[k]).replace(/\s+$/, ""); if (!t.trim() || /^[─━]{4,}/.test(t.trim())) break; out.push(t.replace(/^ {2}/, "")); }
-    return { text: out.join("\n"), lines: out.length };
+    // The agent wraps a long line onto indented rows, as it does a real newline. A row is a wrap
+    // when the next row's first word couldn't have fit after it; a word longer than a row is cut
+    // mid-word with no space. Pane width comes from the input box's rule, else the longest row.
+    const plain = (r: string) => plainText(r).replace(/\s+$/, ""), cols = (r: string) => [...r].length;
+    const all = vt.split("\n").map(plain), rules = all.filter((r) => /^[─━]{4,}$/.test(r.trim())).map((r) => cols(r.trim()));
+    const width = rules.length ? Math.max(...rules) : Math.max(0, ...all.map(cols));
+    let text = plain(stripped), prev = plain(rows[i]), lines = 1;
+    for (let k = i + 1; k < rows.length; k++) {
+      const t = plain(rows[k]); if (!t.trim() || /^[─━]{4,}/.test(t.trim())) break;
+      const body = t.replace(/^ {2}/, ""), first = body.match(/^\S*/)![0], last = prev.match(/\S*$/)![0];
+      text += cols(prev) + 1 + cols(first) <= width ? "\n" + body : cols(prev) >= width && cols(last) + cols(first) > width - 2 ? body : " " + body;
+      prev = t; lines++;
+    }
+    return { text, lines };
   }
   return { text: "", lines: 0 };
 };
