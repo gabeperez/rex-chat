@@ -169,6 +169,12 @@ describe("screen parsers", () => {
     expect(agyFoot.model).toBe("Gemini 4 Neon · high");
   });
 
+  test("ignores Claude's empty-field placeholder but reads real suggestions", () => {
+    expect(readSuggestion('❯\u00a0\x1b[0m\x1b[2mTry "how does <filepath> work?"\x1b[0m')).toBe("");
+    expect(readSuggestion("❯\u00a0\x1b[0m\x1b[2mrun the tests and fix what fails\x1b[0m")).toBe("run the tests and fix what fails");
+    expect(readSuggestion("❯\u00a0\x1b[0mfix the build")).toBe("");
+  });
+
   test("parses drafts, suggestions, and screen-only errors", () => {
     expect(agentDraft("❯ hello world")).toEqual({ text: "hello world", lines: 1 });
     expect(agentDraft("❯ \x1b[90msuggested prompt\x1b[0m")).toEqual({ text: "", lines: 0 });

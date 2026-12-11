@@ -236,10 +236,12 @@ export const readAgyFoot = (screen: string) => {
   }
   return { foot: emptyFoot, model: "" };
 };
+// Claude's empty-field placeholder (Try "how does <filepath> work?") is an example, not a suggestion.
+const CLAUDE_PLACEHOLDER = /^Try "[^"]+"$/;
 export const readSuggestion = (vt: string) => {
   for (const r of vt.replace(/\r/g, "").split("\n").slice(-12).reverse()) {
     const m = r.replace(/^(\x1b\[[0-9;]*m)+/, "").match(/^[❯›][\u00a0 ](.*)$/);
-    if (m) return /^\x1b\[/.test(m[1].replace(/^(\x1b\[0?m)+/, "")) ? ((t) => t.length > 1 ? t : "")(plainText(m[1]).trim()) : "";
+    if (m) return /^\x1b\[/.test(m[1].replace(/^(\x1b\[0?m)+/, "")) ? ((t) => t.length > 1 && !CLAUDE_PLACEHOLDER.test(t) ? t : "")(plainText(m[1]).trim()) : "";
   }
   return "";
 };
