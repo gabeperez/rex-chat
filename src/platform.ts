@@ -117,12 +117,15 @@ const enc = new TextEncoder();
 const makeClipboard = Effect.gen(function* () {
   const sp = yield* ChildProcessSpawner.ChildProcessSpawner;
   return {
-    copy: (text: string, write: (s: string) => void) => Effect.gen(function* () {
+    copy: (raw: string, write: (s: string) => void) => Effect.gen(function* () {
+      const text = raw.replace(/\u00a0/g, " "); // link icon slots
       if (!text) return "";
       yield* Effect.sync(() => write(`\x1b]52;c;${Base64.encode(enc.encode(text))}\x07`));
       if (process.platform === "darwin") yield* sp.exitCode(ChildProcess.make("pbcopy", [], { stdin: Stream.make(enc.encode(text)), stdout: "ignore", stderr: "ignore" })).pipe(Effect.ignore);
       const n = text.split("\n").length; return n > 1 ? `Copied ${n} lines` : text.length > 40 ? `Copied ${text.length} characters` : `Copied “${text}”`;
     }),
+    // Cmd+V in the field (Rex's own paste arrives as a bracketed paste instead).
+    paste: process.platform === "darwin" ? orElse(sp.string(ChildProcess.make("pbpaste", [], { stdout: "pipe", stderr: "ignore" })), "") : Effect.succeed(""),
   };
 });
 export class ClipboardService extends Context.Service<ClipboardService, Effect.Success<typeof makeClipboard>>()("rex-chat/ClipboardService") {}
@@ -134,7 +137,7 @@ const CMDS: Record<string, [string, string][]> = {
   Codex: parseTable("model:pick the model\napprovals:change approval mode\nnew:start a new conversation\ncompact:summarize the conversation\ndiff:show the git diff\nreview:review changes\nstatus:show session status\ninit:write an AGENTS.md\nmention:mention a file"),
   Antigravity: parseTable("add-dir:add a directory to the workspace\nagents:list custom agents\nartifact:view and review artifacts\nbtw:ask a side question\nchangelog:show release notes\nclear:start a new conversation\ncompact:compact the conversation\nconfig:open settings\ncontext:show what's using the context\ncopy:copy the last reply\ncredits:show remaining credits\ndiff:view uncommitted changes\neffort:set the reasoning effort\nfeedback:send feedback\nfork:branch the conversation\nhelp:list commands\nhooks:manage hooks\nmcp:manage MCP servers\nmodel:pick the model\nopen:open a file\npermissions:manage tool permissions\nplan:plan before acting\nprojects:create and edit projects\nrename:rename the conversation\nresume:resume an earlier conversation\nrewind:rewind the conversation\nschedule:run an instruction on a schedule\nskills:list skills\ntasks:view background tasks\nusage:view model quota"),
 };
-const CHAT_CMDS = parseTable("light:chat mode: light look\ndark:chat mode: dark look\nauto:chat mode: match the terminal\nplain:chat mode: names, times and text\nimessage:chat mode: iMessage bubbles\nthinking:chat mode: show or hide thinking and steps (Ctrl+T)\nmode:switch the agent's mode (Shift+Tab); /mode plan picks one\ntasks:chat mode: show or fold the task list\nwelcome:chat mode: show or hide the quick tips\ncode:leave chat mode");
+const CHAT_CMDS = parseTable("light:chat mode: light look\ndark:chat mode: dark look\nauto:chat mode: match the terminal\nplain:chat mode: names, times and text\nimessage:chat mode: iMessage bubbles\nthinking:chat mode: show or hide thinking and steps (Ctrl+T)\nmode:switch the agent's mode (Shift+Tab); /mode plan picks one\ntasks:chat mode: show or fold the task list\nwelcome:chat mode: show or hide the quick tips\nupdate:chat mode: install the newest version; /update off stops automatic updates\ncode:leave chat mode");
 
 const makeCommandsCatalog = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem, p = yield* Path.Path, cfg = yield* AppConfig, rex = yield* RexClient;

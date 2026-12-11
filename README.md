@@ -45,6 +45,13 @@ The first time you open chat mode, a card at the bottom lists the basics. It goe
 | --- | --- |
 | Chat mode on or off | Ctrl+A then C, `/chat`, or Esc to leave |
 | New line | Shift+Enter |
+| Move by word or to the line's ends | Option+←/→, Cmd+←/→ (or Ctrl+A, Ctrl+E) |
+| Select text | Shift with any move, Cmd+A, or drag in the field |
+| Delete a word or to the line's start | Option+Delete, Cmd+Delete (or Ctrl+W, Ctrl+U) |
+| Undo, redo | Cmd+Z, Cmd+Shift+Z |
+| Copy, cut, paste | Cmd+C, Cmd+X, Cmd+V |
+| Bold, italic, code, strikethrough | Cmd+B, Cmd+I, Cmd+E, Cmd+Shift+X |
+| Link, bulleted list, numbered list | Cmd+K, Cmd+Shift+8, Cmd+Shift+7 |
 | Commands menu | `/` |
 | Search the conversation | Ctrl+F |
 | Show the agent's steps and thinking | Ctrl+T or `/thinking` |
@@ -67,6 +74,17 @@ cd rex-chat
 
 `--hooks` adds the `/chat` command to Claude Code and Codex. Leave it out to use only the shortcut and palette. Every config file the installer edits gets a timestamped backup first. `./install.sh --uninstall` removes everything it added.
 
+### Updates
+
+Chat mode keeps itself up to date. About once a day a chat view asks GitHub for the newest release; if yours is older, it installs it in the background and tells you, and the next chat view you open runs it. Only published releases are installed, never unreleased changes. Nothing else is sent, and the check is skipped when GitHub can't be reached.
+
+- `/update` checks and installs right away.
+- `/update off` stops automatic installs. You still see "Update vX.Y.Z available · /update" under the field when one is out. `/update on` turns them back on.
+- From a terminal: `~/.local/share/rex-chat/install.sh --update`.
+- A copy installed from a git checkout that isn't exactly a release counts as a development copy: it shows the notice but is never replaced, even by `/update`. Update it from the checkout with `./install.sh`.
+
+To ship an update, run the **Release** workflow (Actions tab, or `gh workflow run release -f bump=patch`). It tags main as the next version and publishes the release; every install picks it up within a day. Installs made before updates existed need one manual `./install.sh` from a fresh checkout first.
+
 ## Use
 
 | Where | Turn chat mode on | Back to the terminal |
@@ -78,7 +96,7 @@ cd rex-chat
 
 Type in the chat view and press Enter to send to the agent. PgUp and PgDn scroll.
 
-The thread shows one reply per turn. Each message has its sender and time above it: yours sit on the right, the agent's on the left. A status line above the input shows whether the agent is working, with the time elapsed, the step count and its latest step. Photos you attach show as thumbnails above the input before you send and as cards in the thread after. Click one to open it in the device's own viewer. Other files show as one line, such as `▸ 📄 1 file · 1.4 MB`.
+The thread shows each reply the agent writes as its own message, including several in one turn while it keeps working. Each message has its sender and time above it: yours sit on the right, the agent's on the left. A status line above the input shows whether the agent is working, with the time elapsed, the step count and its latest step. Photos you attach show as thumbnails above the input before you send and as cards in the thread after. Click one to open it in the device's own viewer. Other files show as one line, such as `▸ 📄 1 file · 1.4 MB`.
 
 Photos the agent names by path in a reply show under it. Several photos show as a row of thumbnails. Tapping one opens that photo in the device's own viewer (Quick Look on iPhone, Preview on a Mac); Ctrl+O opens the built-in viewer instead, and it takes over if the device can't open them. When the agent suggests a next prompt, it shows in the empty input; Tab or a tap fills it in.
 
@@ -135,7 +153,9 @@ The images are drawn with [@napi-rs/canvas](https://github.com/Brooooooklyn/canv
 - **Copying.** Drag over text to copy it, or double-click a bubble to copy the whole message. Code blocks and tables show as one-line cards; click one to copy its contents. Links open on the device you're using.
 - **Notifications.** While you're on another tab, chat mode sends a notification when the agent replies or needs you.
 - **Shift+Enter** starts a new line.
-- **The agent's own shortcuts.** Keys chat mode doesn't use go to the agent as you pressed them, so Ctrl and Alt shortcuts, function keys and Ctrl+Enter work as they do in the terminal, in Claude Code, Codex or Antigravity. Up in an empty field brings back a queued message to edit, or the last one you sent; press it again to go further back. Chat mode keeps Enter, Esc, Tab, Shift+Tab, Page Up and Page Down, Ctrl+C, Ctrl+U, Ctrl+F, Ctrl+O and Ctrl+T for itself.
+- **The agent's own shortcuts.** Keys chat mode doesn't use go to the agent as you pressed them, so Ctrl and Alt shortcuts, function keys and Ctrl+Enter work as they do in the terminal, in Claude Code, Codex or Antigravity. Up in an empty field brings back a queued message to edit, or the last one you sent; press it again to go further back. Chat mode keeps Enter, Esc, Tab, Shift+Tab, Page Up and Page Down, Ctrl+C, Ctrl+F, Ctrl+O and Ctrl+T for itself.
+- **Editing the message.** The field edits like a Mac text field and a shell prompt. Arrows move the cursor, Option moves by word and Cmd to the start or end of the line, and Shift with any of these selects. Click in the field to place the cursor, or drag to select. Option+Delete and Cmd+Delete delete a word or to the line's start, Fn+Delete deletes forward. Cmd+A, Cmd+Z, Cmd+Shift+Z, Cmd+C, Cmd+X and Cmd+V work as usual. The shell's keys work too: Ctrl+A, Ctrl+E, Ctrl+B, Ctrl+K, Ctrl+U, Ctrl+W, Ctrl+Y, Ctrl+D, and Option+B, Option+F, Option+D. In a message of several lines, Up and Down move between its lines. In a chat pane, the Cmd keys go to the message field rather than to Rex: Cmd+A selects your message, not the whole pane. In any other pane they do what Rex normally does.
+- **Formatting.** Messages are Markdown, and the field shows it as you type: bold, italics, code and strikethrough appear styled, with their markers dimmed. Cmd+B, Cmd+I, Cmd+E and Cmd+Shift+X put the markers around the selection, or take them off; with nothing selected they add a pair with the cursor between. Cmd+K turns the selection into a link, and Cmd+Shift+8 and Cmd+Shift+7 turn the lines into a bulleted or numbered list. Your sent messages show the same formatting.
 - **Drafts carry over.** Text half-typed in the agent's input moves into the chat field when you switch to chat mode, and back when you leave.
 - **Plans.** In plan mode, the plan Claude asks you to approve shows in the thread, with the approval options under it. Pick "Tell Claude what to change" and type your changes as a normal message.
 - **Modes.** The row under the field shows the agent's mode (Claude's bypass, auto, manual, accept edits or plan; Antigravity's accept-edits, auto and the rest), the model and effort, and anything running in the background (shells, agents). Shift+Tab, a tap on the mode, or `/mode` switches to the next mode, as in the terminal; `/mode plan` keeps switching until plan mode is on.

@@ -2,11 +2,12 @@ import { Clock, Effect, FileSystem, Option, Ref } from "effect";
 import { existsSync, readFileSync } from "fs";
 import {
   attachLabel, bg, C, clip, E, ESC_RE, expandHome, fg, fmtBytes, fmtElapsed, ICONS, IMAGE_EXT, panelBgFor,
-  PATH_RE, prose, short, splitAttachments, stamp, stepSummary, toCells, vis, workLines, wrap, wrapInput,
+  PATH_RE, prose, short, splitAttachments, stamp, stepSummary, tailTrail, toCells, vis, workLines, wrap,
   type AgentState, type Attach, type ChatStyle, type Foot, type Img, type MarkdownContext, type MarkdownTheme,
   type Prompt, type Role, type SlashCmd, type ThemePref, type Todo, type TrailEntry,
 } from "./parsers.ts";
 import { AppConfig, CommandsCatalog, PrefsStore } from "./platform.ts";
+import { fieldStyles, inputView, type Editor, type FieldLine } from "./editor.ts";
 import { CLEAR_IMAGES, FaviconService, fitImg, GraphicsCanvas, MediaService, placeImg, rgb, transmitB64, type CanvasTheme, type Pic } from "./assets.ts";
 
 export interface Palette extends MarkdownTheme, CanvasTheme { readonly onBlue: string; readonly fill: string; readonly chip: string; readonly orange: string; readonly red: string }
@@ -66,6 +67,10 @@ export interface AppModel {
   screenCells: string[][]; hits: Hit[]; stackHits: StackHit[]; lastPhotos: readonly Img[];
   rowMsg: Map<number, string>; rowActs: RowAction[]; threadRows: readonly [number, number];
   expandedSteps: Set<string>; stackFront: Map<string, number>; chips: Map<string, string>; links: Map<string, string>;
+  // The message field's cursor and selection, and where its text sat on screen at the last draw.
+  ed: Editor; fieldMap: { top: number; col: number; lines: FieldLine[] } | null; fieldDrag: boolean;
+  // Shown under the field: an update is out, installing, or installed.
+  updateNote: string;
 }
 export interface RenderCallbacks { choosePrompt: (i: number) => void; cycleMode: () => void; stopAgent: () => void; sendText: (t: string) => void }
 export const TAIL_INITIAL = 12; const SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
@@ -73,7 +78,7 @@ export const TAIL_INITIAL = 12; const SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 export const infoTextOf = (m: AppModel) => {
   const agy = m.agent.agent === "Antigravity", mode = !m.foot.mode ? "" : m.agent.agent === "Claude" ? modeLabel(m.foot.mode) : agy ? m.foot.mode : "";
   const mdl = agy ? m.agyModel : m.agent.model ? m.agent.model + (m.agent.effort ? " · " + m.agent.effort : "") : "";
-  return { text: [mode, [mdl, ...m.foot.extras].filter(Boolean).join(" · ")].filter(Boolean).join(" · "), modeCols: vis(mode) };
+  return { text: [mode, [mdl, ...m.foot.extras, m.updateNote].filter(Boolean).join(" · ")].filter(Boolean).join(" · "), modeCols: vis(mode) };
 };
 export const slashMatchesOf = (m: AppModel, cmds: readonly SlashCmd[] | null) => {
   if (m.search.active || m.prompt || !/^\/\S*$/.test(m.input) || !cmds?.length) return [];
@@ -95,7 +100,8 @@ export const makeRenderer = (m: AppModel, crashesRef: Ref.Ref<number>, requestSh
     theme: T,
     registerChip: (label, content) => { if (m.chips.size > 800) m.chips.clear(); let l = label, k = 2; while (m.chips.has(l) && m.chips.get(l) !== content) l = `${label} (${k++})`; m.chips.set(l, content); return l; },
     registerLink: (t, u) => { if (m.links.size > 800) m.links.clear(); m.links.set(t, u); },
-    formatLink: (t, u) => { const f = favs.getSync(u); return `${f?.img && canvas.isGraphicsActive() ? "  " : ""}\x1b[4m${fg(linkCol(f?.rgb ?? null, T))}${t}\x1b[24m${fg(T.text)}`; },
+    // Non-breaking icon slot, so wrapping never splits it from the link.
+    formatLink: (t, u) => { const f = favs.getSync(u); return `${f?.img && canvas.isGraphicsActive() ? "\u00a0\u00a0" : ""}\x1b[4m${fg(linkCol(f?.rgb ?? null, T))}${t}\x1b[24m${fg(T.text)}`; },
   });
   const splitMemo = (t: string) => memoize(`s|${t}`, () => splitAttachments(t, cfg.home));
   const widest = (ls: readonly string[]) => memoize(`w|${ls.join("\u0000")}`, () => Math.max(1, ...ls.map(vis)));
@@ -150,9 +156,9 @@ export const makeRenderer = (m: AppModel, crashesRef: Ref.Ref<number>, requestSh
 
     type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: readonly string[]; trail?: readonly TrailEntry[]; live?: boolean };
     const items: Item[] = [
-      ...st.msgs.filter((x) => x !== live && !(x.role === "user" && /^\[Request interrupted by user/.test(x.text.trim()))).map((x) => ({ role: x.role, text: x.text, at: x.at, steps: x.steps, trail: x.trail })),
+      ...st.msgs.filter((x) => !(x.role === "user" && /^\[Request interrupted by user/.test(x.text.trim()))).map((x) => ({ role: x.role, text: x.text, at: x.at, steps: x.steps, trail: x.trail })),
       ...m.pending.map((p) => ({ role: "user" as const, text: p.text, at: p.at, pending: true })),
-      ...(showThinking && (st.working || st.msgs[st.msgs.length - 1]?.role === "user") && st.trail?.length ? [{ role: "agent" as const, text: "", trail: st.trail, live: true }] : []),
+      ...(showThinking && (st.working || st.msgs[st.msgs.length - 1]?.role === "user") && tailTrail(st.trail).length ? [{ role: "agent" as const, text: "", trail: tailTrail(st.trail), live: true }] : []),
     ];
     const lastUser = items.map((x) => x.role).lastIndexOf("user"), pbg = panelBgFor(T.isDark);
     const body: string[] = [], lineMsg: string[] = [], lineActs: { line: number; c0: number; c1: number; run: () => void }[] = [];
@@ -255,7 +261,9 @@ export const makeRenderer = (m: AppModel, crashesRef: Ref.Ref<number>, requestSh
       else chipRows.push(" ".repeat(ind) + (k === m.menuSel ? `\x1b[${T.isDark ? "48;2;44;44;46" : "48;2;229;229;234"}m` : "") + fg(T.text) + " " + clip(`${c.name}${c.desc ? "  " + fg(T.sub) + c.desc : ""}`, inner - 10) + " " + C.reset);
     });
 
-    const fieldCols = plain ? inner - 3 : gfx ? inner - 9 : inner - 7, shown = (m.input ? wrapInput(m.input, fieldCols) : [""]).slice(-5), canSend = !!(m.input.trim() || m.attached.length);
+    const fieldCols = plain ? inner - 3 : gfx ? inner - 9 : inner - 7;
+    const iv = inputView(m, fieldCols, memoize(`fs|${m.input}`, () => fieldStyles(m.input)), { text: fg(T.text), sub: fg(T.sub), chip: T.isDark ? "\x1b[48;2;58;58;62m" : "\x1b[48;2;214;214;219m" });
+    const shown = m.input ? iv.shown : [""], canSend = !!(m.input.trim() || m.attached.length);
     const mode: "send" | "stop" | "mic" = canSend ? "send" : st.working ? "stop" : "mic", ph = plain ? "Message" : "iMessage";
     const hintIdle = plain || W < 60 ? ph : st.working ? `${ph}  ·  Ctrl+C stops  ·  Ctrl+F search` : `${ph}  ·  / commands  ·  Ctrl+F search  ·  Esc terminal`;
     const bar = shown.map((l, i) => {
@@ -318,7 +326,7 @@ export const makeRenderer = (m: AppModel, crashesRef: Ref.Ref<number>, requestSh
       for (const L of layers) { const rt = L.line - start, fr = Math.max(0, -rt), to = Math.min(L.rows, visLines - rt); if (L.caps !== undefined) for (const [ln, pr] of [[0, 0], [L.caps + 1, 2]] as const) { const r = rt + ln; if (r >= 0 && r < visLines) imgOut += canvas.putPic(L.pc, firstRow + r - pr, margin + L.col + 1, L.cols, 3, pr, pr + 1, L.z ?? -1); } else imgOut += canvas.putPic(L.pc, firstRow + rt, margin + L.col + 1, L.cols, L.rows, fr, to, L.z ?? -1); }
       for (const s of stacks) { const rt = s.line - start, fr = Math.max(0, -rt), to = Math.min(s.rows, visLines - rt); if (to <= fr) continue; const front = m.stackFront.get(s.key) ?? 0, pc = canvas.stackPic(s.key, s.imgs, front, s.cols, s.rows, T); if (pc) imgOut += canvas.putPic(pc, firstRow + rt, margin + s.col + 1, s.cols, s.rows, fr, to, 0); const hit = { r0: firstRow + rt + fr, r1: firstRow + rt + to - 1, c0: margin + s.col + 1, c1: margin + s.col + 1 + s.cols, imgs: s.imgs.map((_, i) => s.imgs[(front + i) % s.imgs.length]) }; m.hits.push(hit); m.stackHits.push({ ...hit, key: s.key, imgs: s.imgs }); }
       for (const sp of strips) { const rt = sp.line - start; if (rt < 0 || rt + sp.rows > visLines) continue; const r0 = firstRow + rt, c0 = margin + 1 + sp.col, tp = canvas.trayPic(sp.imgs, sp.tc, sp.rows, T, false); if (tp) imgOut += canvas.putPic(tp, r0, c0, sp.imgs.length * (sp.tc + 1), sp.rows, 0, sp.rows, 0); sp.imgs.forEach((im, i) => m.hits.push({ r0, r1: r0 + sp.rows - 1, c0: c0 + i * (sp.tc + 1), c1: c0 + i * (sp.tc + 1) + sp.tc - 1, imgs: [im] })); }
-      m.screenCells.forEach((cells, ri) => { const row = cells.map((c) => c || "\u0001").join(""), put = (i: number, u: string) => { const f = favs.getSync(u); if (f?.img && i >= 2 && row[i - 1] === " " && row[i - 2] === " ") imgOut += canvas.putPic(canvas.favPic(favs.hostOf(u), f, T), ri + 1, i - 1, 2, 1, 0, 1, 0); }; for (const [text, u] of m.links) for (let i = row.indexOf(text); i >= 0; i = row.indexOf(text, i + 1)) put(i, u); for (const mt of row.matchAll(/https?:\/\/[^\s\u0001)\]>"']+/g)) put(mt.index!, mt[0].replace(/[.,;:]+$/, "")); });
+      m.screenCells.forEach((cells, ri) => { const row = cells.map((c) => c || "\u0001").join(""), put = (i: number, u: string) => { const f = favs.getSync(u); if (f?.img && i >= 2 && row[i - 1] === "\u00a0" && row[i - 2] === "\u00a0") imgOut += canvas.putPic(canvas.favPic(favs.hostOf(u), f, T), ri + 1, i - 1, 2, 1, 0, 1, 0); }; for (const [text, u] of m.links) for (let i = row.indexOf(text); i >= 0; i = row.indexOf(text, i + 1)) put(i, u); for (const mt of row.matchAll(/https?:\/\/[^\s\u0001)\]>"']+/g)) put(mt.index!, mt[0].replace(/[.,;:]+$/, "")); });
       if (!plain) imgOut += canvas.putPic(canvas.composePic(inner, bar.length, mode, T), rows.length - bar.length + 1, margin + 1, inner, bar.length, 0, bar.length, -2);
       if (trayImgs.length) { const tTop = chipRow(tRowsLen + 1), c0 = margin + 1 + ind, tp = canvas.trayPic(trayImgs, tileCols, TRAY_R, T); if (tp) imgOut += canvas.putPic(tp, tTop, c0, trayImgs.length * (tileCols + 1), TRAY_R, 0, TRAY_R, 0); trayImgs.forEach((_, i) => m.hits.push({ r0: tTop, r1: tTop + TRAY_R - 1, c0: c0 + i * (tileCols + 1), c1: c0 + i * (tileCols + 1) + tileCols - 1, imgs: [...trayImgs.slice(i), ...trayImgs.slice(0, i)] })); }
       canvas.clearPlacementCounters();
@@ -326,7 +334,10 @@ export const makeRenderer = (m: AppModel, crashesRef: Ref.Ref<number>, requestSh
       let pid = 1;
       for (const c of cards) { if (c.line < start || c.line + c.rows + c.fan > end - (m.scroll ? 1 : 0)) continue; const topR = firstRow + (c.line - start), left = margin + c.x + 1; for (let k = c.fan; k >= 1; k--) imgOut += txImg(c.imgs[k]) + placeImg(c.imgs[k], topR + c.fan - k, left + k * 2, c.cols, c.rows, -k, pid++); imgOut += txImg(c.imgs[0]) + placeImg(c.imgs[0], topR + c.fan, left, c.cols, c.rows, 0, pid++); m.hits.push({ r0: topR, r1: topR + c.fan + c.rows, c0: left, c1: left + c.cols + c.fan * 2, imgs: c.imgs }); }
     }
-    return frameText + (imgOut !== lastImg ? ((lastImg = imgOut), CLEAR_IMAGES + imgOut) : "") + `${E}${plain ? rows.length - padBottom : rows.length - 1};${margin + ind + 1 + (m.input ? vis(shown[shown.length - 1]) : 0)}H${E}?25h`;
+    // The cursor sits where the editor says, which may be on an earlier line of the field.
+    const inputRow = (plain ? rows.length - padBottom : rows.length - 1) - (m.input ? shown.length - 1 - iv.row : 0), fieldCol = margin + ind + 1;
+    m.fieldMap = m.input && !m.search.active ? { top: inputRow - iv.row, col: fieldCol, lines: iv.lines } : null;
+    return frameText + (imgOut !== lastImg ? ((lastImg = imgOut), CLEAR_IMAGES + imgOut) : "") + `${E}${inputRow};${fieldCol + (m.input ? iv.col : 0)}H${E}?25h`;
   };
 
   return {

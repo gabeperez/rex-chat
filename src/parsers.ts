@@ -33,13 +33,18 @@ export const kindOfProc = (p: Proc): AgentKind | null => {
   const s = `${p.argv0} ${p.path} ${p.name} ${p.script}`.toLowerCase();
   return s.includes("claude") ? "claude" : s.includes("codex") ? "codex" : /\bagy\b|antigravity/.test(s) ? "agy" : null;
 };
-export const pushMsg = (msgs: Msg[], everMine: Set<string>, role: Role, text: string, at?: number) => {
-  const t = text.trim(); if (!t) return;
+// Each piece of agent text is its own message, so several replies in one turn show as several bubbles.
+export const pushMsg = (msgs: Msg[], everMine: Set<string>, role: Role, text: string, at?: number): Msg | null => {
+  const t = text.trim(); if (!t) return null;
   if (role === "user") everMine.add(t.replace(/\s+/g, " "));
-  const last = msgs[msgs.length - 1];
-  if (last?.role === "agent" && role === "agent") { last.parts?.push(t); last.text = t; if (at) last.at = at; }
-  else msgs.push({ role, text: t, parts: [t], at });
+  const m: Msg = { role, text: t, parts: [t], at };
+  msgs.push(m);
+  return m;
 };
+// A reply's own work: the turn's trail since the reply before it, ending with this reply's text.
+export const ownTrail = (trail: readonly TrailEntry[]): TrailEntry[] => trail.slice(trail.slice(0, -1).map((e) => e.k).lastIndexOf("note") + 1);
+// The turn's work after its latest reply, still in progress or left without a reply.
+export const tailTrail = (trail: readonly TrailEntry[] | undefined): TrailEntry[] => trail ? trail.slice(trail.map((e) => e.k).lastIndexOf("note") + 1) : [];
 
 // ---- Steps & formatters ----
 const base = (p: string) => String(p || "").split("/").filter(Boolean).pop() || String(p || "");
@@ -142,9 +147,11 @@ export const agentDraft = (vt: string) => {
   const rows = vt.replace(/\r/g, "").split("\n").slice(-12);
   for (let i = rows.length - 1; i >= 0; i--) {
     const line = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "");
-    let m = line.match(/^[❯›][\u00a0 ](.*)$/) ?? (/^[─━]{4,}$/.test((rows[i - 1] || "").replace(/\x1b\[[0-9;]*m/g, "").trim()) ? line.match(/^>(?:\x1b\[1C| )?(.*)$/) : null);
+    // Antigravity: typed text follows a one-cell step; its grey hint ("Accept-edits mode: …") a reset and a space.
+    const agy = !/^[❯›]/.test(line) && /^[─━]{4,}$/.test((rows[i - 1] || "").replace(/\x1b\[[0-9;]*m/g, "").trim());
+    const m = line.match(/^[❯›][\u00a0 ](.*)$/) ?? (agy ? line.match(/^>(.*)$/) : null);
     if (!m) continue;
-    const stripped = m[1].replace(/^(\x1b\[0?m)+/, ""); if (/^\x1b\[/.test(stripped) || !stripped.trim()) return { text: "", lines: 0 };
+    const stripped = (agy ? m[1].replace(/^(?:\x1b\[0?m)*(?: |\x1b\[1C)?/, "") : m[1]).replace(/^(\x1b\[0?m)+/, ""); if (/^\x1b\[/.test(stripped) || !stripped.trim()) return { text: "", lines: 0 };
     const out = [plainText(stripped).replace(/\s+$/, "")];
     for (let k = i + 1; k < rows.length; k++) { const t = plainText(rows[k]).replace(/\s+$/, ""); if (!t.trim() || /^[─━]{4,}/.test(t.trim())) break; out.push(t.replace(/^ {2}/, "")); }
     return { text: out.join("\n"), lines: out.length };
@@ -240,6 +247,8 @@ const CSI_K: Record<string, string> = { A: "up", B: "down", C: "right", D: "left
 const TLD_K: Record<string, string> = { "2": "insert", "3": "delete", "5": "pageup", "6": "pagedown", "15": "f5", "17": "f6", "18": "f7", "19": "f8", "20": "f9", "21": "f10", "23": "f11", "24": "f12" };
 export const keyName = (mods: number, k: string) => [mods & 8 && "super", mods & 4 && "ctrl", mods & 2 && "alt", mods & 1 && "shift", k].filter(Boolean).join("+");
 export const csiKey = (seq: string) => { const m = seq.match(/^\x1b\[(\d*)(?:;(\d+))?([~A-Z])$/); if (!m) return ""; const mods = Math.max(0, (+m[2] || 1) - 1) & 15, k = m[3] === "~" ? TLD_K[m[1]] : CSI_K[m[3]]; return !k || (!mods && /^(left|right|home|end|insert|delete)$/.test(k)) ? "" : keyName(mods, k); };
+// Any arrow, Home, End or Delete by name, modified or not, for the message field's editing keys.
+export const csiName = (seq: string) => { const m = seq.match(/^\x1b\[(\d*)(?:;(\d+))?([~A-Z])$/); if (!m) return ""; const mods = Math.max(0, (+m[2] || 1) - 1) & 15, k = m[3] === "~" ? TLD_K[m[1]] : CSI_K[m[3]]; return k ? keyName(mods, k) : ""; };
 
 const SEQ_RULES: [RegExp, (m: RegExpMatchArray) => TermEvent][] = [
   [/^([\uE000\uE002])([^\uE001]*)\uE001/, (m) => m[1] === SUBMIT ? TermEvent.SubmitKey({ name: m[2] }) : TermEvent.ForwardKey({ name: m[2] })],
@@ -266,7 +275,7 @@ export const parseTerminalInput = (raw: string): TermEvent[] => {
   outer: while (s.length) {
     for (const [re, make] of SEQ_RULES) { const m = s.match(re); if (m) { out.push(make(m)); s = s.slice(m[0].length); continue outer; } }
     const ch = [...s][0]; s = s.slice(ch.length);
-    if (ch === "\x1b" && /^[^\[O\x1b]/.test(s)) { const c2 = [...s][0]; s = s.slice(c2.length); out.push(TermEvent.ForwardKey({ name: keyName(2, c2 === "\x7f" ? "backspace" : c2 < " " ? String.fromCharCode(c2.charCodeAt(0) + 96) : c2.toLowerCase()) })); }
+    if (ch === "\x1b" && /^[^\[O\x1b]/.test(s)) { const c2 = [...s][0]; s = s.slice(c2.length); out.push(TermEvent.ForwardKey({ name: keyName(2, c2 === "\x7f" || c2 === "\b" ? "backspace" : c2 < " " ? String.fromCharCode(c2.charCodeAt(0) + 96) : c2.toLowerCase()) })); }
     else if (ch === "\x1b") { if (s.length) s = s.replace(/^[[O]?[^A-Za-z~]*[A-Za-z~]?/, ""); else out.push(TermEvent.Escape()); }
     else out.push(TermEvent.Key({ ch }));
   }
@@ -352,8 +361,9 @@ export const wrap = (line: string, width: number): string[] => {
   if (line.startsWith(ROW_MARK)) return [clip(line.slice(1), width)];
   if (vis(line) <= width) return [line];
   const lead = line.replace(ESC_RE, "").match(/^(\s*(?:[•◦☐☑▎] |\d+\. ))/), hang = lead ? " ".repeat(vis(lead[1])) : "", out: string[] = [];
-  let cur = ""; const next = (d: string) => (out.push(d.trimEnd()), hang + sgrOpen(d));
-  for (const w of line.split(/(\s+)/)) { cur = vis(cur + w) > width && vis(cur.trim()) ? next(cur) + w.trimStart() : cur + w; for (let g = 0; vis(cur) > width && g < 200; g++) { const [h, r] = cutVis(cur, width); cur = next(h) + r; } }
+  // Breaks only at ordinary spaces: a link's icon slot is non-breaking and stays with the link.
+  let cur = ""; const next = (d: string) => (out.push(d.replace(/[ \t]+$/, "")), hang + sgrOpen(d));
+  for (const w of line.split(/([ \t]+)/)) { cur = vis(cur + w) > width && vis(cur.trim()) ? next(cur) + w.replace(/^[ \t]+/, "") : cur + w; for (let g = 0; vis(cur) > width && g < 200; g++) { const [h, r] = cutVis(cur, width); cur = next(h) + r; } }
   if (cur.replace(ESC_RE, "").trim()) out.push(cur);
   return out;
 };

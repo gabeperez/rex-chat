@@ -2,7 +2,7 @@ import { ByteSize, Clock, Context, Effect, Exit, FiberHandle, FileSystem, Layer,
 import { Reactivity } from "effect/reactivity/Reactivity";
 import type { SqlClient } from "effect/sql/SqlClient";
 import { SqliteClient } from "@effect/sql-sqlite-bun";
-import { emptyAgentState, kindOfProc, parseProtobuf, pbGet, prettyModel, pushMsg, stepLine, type AgentKind, type AgentState, type Msg, type Proc, type Todo, type TrailEntry } from "./parsers.ts";
+import { emptyAgentState, kindOfProc, ownTrail, parseProtobuf, pbGet, prettyModel, pushMsg, stepLine, tailTrail, type AgentKind, type AgentState, type Msg, type Proc, type Todo, type TrailEntry } from "./parsers.ts";
 import { AppConfig, orElse, ProcessInspector, type AppConfigShape, type ProcessInspectorShape } from "./platform.ts";
 import { MediaService, type MediaServiceShape } from "./assets.ts";
 
@@ -26,7 +26,6 @@ export class JsonlTailer {
 }
 
 export interface AgentSource { readonly name: string; readonly poll: Effect.Effect<AgentState>; readonly waitReady?: Effect.Effect<void>; readonly rewindTo?: (i: number) => void }
-const attachTurn = (msgs: Msg[], turn: string[], trail: TrailEntry[]) => { const l = msgs[msgs.length - 1]; if (l?.role === "agent") { l.steps = turn; l.trail = trail; } };
 const makeFinder = (find: Effect.Effect<string | null>) => Effect.gen(function* () {
   const ref = yield* Ref.make<string | null>(null), h = yield* FiberHandle.make<void>(); let last = 0;
   return {
@@ -98,7 +97,7 @@ export const makeClaudeSource = (pid: number, everMine: Set<string>, deps: { fs:
           }
         } else if (e.type === "assistant" && Array.isArray(c)) {
           for (const x of c) {
-            if (x.type === "text") { if (x.text?.trim()) trail.push({ k: "note", s: x.text.trim() }); pushMsg(msgs, everMine, "agent", x.text, at); attachTurn(msgs, turn, trail); }
+            if (x.type === "text") { if (x.text?.trim()) trail.push({ k: "note", s: x.text.trim() }); const l = pushMsg(msgs, everMine, "agent", x.text, at); if (l) { l.steps = turn; l.trail = ownTrail(trail); } }
             else if (x.type === "thinking") { if (x.thinking?.trim()) trail.push({ k: "think", s: x.thinking.trim() }); }
             else if (x.type === "tool_use") {
               steps++; const ln = stepLine(x.name, x.input), a = x.input || {}; turn.push(ln); trail.push({ k: "step", s: ln });
@@ -107,7 +106,7 @@ export const makeClaudeSource = (pid: number, everMine: Set<string>, deps: { fs:
               if (x.name === "TodoWrite" && Array.isArray(a.todos)) todos = a.todos.map((t: any, k: number) => ({ id: String(t.id ?? k + 1), text: t.content || t.subject || "", active: t.activeForm, status: t.status || "pending" }));
               else if (x.name === "TaskCreate") { todos = [...todos, { id: String(todos.length + 1), text: a.subject || a.description || "", active: a.activeForm, status: "pending" }]; taskIds.set(x.id, todos.length - 1); }
               else if (x.name === "TaskUpdate") { const t = todos.find((y) => y.id === String(a.taskId)); if (t && a.status === "deleted") todos = todos.filter((y) => y !== t); else if (t) { todos = [...todos]; Object.assign(t, a.status ? { status: a.status } : {}, a.subject ? { text: a.subject } : {}, a.activeForm ? { active: a.activeForm } : {}); } }
-              else if (x.name === "ExitPlanMode") { const plan = typeof a.plan === "string" && a.plan ? a.plan : a.planFilePath ? yield* orElse(fs.readFileString(String(a.planFilePath)), "") : ""; if (plan.trim()) { pushMsg(msgs, everMine, "agent", plan, at); attachTurn(msgs, turn, trail); } }
+              else if (x.name === "ExitPlanMode") { const plan = typeof a.plan === "string" && a.plan ? a.plan : a.planFilePath ? yield* orElse(fs.readFileString(String(a.planFilePath)), "") : ""; if (plan.trim()) { const l = pushMsg(msgs, everMine, "agent", plan, at); if (l) { l.steps = turn; l.trail = tailTrail(trail); } } }
             }
           }
         }
@@ -144,7 +143,7 @@ export const makeCodexSource = (pid: number, cwd: string, everMine: Set<string>,
         else if (e.type === "response_item" && p.type === "message") {
           const t = (p.content || []).filter((x: any) => /text/.test(x.type)).map((x: any) => x.text).join("\n");
           if (p.role === "user" && !t.trimStart().startsWith("<") && !t.startsWith("# AGENTS.md")) { pushMsg(msgs, everMine, "user", t, ts); turn = []; trail = []; }
-          else if (p.role === "assistant") { if (t.trim()) trail.push({ k: "note", s: t.trim() }); pushMsg(msgs, everMine, "agent", t, ts); attachTurn(msgs, turn, trail); }
+          else if (p.role === "assistant") { if (t.trim()) trail.push({ k: "note", s: t.trim() }); const l = pushMsg(msgs, everMine, "agent", t, ts); if (l) { l.steps = turn; l.trail = ownTrail(trail); } }
         } else if (e.type === "response_item" && p.type === "reasoning") { const t = (p.summary || []).map((x: any) => x.text || "").join("\n").trim(); if (t) trail.push({ k: "think", s: t }); }
         else if (e.type === "response_item" && /call$/.test(p.type || "")) {
           steps++; let a: any = p.arguments ?? p.input ?? {}; if (typeof a === "string") try { a = JSON.parse(a); } catch { a = { input: a }; }
@@ -191,10 +190,11 @@ export const makeAgySource = (pid: number, everMine: Set<string>, deps: { fs: Fi
           else if (r.step_type === 15) {
             const body = pbGet(b, 20), f = parseProtobuf(body instanceof Uint8Array ? body : new Uint8Array()), th = f.get(3)?.[0], t = f.get(1)?.[0];
             if (th instanceof Uint8Array && th.length) trail.push({ k: "think", s: dec.decode(th).trim() });
+            const ni = trail.length;
             if (t instanceof Uint8Array && t.length) trail.push({ k: "note", s: dec.decode(t).trim() });
             for (const c of f.get(7) || []) if (c instanceof Uint8Array) { const cf = parseProtobuf(c), n = cf.get(2)?.[0], a = cf.get(3)?.[0]; let args: Record<string, any> = {}; try { if (a instanceof Uint8Array) args = JSON.parse(dec.decode(a)); } catch {} const ln = stepLine(n instanceof Uint8Array ? dec.decode(n) : "tool", args); turn.push(ln); trail.push({ k: "step", s: ln }); steps++; }
-            if (t instanceof Uint8Array) pushMsg(msgs, everMine, "agent", dec.decode(t), at);
-            attachTurn(msgs, turn, trail);
+            const l = t instanceof Uint8Array ? pushMsg(msgs, everMine, "agent", dec.decode(t), at) : null;
+            if (l) { l.steps = turn; l.trail = ownTrail(trail.slice(0, ni + 1)); }
           }
         }
         const last = rows[rows.length - 1];

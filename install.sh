@@ -2,6 +2,7 @@
 # Install rex-chat: a chat-only view for Claude Code, Codex and Antigravity panes in Rex.
 #   ./install.sh            install the viewer, the Rex action and Ctrl+A then C
 #   ./install.sh --hooks    also add the /chat hook to Claude Code and Codex
+#   ./install.sh --update   install the newest version from GitHub (chat mode runs this daily)
 #   ./install.sh --uninstall
 set -eu
 
@@ -42,6 +43,31 @@ remove_require() {
   mv "$tmp" "$REXCONF/init.lua"
 }
 
+# Fetch a release from GitHub (the tag in $2, or the newest release) and install it. Only
+# published releases are installed, never the head of a branch. One update at a time; the
+# copy installed now stays put if anything fails.
+if [ "${1:-}" = "--update" ]; then
+  need curl
+  need tar
+  need jq
+  mkdir -p "$SHARE"
+  LOCK="$SHARE.updating"
+  if ! mkdir "$LOCK" 2>/dev/null; then
+    # A lock left by an update that died more than an hour ago doesn't count.
+    if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then rm -rf "$LOCK"; mkdir "$LOCK"; else say "An update is already running."; exit 0; fi
+  fi
+  TMP=$(mktemp -d)
+  trap 'rm -rf "$LOCK" "$TMP"' EXIT
+  TAG=${2:-}
+  [ -n "$TAG" ] || TAG=$(curl -fsSL --max-time 20 -H "User-Agent: rex-chat" "https://api.github.com/repos/gabeperez/rex-chat/releases/latest" | jq -r .tag_name)
+  case "$TAG" in v[0-9]*) ;; *) say "Couldn't find the newest release."; exit 1 ;; esac
+  case "$TAG" in *[!v0-9.]*) say "Unexpected release name: $TAG"; exit 1 ;; esac
+  curl -fsSL --max-time 120 "https://codeload.github.com/gabeperez/rex-chat/tar.gz/refs/tags/$TAG" | tar -xz -C "$TMP" --strip-components 1
+  [ -f "$TMP/install.sh" ] && [ -f "$TMP/rexchat.ts" ] || { say "The download looks incomplete."; exit 1; }
+  REXCHAT_VERSION=$TAG sh "$TMP/install.sh" --updated
+  exit 0
+fi
+
 if [ "${1:-}" = "--uninstall" ]; then
   need jq
   remove_require
@@ -60,12 +86,26 @@ need bun
 need jq
 
 mkdir -p "$SHARE" "$BIN" "$REXCONF"
-rm -rf "$SHARE/src"
-cp "$SRC/rexchat.ts" "$SRC/chat-hook.sh" "$SRC/package.json" "$SHARE/"
-if [ -f "$SRC/bun.lock" ]; then cp "$SRC/bun.lock" "$SHARE/"; fi
-cp -R "$SRC/src" "$SHARE/src"
-# Install Effect runtime and optional canvas library (without canvas, chat mode uses the text renderer).
-( cd "$SHARE" && bun install --production --silent ) || echo "note: couldn't install dependencies; check bun install in $SHARE"
+# Build the new copy beside the current one and swap it in only once its packages are in, so a
+# failed install (no network, say) leaves the working copy as it was. The viewer needs Effect;
+# the canvas library is optional (without it chat mode draws with text).
+NEW="$SHARE.new"
+rm -rf "$NEW"
+mkdir -p "$NEW"
+cp "$SRC/rexchat.ts" "$SRC/chat-hook.sh" "$SRC/package.json" "$SRC/install.sh" "$NEW/"
+if [ -f "$SRC/bun.lock" ]; then cp "$SRC/bun.lock" "$NEW/"; fi
+cp -R "$SRC/src" "$NEW/src"
+if ! ( cd "$NEW" && bun install --production --silent ); then
+  rm -rf "$NEW"
+  say "Couldn't install rex-chat's packages (bun install failed); the installed copy is unchanged."
+  exit 1
+fi
+[ -f "$SHARE/version.json" ] && cp "$SHARE/version.json" "$NEW/"
+# An update runs from the installed install.sh; renaming the folder keeps that open file intact.
+rm -rf "$SHARE.old"
+mv "$SHARE" "$SHARE.old"
+mv "$NEW" "$SHARE"
+rm -rf "$SHARE.old"
 chmod +x "$SHARE/chat-hook.sh"
 BUN=$(command -v bun)
 # The viewer runs under the agent's program name (claude, codex, agy) so Rex's
@@ -87,10 +127,24 @@ if ! grep -q 'require("chatmode")' "$REXCONF/init.lua" 2>/dev/null; then
   [ -f "$REXCONF/init.lua" ] && cp "$REXCONF/init.lua" "$REXCONF/init.lua.bak-rex-chat-$STAMP"
   printf '\n-- rex-chat: chat mode (Ctrl+A then C, or "Chat mode: toggle" in the palette)\nrequire("chatmode")\n' >> "$REXCONF/init.lua"
 fi
+# Which release this is, so chat mode can tell when a newer one is out. A copy installed from a
+# git checkout that isn't exactly a release tag is a development copy: it's never replaced on its own.
+VER=${REXCHAT_VERSION:-}
+DEV=false
+if [ -z "$VER" ] && git -C "$SRC" rev-parse HEAD >/dev/null 2>&1; then
+  VER=$(git -C "$SRC" describe --tags --exact-match 2>/dev/null || true)
+  if [ -z "$VER" ] || [ -n "$(git -C "$SRC" status --porcelain)" ]; then
+    DEV=true; VER=$(git -C "$SRC" describe --tags --abbrev=0 2>/dev/null || true)
+  fi
+fi
+jq -n --arg v "$VER" --argjson dev "$DEV" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{version: $v, dev: $dev, installed: $at}' > "$SHARE/version.json"
 rex config reload >/dev/null 2>&1 || say "  Run 'rex config reload' once the Rex server is running."
 say "Installed. In any Claude Code, Codex or Antigravity pane: Ctrl+A then C, or 'Chat mode: toggle' in the command palette."
 
-if [ "${1:-}" = "--hooks" ]; then
+if [ "${1:-}" = "--updated" ]; then
+  # Updates touch only rex-chat's own files; the agents' config is left as it is.
+  say "Updated to $VER."
+elif [ "${1:-}" = "--hooks" ]; then
   add_hook "$HOME/.claude/settings.json"
   add_hook "$HOME/.codex/hooks.json"
   mkdir -p "$HOME/.claude/commands"

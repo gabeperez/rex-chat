@@ -203,3 +203,26 @@ rex.action {
 }
 
 rex.bind("ctrl+a>c", "chat_mode")
+
+
+-- Keys of a Mac text field that Rex keeps for itself (Cmd+A selects the whole pane, say). In a
+-- chat view they go to the message field, which knows what to do with them; in any other pane
+-- the binding declines and Rex's own action runs. Cmd+V stays Rex's: its paste reaches the field.
+local function is_chat(sid, id)
+  local list = blocks(sid)
+  local me = find(list, id)
+  return me ~= nil and agent_for(list, id, me.label) ~= nil
+end
+for _, key in ipairs({
+  "cmd+a", "cmd+c", "cmd+x", "cmd+z", "cmd+shift+z", "cmd+y",
+  "cmd+b", "cmd+i", "cmd+e", "cmd+k", "cmd+shift+x", "cmd+shift+7", "cmd+shift+8",
+  "cmd+left", "cmd+right", "cmd+up", "cmd+down", "cmd+backspace", "cmd+delete",
+  "cmd+shift+left", "cmd+shift+right", "cmd+shift+up", "cmd+shift+down",
+}) do
+  rex.bind(key, function(ctx, ev)
+    if not (ctx.session_id and ctx.block_id and ev and ev.payload) then return false end
+    local ok, chat = pcall(is_chat, ctx.session_id, ctx.block_id)
+    if not (ok and chat) then return false end
+    return (pcall(call, "block.event", { session_id = ctx.session_id, block_id = ctx.block_id, event = { type = "key", payload = ev.payload } }))
+  end)
+end
