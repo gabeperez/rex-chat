@@ -2,7 +2,19 @@
   "name": "rex-chat",
   "private": true,
   "description": "Chat mode for Rex",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "build": "bun build rexchat.ts --target=bun --outfile=/tmp/rexchat.js"
+  },
   "dependencies": {
-    "@napi-rs/canvas": "^1.2.1"
+    "@effect/platform-bun": "4.2.1",
+    "@effect/sql-sqlite-bun": "4.2.1",
+    "@napi-rs/canvas": "^1.2.1",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
   }
 }
