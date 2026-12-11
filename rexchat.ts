@@ -1802,6 +1802,69 @@ const withoutPhotoPaths = (text: string): string => memoize(`np|${text}`, () =>
 // of what's laid out. Search lays out everything.
 const TAIL = 12;
 let tailN = TAIL;
+
+// Reactions and the message menu. A tap on a bubble from a touch screen (or a right-click) opens a
+// sheet above the field: reactions for the agent's messages, then Reply and Copy. A reaction shows as
+// a badge on the bubble at once; the agent hears about it as a note at the top of your next message,
+// so a heart never costs a turn. Taking it off before you send means nothing is sent.
+const REACTIONS = ["❤️", "👍", "👎", "😂", "‼️", "❓"];
+type MsgRef = { key: string; role: Role; text: string; at?: number };
+const msgKey = (m: { role: Role; text: string; at?: number }) => `${m.role}|${m.at ?? 0}|${m.text.slice(0, 80)}`;
+const REACT_FILE = TEST ? join(require("os").tmpdir(), "rexchat-test-reactions.json") : join(HOME, ".local", "state", "rex-chat", "reactions.json");
+let reactions: Record<string, string> = (() => { try { return JSON.parse(readFileSync(REACT_FILE, "utf8")) || {}; } catch { return {}; } })();
+let reactQueue: { key: string; emoji: string; excerpt: string }[] = [];
+let sheetFor: MsgRef | null = null, replyTo: MsgRef | null = null;
+let rowRef = new Map<number, MsgRef>();
+let inputChunk = 0, pressChunk = -1;
+// One line of a message, for notes and quotes.
+function excerpt(text: string, n = 70): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  return t.length > n ? t.slice(0, n - 1).trimEnd() + "…" : t;
+}
+function react(m: MsgRef, emoji: string) {
+  const had = reactions[m.key];
+  if (had === emoji) delete reactions[m.key]; else reactions[m.key] = emoji;
+  reactQueue = reactQueue.filter((r) => r.key !== m.key);
+  if (reactions[m.key]) reactQueue.push({ key: m.key, emoji, excerpt: excerpt(plainOf(m)) });
+  const keys = Object.keys(reactions);
+  if (keys.length > 400) for (const k of keys.slice(0, keys.length - 400)) delete reactions[k];
+  try { mkdirSync(dirname(REACT_FILE), { recursive: true }); writeFileSync(REACT_FILE, JSON.stringify(reactions)); } catch {}
+  sheetFor = null; lastFrame = "";
+}
+// The notes your message carries: reactions since you last wrote, and what it replies to.
+function withNotes(text: string): string {
+  if (text.startsWith("/")) return text; // a command must stay first on its line
+  const notes = reactQueue.map((r) => `[I reacted ${r.emoji} to your message: "${r.excerpt}"]`);
+  if (replyTo) notes.push(`[Replying to your message: "${excerpt(plainOf(replyTo), 160)}"]`);
+  reactQueue = []; replyTo = null;
+  return notes.length ? [...notes, text].join("\n") : text;
+}
+// The other way: a message with notes shows its reply as a quote and hides the reaction notes,
+// which already show as badges.
+const NOTE_RE = /^\[(I reacted \S+ to your message|Replying to your message): "(.*)"\]$/;
+function splitNotes(text: string): { reply: string; rest: string } {
+  const lines = text.split("\n");
+  let reply = "", k = 0;
+  for (; k < lines.length; k++) { const m = lines[k].match(NOTE_RE); if (!m) break; if (m[1].startsWith("Replying")) reply = m[2]; }
+  return k ? { reply, rest: lines.slice(k).join("\n") } : { reply: "", rest: text };
+}
+// A time under each run of bubbles: the time today, otherwise the day and time.
+function shortWhen(ms: number): string {
+  const st = dayStamp(ms);
+  return st.startsWith("Today ") ? st.slice(6) : st;
+}
+// A one-row rounded panel: the sheet's reaction strip and its buttons, and the chosen reaction.
+function pillPic(cols: number, fill: string): Pic {
+  return makePic(`pl|${cols}|${fill}|${cellW}x${cellH}`, cols * cellW, cellH, (g, W, H) => {
+    g.fillStyle = hex(fill); g.beginPath(); g.roundRect(0, 0, W, H, H / 2); g.fill();
+  });
+}
+function badgePic(): Pic {
+  return makePic(`rx|${T.chip}|${T.base}|${cellW}x${cellH}`, 4 * cellW, cellH, (g, W, H) => {
+    g.fillStyle = hex(T.base); g.beginPath(); g.roundRect(0, 0, W, H, H / 2); g.fill();
+    g.fillStyle = hex(T.chip); g.beginPath(); g.roundRect(1.5, 1.5, W - 3, H - 3, (H - 3) / 2); g.fill();
+  });
+}
 function drawThreadGfx(W: number, H: number): string {
   const plain = chatStyle === "plain";
   // The plain look keeps lines to a readable 110 columns, centred.
@@ -1851,6 +1914,7 @@ function drawThreadGfx(W: number, H: number): string {
       body.push(" ".repeat(col + padX) + sty + t + " ".repeat(Math.max(0, textCols - vis(l))) + C.reset);
     }
     capOpen = true;
+    return { col, cols: b.cols };
   };
   const close = () => { if (capOpen) { body.push(""); capOpen = false; } }; // the last bubble's lower half-row
   // Plain look: your text right-aligned on a tinted block, the agent's indented under its name.
@@ -1889,16 +1953,17 @@ function drawThreadGfx(W: number, H: number): string {
     for (let k = 0; k < box.rows; k++) body.push("");
     lastPhotos = imgs;
   };
-  const pushSteps = (m: Item) => {
+  const pushSteps = (m: Item, when = "") => {
     if (!m.steps?.length) return;
     const key = `${m.at}|${m.steps[0]}`;
     const open = expandedSteps.has(key);
-    const lab = `${stepSummary(m.steps)} · ${open ? "hide" : "show"}`;
+    const lab = `${when ? when + " · " : ""}${stepSummary(m.steps)} · ${open ? "hide" : "show"}`;
     lineActs.push({ line: body.length, c0: 2, c1: 2 + vis(lab), fn: () => { open ? expandedSteps.delete(key) : expandedSteps.add(key); } });
     body.push("  " + fg(T.sub) + clip(lab, inner - 4) + C.reset);
     if (open) for (const st of m.steps) body.push("    " + fg(T.sub) + clip(st, inner - 6) + C.reset);
   };
   const lineMsg: string[] = [];
+  const lineRef: MsgRef[] = [];
   const T0 = performance.now();
   if (searchMode) tailN = Number.MAX_SAFE_INTEGER; // and stays laid out after, until you're back at the bottom
   const first = Math.max(0, items.length - tailN);
@@ -1907,7 +1972,10 @@ function drawThreadGfx(W: number, H: number): string {
     if (i < first) return;
     if (m.role === "event") { close(); body.push("", fg(T.sub) + center(`── ${m.text} ──`, inner) + C.reset, ""); return; }
     const from = body.length;
-    try { renderItem(m, i); } finally { const t = plainOf(m); for (let k = from; k < body.length; k++) lineMsg[k] = t; }
+    try { renderItem(m, i); } finally {
+      const t = plainOf(m), ref = m.live ? null : { key: msgKey(m), role: m.role, text: m.text, at: m.at };
+      for (let k = from; k < body.length; k++) { lineMsg[k] = t; if (ref) lineRef[k] = ref; }
+    }
   });
   close();
   if (!welcomed) body.push(...welcomeCard(inner));
@@ -1923,9 +1991,12 @@ function drawThreadGfx(W: number, H: number): string {
         body.push(" ".repeat(Math.max(0, inner - vis(lab))) + lab);
         if (imgs.length) pushPhotos(imgs);
         if (rest.length) body.push(fg(T.sub) + rightAlign(`▸ ${clip(attachLabel(rest), inner - 4)} `, inner) + C.reset);
-        pushPlain(userLines(text, Math.max(16, Math.floor(inner * 0.8)) - 2), "right");
+        const nt = splitNotes(text);
+        if (nt.reply) body.push(fg(T.sub) + rightAlign(`↩ “${clip(nt.reply, inner - 8)}” `, inner) + C.reset);
+        pushPlain(userLines(nt.rest, Math.max(16, Math.floor(inner * 0.8)) - 2), "right");
       } else {
-        body.push(label(state.agent, T.orange, m.at, m.live && state.working ? "working" : m.live ? "stopped" : ""));
+        const rxp = reactions[msgKey(m)];
+        body.push(label(state.agent, T.orange, m.at, m.live && state.working ? "working" : m.live ? "stopped" : "") + (rxp ? "  " + rxp : ""));
         if (showThinking && m.trail?.length) {
           // Everything but the final reply; a turn in progress shows all of it.
           const wl = workLines(m.trail, m.live ? -1 : m.trail.map((e) => e.k).lastIndexOf("note"), inner - 4);
@@ -1940,7 +2011,7 @@ function drawThreadGfx(W: number, H: number): string {
       }
       return;
     }
-    if (m.at && (!prevAt || m.at - prevAt > 15 * 60 * 1000)) {
+    if (m.at && (!prevAt || m.at - prevAt > 60 * 60 * 1000 || new Date(m.at).toDateString() !== new Date(prevAt).toDateString())) {
       // iMessage's divider: the day in bold, the time in regular weight.
       close(); const st = dayStamp(m.at), k = st.lastIndexOf(" ");
       body.push("", " ".repeat(Math.max(0, Math.floor((inner - vis(st)) / 2))) + fg(T.sub) + C.bold + st.slice(0, k) + "\x1b[22m" + st.slice(k) + C.reset);
@@ -1954,16 +2025,19 @@ function drawThreadGfx(W: number, H: number): string {
       const rest = files.filter((f) => !imgs.some((g) => g.src === f.path));
       if (imgs.length) { close(); pushPhotos(imgs); }
       if (rest.length) { pushBubble([attachLabel(rest)], "right", T.chip, T.text, false); }
-      const lines = userLines(text, maxText);
+      const nt = splitNotes(text);
+      if (nt.reply) { close(); body.push("", fg(T.sub) + rightAlign(`↩ “${clip(nt.reply, maxText)}”` + " ".repeat(padX + edge), inner) + C.reset); }
+      const lines = userLines(nt.rest, maxText);
       if (lines.length) pushBubble(lines, "right", T.fill, T.onBlue, runEnd);
       if (runEnd) close();
+      const sent = m.at ? shortWhen(m.at) : "";
       if (i === lastUser) {
         const reply = items.slice(i + 1).find((x) => x.role === "agent");
         const receipt = m.pending ? (state.working ? "Queued" : "Sending…") : state.working || reply ? "Read" : "Delivered";
         // "Read 20:01" like iMessage: the word in bold, then when the agent picked it up.
         const when = receipt === "Read" && reply?.at ? " " + readWhen(reply.at) : "";
-        close(); body.push(fg(T.sub) + rightAlign(C.bold + receipt + "\x1b[22m" + when + " ".repeat(padX + edge), inner) + C.reset);
-      }
+        close(); body.push(fg(T.sub) + rightAlign((sent && !m.pending && receipt !== "Read" ? sent + " · " : "") + C.bold + receipt + "\x1b[22m" + when + " ".repeat(padX + edge), inner) + C.reset);
+      } else if (runEnd && sent) body.push(fg(T.sub) + rightAlign(sent + " ".repeat(padX + edge), inner) + C.reset);
     } else {
       if (showThinking && m.trail?.length) {
         close();
@@ -1972,10 +2046,23 @@ function drawThreadGfx(W: number, H: number): string {
         if (m.live) return;
       }
       const shown = agentPhotos(m.text);
-      pushBubble(agentLines(shown.length ? withoutPhotoPaths(m.text) : m.text, maxText), "left", T.gray, T.text, runEnd && !shown.length);
+      const rx = reactions[msgKey(m)];
+      if (rx) close(); // the badge sits on the bubble's top edge, so that row can't be shared
+      const top = body.length;
+      const bb = pushBubble(agentLines(shown.length ? withoutPhotoPaths(m.text) : m.text, maxText), "left", T.gray, T.text, runEnd && !shown.length);
+      if (rx) {
+        // On the top right corner, like a tapback: the emoji is text, the round chip behind it a picture.
+        const ec = bb.col + bb.cols - 2;
+        body[top] = " ".repeat(ec) + rx;
+        layers.push({ line: top, rows: 1, col: ec - 1, cols: 4, pc: badgePic(), z: -1 });
+      }
       if (shown.length) { close(); pushPhotos(shown, "left"); }
-      if (runEnd) close();
-      if (runEnd && !showThinking && m.steps?.length) pushSteps(m);
+      if (runEnd) {
+        close();
+        const when = m.at ? shortWhen(m.at) : "";
+        if (!showThinking && m.steps?.length) pushSteps(m, when);
+        else if (when) body.push("  " + fg(T.sub) + when + C.reset);
+      }
     }
   }
   if (prompt) {
@@ -2058,6 +2145,21 @@ function drawThreadGfx(W: number, H: number): string {
   if (others.length) {
     const chips = others.map((f) => `${bg(T.chip)}${fg(T.text)} ${ICONS[f.kind]} ${f.name}${f.bytes !== undefined ? ` · ${fmtBytes(f.bytes)}` : ""} ${C.reset}`).join(" ");
     chipRows.push(" ".repeat(ind) + clip(chips, inner - 16) + (trayImgs.length ? "" : "  " + fg(T.sub) + "⌫ removes" + C.reset));
+  }
+  // The reaction sheet for a tapped message, or the reply you're writing.
+  let sheetTop = -1, replyRow = -1;
+  if (sheetFor) {
+    sheetTop = chipRows.length;
+    chipRows.push("", "  " + fg(T.sub) + "“" + clip(excerpt(plainOf(sheetFor), inner), inner - 8) + "”" + C.reset);
+    if (sheetFor.role === "agent") {
+      const cur = reactions[sheetFor.key];
+      chipRows.push("  " + REACTIONS.map((e) => " " + e + " ").join("  "));
+    } else chipRows.push("");
+    chipRows.push("");
+    chipRows.push("  " + fg(T.blue) + " Reply " + C.reset + "   " + fg(T.blue) + " Copy " + C.reset + "   " + fg(T.text) + " Cancel " + C.reset);
+  } else if (replyTo) {
+    replyRow = chipRows.length;
+    chipRows.push("  " + fg(T.sub) + "↩ Replying to “" + clip(excerpt(plainOf(replyTo), inner), inner - 26) + "”  " + C.reset + fg(T.blue) + "✕" + C.reset);
   }
   // Slash-command menu above the field.
   const menu = slashMatches();
@@ -2165,8 +2267,8 @@ function drawThreadGfx(W: number, H: number): string {
   hits = []; stackHits = [];
   // Pictures behind the text.
   const firstRow = top + padTop + 1; // screen row of body[start]
-  rowMsg = new Map();
-  for (let k = start; k < end; k++) if (lineMsg[k]) rowMsg.set(firstRow + (k - start), lineMsg[k]);
+  rowMsg = new Map(); rowRef = new Map();
+  for (let k = start; k < end; k++) { if (lineMsg[k]) rowMsg.set(firstRow + (k - start), lineMsg[k]); if (lineRef[k]) rowRef.set(firstRow + (k - start), lineRef[k]); }
   rowActs = [];
   for (const a of lineActs) if (a.line >= start && a.line < end) rowActs.push({ row: firstRow + (a.line - start), c0: margin + 1 + a.c0, c1: margin + 1 + a.c1, fn: a.fn });
   const chipRow = (k: number) => top + avail + k + 1;
@@ -2175,6 +2277,15 @@ function drawThreadGfx(W: number, H: number): string {
     const row = infoRow === -2 ? rows.length : chipRow(infoRow);
     rowActs.push({ row, c0: margin + 2, c1: margin + 3 + infoCols, fn: () => { cycleMode(); } });
   }
+  if (sheetTop >= 0 && sheetFor) {
+    const m = sheetFor;
+    if (m.role === "agent") REACTIONS.forEach((e, k) => rowActs.push({ row: chipRow(sheetTop + 2), c0: margin + 2 + k * 6, c1: margin + 6 + k * 6, sheet: true, fn: () => react(m, e) }));
+    const r3 = chipRow(sheetTop + 4);
+    rowActs.push({ row: r3, c0: margin + 2, c1: margin + 9, sheet: true, fn: () => { replyTo = m; sheetFor = null; } });
+    rowActs.push({ row: r3, c0: margin + 11, c1: margin + 17, sheet: true, fn: () => { copyText(plainOf(m)); sheetFor = null; } });
+    rowActs.push({ row: r3, c0: margin + 19, c1: margin + 28, sheet: true, fn: () => { sheetFor = null; } });
+  }
+  if (replyRow >= 0) rowActs.push({ row: chipRow(replyRow), c0: margin + 1, c1: margin + inner, fn: () => { replyTo = null; } });
   const menuRow0 = rows.length - barRows - chipRows.length + 1 + menuTop;
   menu.forEach((c, k) => rowActs.push({ row: menuRow0 + k, c0: margin + 1, c1: margin + inner, fn: () => { input = c.name + " "; menuSel = 0; } }));
   // Send / stop button at the right end of the field's last text row.
@@ -2226,6 +2337,15 @@ function drawThreadGfx(W: number, H: number): string {
   out += linkIcons();
   const barTop = rows.length - barRows + 1;
   if (!plain) out += putPic(composePic(inner, barRows, mode), barTop, margin + 1, inner, barRows, 0, barRows, -2);
+  if (sheetTop >= 0 && sheetFor) {
+    const c0 = margin + 2;
+    if (sheetFor.role === "agent") {
+      out += putPic(pillPic(36, T.chip), chipRow(sheetTop + 2), c0, 36, 1, 0, 1, -2);
+      const k = REACTIONS.indexOf(reactions[sheetFor.key] ?? "");
+      if (k >= 0) out += putPic(pillPic(4, T.fill), chipRow(sheetTop + 2), c0 + 1 + k * 6, 4, 1, 0, 1, -1);
+    }
+    out += putPic(pillPic(28, T.chip), chipRow(sheetTop + 4), c0, 28, 1, 0, 1, -2);
+  }
   if (trayImgs.length) {
     const trayTop = rows.length - barRows - chipRows.length + 2, c0 = margin + 1 + ind;
     const cols = trayImgs.length * (tileCols + 1);
@@ -2487,6 +2607,7 @@ function send(text: string, submit = "enter") {
   const sty = text.trim().match(/^\/(plain|imessage)$/);
   if (!attached.length && sty) { setStyle(sty[1] as any); flash = sty[1] === "plain" ? "Plain look" : "iMessage look"; flashUntil = Date.now() + 2500; return; }
   if (!welcomed) setWelcomed(true);
+  text = withNotes(text.trim());
   // Attachments go first as escaped paths, the way a terminal drop would type them.
   const paths = attached.map((f) => (f.path || "").replace(/ /g, "\\ ")).filter(Boolean);
   let full = [...paths, text.trim()].filter(Boolean).join(" ");
@@ -2705,6 +2826,7 @@ process.stdin.resume();
 const PAGE = () => Math.max(1, (process.stdout.rows || 24) - 8);
 // Input can arrive batched (typed text plus Enter in one read), so walk it key by key.
 process.stdin.on("data", (d: Buffer) => {
+  inputChunk++; // a phone sends a tap's press and release together; a mouse sends them apart
   lastInputAt = Date.now();
   let s = d.toString("utf8");
   // With the kitty keyboard protocol on, some keys arrive as CSI <code>;<mods> u. Turn them back
@@ -2721,6 +2843,8 @@ process.stdin.on("data", (d: Buffer) => {
   });
   const escape = () => {
     if (preview) { preview = null; return true; }
+    if (sheetFor) { sheetFor = null; return true; }
+    if (replyTo) { replyTo = null; return true; }
     if (searchMode) { searchMode = false; search.q = ""; return true; }
     if (/^\/\S*$/.test(input)) { input = ""; return true; }
     return false;
@@ -2842,7 +2966,7 @@ function swipePage(fwd: boolean, vertical: boolean) {
   preview.idx = (preview.idx + (fwd ? 1 : n - 1)) % n;
 }
 let rowMsg = new Map<number, string>();
-let rowActs: { row: number; c0: number; c1: number; fn: () => void }[] = [];
+let rowActs: { row: number; c0: number; c1: number; fn: () => void; sheet?: boolean }[] = [];
 const expandedSteps = new Set<string>();
 let threadRows: [number, number] = [0, 0];
 
@@ -3287,11 +3411,14 @@ function openLink(url: string) {
 }
 let fieldDrag = false;
 function onMouse(b: number, x: number, y: number, press: boolean) {
+  let tapRef: MsgRef | null = null;
+  // Right-click on a message opens its sheet, the Mac's way to the same menu.
+  if (b === 2 && press && !preview && rowRef.has(y)) { sheetFor = rowRef.get(y)!; lastFrame = ""; return; }
   // Left button: press starts a possible selection, motion extends it, release copies or clicks.
   if (!preview && (b === 0 || b === 32)) {
     if (b === 0 && press) {
       if (clickField(x, y, false)) { fieldDrag = true; draw(); return; }
-      drag = { x, y, moved: false }; if (sel) { sel = null; lastFrame = ""; } return;
+      drag = { x, y, moved: false }; pressChunk = inputChunk; if (sel) { sel = null; lastFrame = ""; } return;
     }
     if (fieldDrag) { if (b === 32) { const a = anchor ?? cur; if (clickField(x, y, false)) { anchor = a === cur ? null : a; draw(); } } else fieldDrag = false; return; }
     if (b === 32 && drag) { if (Math.abs(x - drag.x) >= 2 || y !== drag.y) drag.moved = true; if (drag.moved) sel = { ax: drag.x, ay: drag.y, bx: x, by: y }; return; }
@@ -3300,7 +3427,10 @@ function onMouse(b: number, x: number, y: number, press: boolean) {
       if (d?.moved && sel) { copyText(selText(sel)); return; }
       const dbl = Date.now() - lastClick.at < 450 && Math.abs(x - lastClick.x) <= 2 && y === lastClick.y;
       lastClick = { at: Date.now(), x, y };
-      if (dbl && rowMsg.has(y)) { copyText(rowMsg.get(y)!.trim()); return; }
+      // A touch screen's tap on a message opens its sheet (a phone's hold is the terminal's own
+      // text selection, and never reaches here); with a mouse, double-click copies as before.
+      if (pressChunk === inputChunk) tapRef = rowRef.get(y) ?? null;
+      else if (dbl && rowMsg.has(y)) { copyText(rowMsg.get(y)!.trim()); return; }
       press = true; // fall through to the click actions below
     }
   }
@@ -3327,10 +3457,13 @@ function onMouse(b: number, x: number, y: number, press: boolean) {
   }
   if (y === 1 && x <= 14) return quit();
   const act = rowActs.find((a) => a.row === y && x >= a.c0 && x <= a.c1);
+  // While the sheet is open, a tap anywhere else closes it.
+  if (sheetFor && !act?.sheet) { const same = tapRef?.key === sheetFor.key; sheetFor = null; lastFrame = ""; if (same || !act) return; }
   if (act) { act.fn(); lastFrame = ""; return; }
   if (clickText(x, y)) return;
   const h = hits.find((h) => y >= h.r0 && y <= h.r1 && x >= h.c0 && x <= h.c1);
-  if (h) openPhotos(h.imgs);
+  if (h) { openPhotos(h.imgs); return; }
+  if (tapRef) { sheetFor = tapRef; lastFrame = ""; }
 }
 // Photos open in the device's own viewer (Quick Look on iPhone, Preview on a Mac): rex open
 // copies the file to whichever device is showing this pane.
