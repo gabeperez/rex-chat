@@ -1,0 +1,441 @@
+// Reading each agent's own transcript: Claude Code and Codex JSONL, Antigravity's SQLite of protobuf steps.
+import { existsSync, readFileSync, readdirSync, statSync, openSync, readSync, closeSync, mkdirSync } from "fs";
+import { join } from "path";
+import { Database } from "bun:sqlite";
+import { descendants, openFiles, procStart } from "./rex.ts";
+import { HOME } from "./state.ts";
+import type { Msg, Role, State, Todo, Trail } from "./state.ts";
+
+// ---------- incremental JSONL reader ----------
+export class Jsonl {
+  off = 0; buf = ""; constructor(public path: string) {}
+  read(): any[] {
+    let size = 0;
+    try { size = statSync(this.path).size; } catch { return []; }
+    if (size < this.off) { this.off = 0; this.buf = ""; }
+    if (size === this.off) return [];
+    const fd = openSync(this.path, "r");
+    const b = Buffer.alloc(size - this.off);
+    readSync(fd, b, 0, b.length, this.off); closeSync(fd);
+    this.off = size;
+    this.buf += b.toString("utf8");
+    const lines = this.buf.split("\n"); this.buf = lines.pop() || "";
+    const out: any[] = [];
+    for (const l of lines) { if (!l.trim()) continue; try { out.push(JSON.parse(l)); } catch {} }
+    return out;
+  }
+}
+// Each piece of agent text is its own message, so several replies in one turn show as several bubbles.
+// `at` is when the message was written (ms).
+// Every message of yours ever read, rewound ones included: Claude's rewind picker still lists those.
+export const everMine = new Set<string>();
+export function pushMsg(msgs: Msg[], role: Role, text: string, at?: number): Msg | null {
+  text = text.trim(); if (!text) return null;
+  if (role === "user") everMine.add(text.replace(/\s+/g, " "));
+  const m: Msg = { role, text, parts: [text], at };
+  msgs.push(m);
+  return m;
+}
+// A reply's own work: the turn's trail since the reply before it, ending with this reply's text.
+export function ownTrail(trail: Trail): Trail {
+  const k = trail.slice(0, -1).map((e) => e.k).lastIndexOf("note");
+  return trail.slice(k + 1);
+}
+// The turn's work after its latest reply, still in progress or left without a reply.
+export function tailTrail(trail: Trail | undefined): Trail {
+  if (!trail) return [];
+  return trail.slice(trail.map((e) => e.k).lastIndexOf("note") + 1);
+}
+
+// ---------- what the agent did ----------
+export const base = (p: string) => String(p || "").split("/").filter(Boolean).pop() || String(p || "");
+export const short = (t: string, n = 60) => { t = String(t || "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
+// One plain-English line per tool call, starting with a verb the summary can count.
+export const lineCount = (t: any) => (typeof t === "string" && t ? t.split("\n").length : 0);
+export function stepLine(name: string, a: any = {}): string {
+  const n = name.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "");
+  switch (name) {
+    // Sizes as Claude Code gives them: lines added and removed.
+    case "Edit": return `Edited ${base(a.file_path)}` + (a.new_string !== undefined ? ` (+${lineCount(a.new_string)} −${lineCount(a.old_string)})` : "");
+    case "MultiEdit": { const e = Array.isArray(a.edits) ? a.edits : []; return `Edited ${base(a.file_path)}` + (e.length ? ` (+${e.reduce((n: number, x: any) => n + lineCount(x.new_string), 0)} −${e.reduce((n: number, x: any) => n + lineCount(x.old_string), 0)})` : ""); }
+    case "NotebookEdit": return `Edited ${base(a.notebook_path)}`;
+    case "Write": return `Created ${base(a.file_path)}` + (typeof a.content === "string" ? ` (+${lineCount(a.content)})` : "");
+    case "Read": return `Read ${base(a.file_path)}`;
+    case "Bash": case "shell": case "exec_command": case "local_shell":
+      // Claude Code gives each command a plain-English description; it reads better than the command.
+      if (a.description) return `Ran: ${short(a.description, 70)}`;
+      return `Ran ${short(Array.isArray(a.command) ? a.command.slice(-1)[0] : a.command || a.cmd || "")}`;
+    case "Grep": case "Glob": return `Searched ${short(a.pattern || a.query || "", 40)}`;
+    case "WebSearch": return `Searched the web for ${short(a.query || "", 40)}`;
+    case "WebFetch": try { return `Opened ${new URL(a.url).host}`; } catch { return "Opened a web page"; }
+    case "Task": case "Agent": return `Started a ${a.run_in_background ? "background " : ""}helper: ${short(a.description || a.prompt || "", 40)}`;
+    case "TodoWrite": case "TaskCreate": case "TaskUpdate": return "Updated the to-do list";
+    case "ExitPlanMode": return "Proposed a plan";
+    case "AskUserQuestion": return "Asked you a question";
+    // Antigravity's tools.
+    case "run_command": return a.toolSummary ? `Ran: ${short(a.toolSummary, 70)}` : `Ran ${short(a.CommandLine || "")}`;
+    case "read_file": case "view_file": return `Read ${base(a.Path || a.AbsolutePath || "")}`;
+    case "write_file": return `Created ${base(a.Path || "")}` + (typeof a.Content === "string" ? ` (+${lineCount(a.Content)})` : "");
+    case "edit_file": return `Edited ${base(a.Path || "")}` + (typeof a.Replacement === "string" ? ` (+${lineCount(a.Replacement)} −${lineCount(a.Target)})` : "");
+    case "search_web": return `Searched the web for ${short(a.query || "", 40)}`;
+    case "grep_search": case "find_by_name": return `Searched ${short(a.Query || a.Pattern || "", 40)}`;
+    case "call_mcp_tool": return `Used ${String(a.ToolName || "a tool").replace(/_/g, " ")}`;
+    case "apply_patch": {
+      const files = [...String(a.input || a.patch || a || "").matchAll(/\*\*\* (?:Update|Add) File: (.+)/g)].map((m) => base(m[1]));
+      return files.length ? `Edited ${files.join(", ")}` : "Edited files";
+    }
+  }
+  return name.startsWith("mcp__") ? `Used ${n.replace(/_/g, " ")}` : `Used ${name}`;
+}
+// Cached per list and length: a turn's step list only ever grows.
+export const summaries = new WeakMap<string[], [number, string]>();
+export function stepSummary(steps: string[]): string {
+  const c = summaries.get(steps);
+  if (c && c[0] === steps.length) return c[1];
+  const v = stepSummaryOf(steps); summaries.set(steps, [steps.length, v]); return v;
+}
+export function stepSummaryOf(steps: string[]): string {
+  const uniq = (v: string) => new Set(steps.filter((x) => x.startsWith(v)).map((x) => x.slice(v.length + 1).replace(/ \(\+\d+(?: −\d+)?\)$/, ""))).size;
+  const count = (v: string) => steps.filter((x) => x.startsWith(v)).length;
+  const parts: string[] = [];
+  const edited = uniq("Edited") + uniq("Created");
+  if (edited) parts.push(`edited ${edited} file${edited === 1 ? "" : "s"}`);
+  const ran = count("Ran"); if (ran) parts.push(`ran ${ran} command${ran === 1 ? "" : "s"}`);
+  const read = uniq("Read"); if (read) parts.push(`read ${read} file${read === 1 ? "" : "s"}`);
+  const searched = count("Searched") + count("Opened"); if (searched) parts.push(`searched ${searched}×`);
+  const other = steps.length - count("Edited") - count("Created") - ran - count("Read") - searched;
+  if (other) parts.push(`${other} other step${other === 1 ? "" : "s"}`);
+  const t = parts.join(" · ");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+// ---------- Claude Code ----------
+// ---------- media that outlives its upload ----------
+// Rex deletes a pane's uploads when the pane closes, so photos are kept in our own cache.
+export const MEDIA = join(HOME, ".cache", "rex-chat", "media");
+// Original path -> cached copy, for photos recovered from a transcript.
+export const recovered = new Map<string, string>();
+export function keepCopy(path: string): string {
+  try {
+    const st = statSync(path);
+    const ext = (path.match(/\.[A-Za-z0-9]{1,8}$/)?.[0] || "").toLowerCase();
+    mkdirSync(MEDIA, { recursive: true });
+    const out = join(MEDIA, `${Bun.hash(path + st.size + st.mtimeMs).toString(16)}-${path.split("/").pop()!.replace(/[^\w.-]/g, "_")}`);
+    if (!existsSync(out)) require("fs").copyFileSync(path, out);
+    return ext ? out : path;
+  } catch { return path; }
+}
+export function saveB64(data: string, mediaType: string): string {
+  const ext = mediaType.includes("png") ? ".png" : mediaType.includes("gif") ? ".gif" : mediaType.includes("webp") ? ".webp" : ".jpg";
+  mkdirSync(MEDIA, { recursive: true });
+  const out = join(MEDIA, `${Bun.hash(data).toString(16)}${ext}`);
+  if (!existsSync(out)) require("fs").writeFileSync(out, Buffer.from(data, "base64"));
+  return out;
+}
+
+export class ClaudeSource {
+  name = "Claude"; file: Jsonl | null = null; sid = ""; msgs: Msg[] = []; lastPrompt: number | null = null; steps = 0;
+  reads = new Map<string, string>(); // tool_use id -> file Claude opened with Read
+  turn: string[] = []; // steps since your last message, shared by that turn's replies
+  trail: Trail = []; // this turn's narration, steps and thinking, in order
+  todos: Todo[] = []; taskIds = new Map<string, number>(); model = ""; effort = "";
+  // Thread size after each transcript entry, so a message sent after a rewind can drop what was rewound.
+  snaps = new Map<string, [number, number]>(); lastUuid = "";
+  constructor(public pid: number) {}
+  snap(): [number, number] { const l = this.msgs[this.msgs.length - 1]; return [this.msgs.length, l?.parts?.length || 0]; }
+  cut([n, parts]: [number, number]) {
+    this.msgs.length = n;
+    const l = this.msgs[n - 1];
+    if (l?.role === "agent" && l.parts && l.parts.length > parts) { l.parts.length = parts; l.text = l.parts[parts - 1] || ""; }
+    this.turn = []; this.trail = [];
+  }
+  rewindTo(i: number) { if (i >= 0 && i < this.msgs.length) { this.msgs.length = i; this.turn = []; this.trail = []; } }
+  poll(): State {
+    let meta: any = {};
+    try { meta = JSON.parse(readFileSync(join(HOME, ".claude/sessions", `${this.pid}.json`), "utf8")); } catch {}
+    if (meta.sessionId && meta.sessionId !== this.sid) {
+      this.sid = meta.sessionId; this.msgs = []; this.steps = 0; this.lastPrompt = null; this.todos = []; this.snaps.clear(); this.lastUuid = "";
+      const slug = String(meta.cwd || "").replace(/[^A-Za-z0-9]/g, "-");
+      let p = join(HOME, ".claude/projects", slug, `${this.sid}.jsonl`);
+      if (!existsSync(p)) {
+        for (const d of readdirSync(join(HOME, ".claude/projects"))) {
+          const c = join(HOME, ".claude/projects", d, `${this.sid}.jsonl`);
+          if (existsSync(c)) { p = c; break; }
+        }
+      }
+      this.file = new Jsonl(p);
+    }
+    for (const e of this.file?.read() || []) {
+      if (e.isSidechain) continue;
+      const c = e.message?.content;
+      const at = e.timestamp ? Date.parse(e.timestamp) : undefined;
+      if (this.lastUuid) this.snaps.set(this.lastUuid, this.snap());
+      // After a rewind, your next message hangs off an earlier point; what came after that point is gone.
+      if (e.type === "user" && !e.isMeta && e.parentUuid && e.parentUuid !== this.lastUuid && (typeof c === "string" || (Array.isArray(c) && !c.some((x: any) => x.type === "tool_result")))) {
+        const sn = this.snaps.get(e.parentUuid);
+        if (sn && sn[0] < this.msgs.length) {
+          if (process.env.REXCHAT_DEBUG) require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `cut ${this.msgs.length}->${sn[0]} parent=${e.parentUuid} last=${this.lastUuid} text=${String(typeof c === "string" ? c : JSON.stringify(c)).slice(0, 80)}\n`);
+          this.cut(sn);
+        }
+      }
+      if (e.uuid) this.lastUuid = e.uuid;
+      if (e.type === "system" && e.subtype === "compact_boundary") { pushMsg(this.msgs, "event", e.compactMetadata?.trigger === "manual" ? "Conversation compacted" : "Conversation compacted automatically", at); continue; }
+      if (e.type === "assistant") { if (e.message?.model && !/synthetic/.test(e.message.model)) this.model = e.message.model; if (e.effort) this.effort = e.effort; }
+      if (e.isCompactSummary || e.isVisibleInTranscriptOnly) continue; // Claude's own summary after compacting, not something you typed
+      // A message you sent while Claude was working joins the running turn as a queued_command.
+      if (e.type === "attachment" && e.attachment?.type === "queued_command" && e.attachment.origin?.kind === "human" && typeof e.attachment.prompt === "string") {
+        const qt = e.attachment.prompt.trim();
+        if (qt && !qt.startsWith("<")) { pushMsg(this.msgs, "user", qt, e.attachment.timestamp ? Date.parse(e.attachment.timestamp) : at); this.turn = []; this.trail = []; }
+        continue;
+      }
+      if (e.type === "user" && !e.isMeta) {
+        if (typeof c === "string") {
+          const cmd = c.match(/<command-name>([^<]+)<\/command-name>/);
+          if (cmd) { pushMsg(this.msgs, "user", cmd[1], at); this.mark(e); }
+          else if (!c.startsWith("<")) { pushMsg(this.msgs, "user", c, at); this.mark(e); }
+        } else if (Array.isArray(c)) {
+          // Photos Claude opened: their data is in the tool result, so a deleted upload can be rebuilt.
+          // A new task's number comes back in its tool result ("Task #3 created").
+          for (const x of c) if (x.type === "tool_result" && this.taskIds.has(x.tool_use_id)) {
+            const txt = typeof x.content === "string" ? x.content : Array.isArray(x.content) ? x.content.map((y: any) => y.text || "").join(" ") : "";
+            const t = this.todos[this.taskIds.get(x.tool_use_id)!], m = txt.match(/#(\d+)/);
+            if (t && m) t.id = m[1];
+          }
+          for (const x of c) if (x.type === "tool_result" && Array.isArray(x.content)) {
+            const path = this.reads.get(x.tool_use_id);
+            const img = x.content.find((y: any) => y.type === "image" && y.source?.data);
+            if (path && img && !recovered.has(path)) recovered.set(path, saveB64(img.source.data, img.source.media_type || ""));
+          }
+          if (c.some((x: any) => x.type === "text")) {
+            let t = c.filter((x: any) => x.type === "text").map((x: any) => x.text).join("\n");
+            // Images pasted straight into Claude arrive as data; save them and point the
+            // "[Image #N]" markers at the saved files so they render as photos.
+            const pasted = c.filter((x: any) => x.type === "image" && x.source?.data).map((x: any) => saveB64(x.source.data, x.source.media_type || ""));
+            if (pasted.length) {
+              let k = 0;
+              t = t.replace(/\[Image #\d+\]/g, (m) => (k < pasted.length ? pasted[k++] + " " : m));
+              if (k < pasted.length) t = pasted.slice(k).join(" ") + " " + t;
+            }
+            if (!t.startsWith("<")) { pushMsg(this.msgs, "user", t, at); this.mark(e); }
+          }
+        }
+      } else if (e.type === "assistant" && Array.isArray(c)) {
+        for (const x of c) {
+          if (x.type === "text") { if (x.text?.trim()) this.trail.push({ k: "note", s: x.text.trim() }); const l = pushMsg(this.msgs, "agent", x.text, at); if (l) { l.steps = this.turn; l.trail = ownTrail(this.trail); } }
+          else if (x.type === "thinking") { if (x.thinking?.trim()) this.trail.push({ k: "think", s: x.thinking.trim() }); }
+          else if (x.type === "tool_use") { this.steps++; this.turn.push(stepLine(x.name, x.input)); this.trail.push({ k: "step", s: this.turn[this.turn.length - 1] }); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent" && !l.steps) l.steps = this.turn; if (x.name === "Read" && x.input?.file_path) this.reads.set(x.id, x.input.file_path); this.tool(x, at); }
+        }
+      }
+    }
+    const st = String(meta.status || "");
+    const working = st === "busy";
+    // Other statuses (e.g. a background shell) aren't problems; only surface waiting-for-you states.
+    const note = /wait|permission|input|approv/i.test(st) ? "Waiting for you · Esc to answer in the terminal" : "";
+    return { agent: this.name, msgs: this.msgs, working, since: this.lastPrompt, steps: this.steps, note, trail: this.trail, todos: this.todos, model: prettyModel(this.model), effort: this.effort };
+  }
+  tool(x: any, at?: number) {
+    const a = x.input || {};
+    if (x.name === "TodoWrite" && Array.isArray(a.todos)) this.todos = a.todos.map((t: any, k: number) => ({ id: String(t.id ?? k + 1), text: t.content || t.subject || "", active: t.activeForm, status: t.status || "pending" }));
+    else if (x.name === "TaskCreate") { this.todos = [...this.todos, { id: String(this.todos.length + 1), text: a.subject || a.description || "", active: a.activeForm, status: "pending" }]; this.taskIds.set(x.id, this.todos.length - 1); }
+    else if (x.name === "TaskUpdate") {
+      const t = this.todos.find((t) => t.id === String(a.taskId));
+      if (t && a.status === "deleted") this.todos = this.todos.filter((y) => y !== t);
+      else if (t) { this.todos = [...this.todos]; Object.assign(t, a.status ? { status: a.status } : {}, a.subject ? { text: a.subject } : {}, a.activeForm ? { active: a.activeForm } : {}); }
+    } else if (x.name === "ExitPlanMode") {
+      // The plan you're asked to approve: it lives in the tool call, not in Claude's text.
+      let plan = typeof a.plan === "string" ? a.plan : "";
+      if (!plan && a.planFilePath) try { plan = readFileSync(a.planFilePath, "utf8"); } catch {}
+      if (plan.trim()) { const l = pushMsg(this.msgs, "agent", plan, at); if (l) { l.steps = this.turn; l.trail = tailTrail(this.trail); } }
+    }
+  }
+  mark(e: any) { this.lastPrompt = e.timestamp ? Date.parse(e.timestamp) : Date.now(); this.steps = 0; this.turn = []; this.trail = []; }
+}
+
+// "claude-opus-5-5" -> "Opus 5.5"; dated ids ("…-20250514") keep only the family and major version.
+export function prettyModel(id: string): string {
+  const m = id.match(/claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-|$)/);
+  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? "." + m[3] : ""}` : id;
+}
+
+// ---------- Codex ----------
+export class CodexSource {
+  name = "Codex"; file: Jsonl | null = null; msgs: Msg[] = []; working = false; since: number | null = null; steps = 0; lastFind = 0; turn: string[] = []; trail: Trail = [];
+  constructor(public pid: number, public cwd: string) {}
+  finding = false; found: string | null = null;
+  async find(): Promise<string | null> {
+    const open = await openFiles(await descendants(this.pid), /\.codex\/sessions\/.*rollout-.*\.jsonl$/);
+    if (open.length) return open[0];
+    // Fallback: newest rollout from today/yesterday whose cwd matches.
+    const files: { p: string; m: number }[] = [];
+    const walk = (d: string, depth: number) => {
+      let ents: string[] = []; try { ents = readdirSync(d); } catch { return; }
+      for (const n of ents) {
+        const p = join(d, n);
+        if (depth < 3) walk(p, depth + 1);
+        else if (n.endsWith(".jsonl")) try { files.push({ p, m: statSync(p).mtimeMs }); } catch {}
+      }
+    };
+    walk(join(HOME, ".codex/sessions"), 0);
+    files.sort((a, b) => b.m - a.m);
+    // Only transcripts touched since this Codex started; a fresh session has none yet.
+    const started = await procStart(this.pid);
+    for (const f of files.slice(0, 20)) {
+      if (f.m < started - 2000) continue;
+      try {
+        const fd = openSync(f.p, "r"), b = Buffer.alloc(65536), n = readSync(fd, b, 0, b.length, 0); closeSync(fd);
+        const first = b.subarray(0, n).toString("utf8").split("\n", 1)[0];
+        if (JSON.parse(first)?.payload?.cwd === this.cwd) return f.p;
+      } catch {}
+    }
+    return null;
+  }
+  poll(): State {
+    // Finding the session file (lsof) takes ~0.6 s, so it runs in the background.
+    if (!this.finding && (!this.file || Date.now() - this.lastFind > 5000)) {
+      this.lastFind = Date.now(); this.finding = true;
+      this.find().then((f) => { this.found = f; }).catch(() => {}).finally(() => { this.finding = false; });
+    }
+    {
+      const p = this.found;
+      if (p && p !== this.file?.path) { this.file = new Jsonl(p); this.msgs = []; this.steps = 0; this.working = false; }
+    }
+    for (const e of this.file?.read() || []) {
+      const p = e.payload || {};
+      const ts = e.timestamp ? Date.parse(e.timestamp) : Date.now();
+      if (e.type === "event_msg" && p.type === "task_started") { this.working = true; this.since = ts; this.steps = 0; }
+      else if (e.type === "event_msg" && (p.type === "task_complete" || p.type === "turn_aborted")) this.working = false;
+      else if (e.type === "response_item" && p.type === "message") {
+        const t = (p.content || []).filter((x: any) => /text/.test(x.type)).map((x: any) => x.text).join("\n");
+        if (p.role === "user" && !t.trimStart().startsWith("<") && !t.startsWith("# AGENTS.md")) { pushMsg(this.msgs, "user", t, ts); this.turn = []; this.trail = []; }
+        else if (p.role === "assistant") { if (t.trim()) this.trail.push({ k: "note", s: t.trim() }); const l = pushMsg(this.msgs, "agent", t, ts); if (l) { l.steps = this.turn; l.trail = ownTrail(this.trail); } }
+      } else if (e.type === "response_item" && p.type === "reasoning") {
+        // Codex logs a short summary of its reasoning.
+        const t = (p.summary || []).map((x: any) => x.text || "").join("\n").trim();
+        if (t) this.trail.push({ k: "think", s: t });
+      } else if (e.type === "response_item" && /call$/.test(p.type || "")) {
+        this.steps++;
+        let a: any = p.arguments ?? p.input ?? {};
+        if (typeof a === "string") { try { a = JSON.parse(a); } catch { a = { input: a }; } }
+        this.turn.push(stepLine(p.name || "tool", a));
+        this.trail.push({ k: "step", s: this.turn[this.turn.length - 1] });
+      }
+    }
+    return { agent: this.name, msgs: this.msgs, working: this.working, since: this.since, steps: this.steps, note: this.file ? "" : "looking for the Codex transcript…", trail: this.trail };
+  }
+}
+
+// ---------- Antigravity (SQLite of protobuf steps) ----------
+export function varint(b: Uint8Array, i: number): [number, number] {
+  let r = 0, m = 1;
+  // A record cut off mid-number must end the read, not spin forever.
+  for (;;) { if (i >= b.length || m > 2 ** 63) throw new Error("bad varint"); const c = b[i++]; r += (c & 0x7f) * m; m *= 128; if (c < 0x80) return [r, i]; }
+}
+// Top-level fields of a protobuf message: field -> list of raw values.
+export function pb(b: Uint8Array): Map<number, (number | Uint8Array)[]> {
+  const out = new Map<number, (number | Uint8Array)[]>();
+  let i = 0;
+  try {
+    while (i < b.length) {
+      let k: number; [k, i] = varint(b, i);
+      const f = Math.floor(k / 8), w = k & 7;
+      let v: number | Uint8Array;
+      if (w === 0) [v, i] = varint(b, i);
+      else if (w === 1) { v = b.subarray(i, i + 8); i += 8; }
+      else if (w === 5) { v = b.subarray(i, i + 4); i += 4; }
+      else if (w === 2) { let n: number; [n, i] = varint(b, i); v = b.subarray(i, i + n); i += n; }
+      else break;
+      if (!out.has(f)) out.set(f, []);
+      out.get(f)!.push(v);
+    }
+  } catch {}
+  return out;
+}
+export function pbGet(b: Uint8Array, ...path: number[]): Uint8Array | number | undefined {
+  let cur: any = b;
+  for (const f of path) { if (!(cur instanceof Uint8Array)) return; cur = pb(cur).get(f)?.[0]; }
+  return cur;
+}
+export const dec = new TextDecoder();
+export class AgySource {
+  name = "Antigravity"; db: Database | null = null; dbPath = ""; lastFind = 0; sig = ""; cached: State | null = null;
+  constructor(public pid: number) {}
+  finding = false; found: string | null = null;
+  async find(): Promise<string | null> {
+    const open = await openFiles(await descendants(this.pid), /antigravity-cli\/conversations\/[^/]+\.db$/);
+    if (open.length) return open[0];
+    const dir = join(HOME, ".gemini/antigravity-cli/conversations");
+    try {
+      const fs = readdirSync(dir).filter((n) => n.endsWith(".db")).map((n) => ({ p: join(dir, n), m: statSync(join(dir, n)).mtimeMs }));
+      fs.sort((a, b) => b.m - a.m);
+      // A fresh session has no conversation yet: never fall back to an older one.
+      const started = await procStart(this.pid);
+      return fs[0] && fs[0].m >= started - 2000 ? fs[0].p : null;
+    } catch { return null; }
+  }
+  poll(): State {
+    if (!this.finding && (!this.db || Date.now() - this.lastFind > 5000)) {
+      this.lastFind = Date.now(); this.finding = true;
+      this.find().then((f) => { this.found = f; }).catch(() => {}).finally(() => { this.finding = false; });
+    }
+    {
+      const p = this.found;
+      if (p && p !== this.dbPath) {
+        try { this.db?.close(); } catch {}
+        // Read-only opens fail on these WAL databases (no -shm to map), so open read-write and only SELECT.
+        try { this.db = new Database(p, { readwrite: true }); this.dbPath = p; } catch { this.db = null; }
+      }
+    }
+    if (this.db) {
+      let sig = "";
+      try { const r: any = this.db.query("select count(*) n, max(idx) m, (select status||':'||length(step_payload) from steps order by idx desc limit 1) l from steps").get(); sig = `${this.dbPath}|${r.n}|${r.m}|${r.l}`; } catch {}
+      if (sig && sig === this.sig && this.cached) return this.cached;
+      this.sig = sig;
+    }
+    const msgs: Msg[] = []; let working = false, since: number | null = null, steps = 0;
+    let turn: string[] = [], trail: Trail = [];
+    if (this.db) {
+      let rows: any[] = [];
+      try { rows = this.db.query("select idx, step_type, status, step_payload from steps order by idx").all(); } catch {}
+      for (const r of rows) {
+        const b = new Uint8Array(r.step_payload || []);
+        const secs = pbGet(b, 5, 1, 1);
+        const at = typeof secs === "number" ? secs * 1000 : undefined;
+        if (r.step_type === 14) {
+          const t = pbGet(b, 19, 2);
+          if (t instanceof Uint8Array) pushMsg(msgs, "user", dec.decode(t), at);
+          const s = pbGet(b, 5, 1, 1);
+          since = typeof s === "number" ? s * 1000 : Date.now();
+          steps = 0; turn = []; trail = [];
+        } else if (r.step_type === 15) {
+          // A reply: its thinking (3), what it says (1) and its tool calls (7: name 2, JSON args 3).
+          const body = (pbGet(b, 20) as Uint8Array) || new Uint8Array();
+          const f = pb(body);
+          const think = f.get(3)?.[0];
+          if (think instanceof Uint8Array && think.length) trail.push({ k: "think", s: dec.decode(think).trim() });
+          const t = f.get(1)?.[0];
+          const ni = trail.length;
+          if (t instanceof Uint8Array && t.length) trail.push({ k: "note", s: dec.decode(t).trim() });
+          for (const c of f.get(7) || []) {
+            if (!(c instanceof Uint8Array)) continue;
+            const cf = pb(c), n = cf.get(2)?.[0], a = cf.get(3)?.[0];
+            let args: any = {};
+            try { if (a instanceof Uint8Array) args = JSON.parse(dec.decode(a)); } catch {}
+            const line = stepLine(n instanceof Uint8Array ? dec.decode(n) : "tool", args);
+            turn.push(line); trail.push({ k: "step", s: line });
+            steps++;
+          }
+          const l = t instanceof Uint8Array ? pushMsg(msgs, "agent", dec.decode(t), at) : null;
+          if (l) { l.steps = turn; l.trail = ownTrail(trail.slice(0, ni + 1)); }
+        }
+      }
+      const last = rows[rows.length - 1];
+      if (last) {
+        const lb = new Uint8Array(last.step_payload || []);
+        const finalReply = last.step_type === 15 && !(pb((pbGet(lb, 20) as Uint8Array) || new Uint8Array()).get(7)?.length);
+        working = !(finalReply && last.status === 3);
+      }
+    }
+    this.cached = { agent: this.name, msgs, working, since, steps, note: this.db ? "" : "looking for the Antigravity conversation…", trail };
+    return this.cached;
+  }
+}

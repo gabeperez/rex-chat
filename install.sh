@@ -87,6 +87,7 @@ need jq
 
 mkdir -p "$SHARE" "$BIN" "$REXCONF"
 cp "$SRC/rexchat.ts" "$SRC/chat-hook.sh" "$SRC/package.json" "$SHARE/"
+rm -rf "$SHARE/src" && cp -R "$SRC/src" "$SHARE/src"
 # An update runs the installed install.sh while this replaces it: rename a new copy over it, so
 # the running shell keeps reading the old file instead of the new one at the old offset.
 cp "$SRC/install.sh" "$SHARE/.install.sh.new" && mv -f "$SHARE/.install.sh.new" "$SHARE/install.sh"
