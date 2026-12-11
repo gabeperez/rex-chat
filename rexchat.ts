@@ -2044,13 +2044,20 @@ function newer(a: string, b: string): boolean {
 async function checkUpdate(now = false) {
   if (updating && now) { flash = "An update is already installing"; flashUntil = Date.now() + 3000; return; }
   if (TEST || updating || !existsSync(join(SHARE, "install.sh"))) return;
-  if (!now) try { if (Date.now() - statSync(CHECK_FILE).mtimeMs < 20 * 3600e3) return; } catch {}
+  if (!now) try {
+    if (Date.now() - statSync(CHECK_FILE).mtimeMs < 20 * 3600e3) {
+      // Checked recently: keep showing what that check found, without asking GitHub again.
+      const seen = readFileSync(CHECK_FILE, "utf8").trim(), me = installed();
+      if (/^v\d+(\.\d+)*$/.test(seen) && newer(seen, me.version)) { updateNote = `Update ${seen} available · /update`; lastFrame = ""; draw(); }
+      return;
+    }
+  } catch {}
   let tag = "";
   try {
     const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { "User-Agent": "rex-chat", Accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(8000) });
     if (r.ok) tag = String((await r.json())?.tag_name || "");
   } catch {}
-  if (!/^v?\d+(\.\d+)*$/.test(tag)) { if (now) { flash = "Couldn't reach GitHub to check for updates"; flashUntil = Date.now() + 4000; lastFrame = ""; draw(); } return; }
+  if (!/^v\d+(\.\d+)*$/.test(tag)) { if (now) { flash = "Couldn't reach GitHub to check for updates"; flashUntil = Date.now() + 4000; lastFrame = ""; draw(); } return; }
   // Only a check that got an answer waits a day; a failed one tries again next time.
   try { mkdirSync(dirname(CHECK_FILE), { recursive: true }); writeFileSync(CHECK_FILE, tag + "\n"); } catch {}
   const me = installed();
