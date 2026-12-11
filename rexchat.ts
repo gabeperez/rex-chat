@@ -2388,7 +2388,7 @@ function agentDraft(vt: string): { text: string; lines: number } {
   // A menu on screen hides the input box, and its marked option ("› 1. Review hooks") looks like it.
   const sc = plainText(vt);
   if (parsePrompt(sc) || parseArrowMenu(sc)) return { text: "", lines: 0 };
-  const rows = vt.replace(/\r/g, "").split("\n").slice(-12);
+  const rows = stripOsc(vt.replace(/\r/g, "")).split("\n").slice(-12);
   for (let i = rows.length - 1; i >= 0; i--) {
     const line = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "");
     let m = /^[❯›]\s+\d{1,2}[.)]\s/.test(plainText(line)) ? null : line.match(/^[❯›][  ](.*)$/);
@@ -2401,7 +2401,7 @@ function agentDraft(vt: string): { text: string; lines: number } {
     // Typed text may follow a bare colour reset; a suggestion starts styled (cursor block, grey).
     m[1] = m[1].replace(/^(\x1b\[0?m)+/, "");
     if (/^\x1b\[/.test(m[1]) || !m[1].trim()) return { text: "", lines: 0 };
-    const plain = (l: string) => l.replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/ /g, " ").replace(/\s+$/, "");
+    const plain = (l: string) => plainText(l).replace(/\s+$/, "");
     // The agent wraps a long line onto indented rows, as it does a real newline. A row is a wrap
     // when the next row's first word couldn't have fit after it; a word longer than a row is cut
     // mid-word with no space. Pane width comes from the input box's rule, else the longest row.
@@ -2840,7 +2840,13 @@ function dropPadding(screen: string): string {
   while (n > 0 && !plainText(rows[n - 1]).trim()) n--;
   return rows.slice(0, n).join("\n");
 }
-const plainText = (vt: string) => vt.replace(/\r/g, "").replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ");
+// Screen text from a vt capture: cursor steps become spaces; colours, hyperlinks (OSC 8, as on
+// Claude's "Security guide" link) and any other escape sequences go.
+function stripOsc(vt: string): string { return vt.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b[P^_X][^\x1b]*\x1b\\/g, ""); }
+function plainText(vt: string): string {
+  return stripOsc(vt.replace(/\r/g, "")).replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "")
+    .replace(/\x1b[()#%][0-9A-Za-z@]/g, "").replace(/\x1b[^\[\]]?/g, "").replace(/\u00a0/g, " ");
+}
 // The task list, above the field: one line folded (done/total and the current task), or every task.
 let tasksOpen: boolean | null = null;
 function taskRows(width: number, phone: boolean): string[] {
@@ -2859,13 +2865,13 @@ function taskRows(width: number, phone: boolean): string[] {
 // Claude's suggested next prompt: grey text in its empty input line (Tab accepts it there).
 let suggestion = "";
 function readSuggestion(vt: string): string {
-  const rows = vt.replace(/\r/g, "").split("\n").slice(-12);
+  const rows = stripOsc(vt.replace(/\r/g, "")).split("\n").slice(-12);
   for (let i = rows.length - 1; i >= 0; i--) {
     const m = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "").match(/^[❯›][\u00a0 ](.*)$/);
     if (!m) continue;
     // Typed text starts plain; a suggestion starts styled (the cursor block, then grey).
     if (!/^\x1b\[/.test(m[1].replace(/^(\x1b\[0?m)+/, ""))) return "";
-    const text = m[1].replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ").trim();
+    const text = plainText(m[1]).trim();
     // Claude's empty-field placeholder (Try "how does <filepath> work?") is an example, not a suggestion.
     return text.length > 1 && !/^Try "[^"]+"$/.test(text) ? text : "";
   }
@@ -2901,7 +2907,7 @@ function pollPrompt() {
   const pr = Bun.spawn([REX, "capture", "-b", target, "--format", "vt", "--trim"], { stdout: "pipe", stderr: "ignore" });
   new Response(pr.stdout).text().then((raw) => {
     const vt = dropPadding(raw);
-    const t = vt.replace(/\r/g, "").replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ");
+    const t = plainText(vt);
     // Codex shows a failed request ("■ …") on screen only; it never reaches the transcript.
     const err = state.agent === "Codex" ? codexError(t) : state.agent === "Antigravity" ? agyError(t) : "";
     if (err !== agentError) { agentError = err; lastFrame = ""; draw(); }
