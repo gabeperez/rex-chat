@@ -885,6 +885,10 @@ let chatStyle: "plain" | "imessage" = (() => { try { return readFileSync(STYLE_F
 function setStyle(v: "plain" | "imessage") {
   chatStyle = v;
   try { mkdirSync(join(HOME, ".config", "rex-chat"), { recursive: true }); Bun.write(STYLE_FILE, v + "\n"); } catch {}
+  // The two looks lay the screen out differently, so start from a blank screen: no old cells,
+  // no old image placements, no cached layout, and the newest messages in view.
+  memo.clear(); scroll = 0;
+  process.stdout.write(`${E}0m${E}2J\x1b_Ga=d,d=a,q=2\x1b\\`);
   lastFrame = "";
 }
 let themePref: "auto" | "light" | "dark" = (() => { try { const t = readFileSync(THEME_FILE, "utf8").trim(); return t === "light" || t === "dark" ? t : "auto"; } catch { return "auto"; } })();
