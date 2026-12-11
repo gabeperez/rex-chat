@@ -23,7 +23,7 @@ const termEvents: Stream.Stream<TermEvent> = Stream.callback((q) => Effect.gen(f
   process.stdin.on("data", onData); process.stdout.on("resize", onResize); process.stdin.resume();
   yield* Effect.addFinalizer(() => Effect.sync(() => { process.stdin.off("data", onData); process.stdout.off("resize", onResize); process.stdin.pause(); }));
 }));
-const initModel = (target: string, now: number): AppModel => ({
+export const initModel = (target: string, now: number): AppModel => ({
   target, agent: { ...emptyAgentState }, pending: [], attached: [], input: "", scroll: 0, flash: "", flashUntil: 0, tick: 0, idleSince: 0, lastInputAt: now,
   focused: true, wasWorking: false, termIsLight: false, agentTitle: "", agyModel: "", agentError: "", suggestion: "", foot: { ...emptyFoot }, prompt: null,
   promptHold: 0, cycling: false, tasksOpen: null, preview: null, search: { active: false, q: "", idx: 0, count: 0, jump: false }, menuSel: 0, histAt: -1,
@@ -247,10 +247,12 @@ export const runViewSession = (target: string) => Effect.scoped(Effect.gen(funct
         const menu = slashMatchesOf(m, catalog.getCached(m.agent.agent));
         if (ch === "\t") { if (menu.length) { m.input = menu[m.menuSel].name + " "; m.menuSel = 0; } else if (!m.input && m.suggestion && !m.agent.working) m.input = m.suggestion; return; }
         if (ch === "\x03") { if (m.input) m.input = ""; else if (m.agent.working) yield* stopAgent; else yield* setFlash("Nothing to stop · Esc leaves chat mode", 2000); return; }
-        if (ch === "\r") { if (menu.length && !menu.some((c) => c.name === m.input)) m.input = menu[m.menuSel].name; m.menuSel = 0; const t = m.input; m.input = ""; return yield* send(t); }
+        if (ch === "\r") { if (menu.length && !menu.some((c) => c.name === m.input)) m.input = menu[m.menuSel].name; m.menuSel = 0; yield* absorbPaths; const t = m.input; m.input = ""; return yield* send(t); }
         if (ch === "\x7f" || ch === "\b") { if (m.input) editKey(m, "backspace"); else m.attached.pop(); return; }
         if (ch === "\x1f") { editKey(m, "super+z"); return; } // Ctrl+_ (Ctrl+/), the shell's undo
-        if (ch >= " ") { insertText(m, ch, ch === " " ? "space" : "type"); yield* absorbPaths; if (m.input.startsWith("/") && !catalog.getCached(m.agent.agent)) yield* Effect.forkIn(catalog.load(m.agent.agent, target).pipe(Effect.tap(() => Effect.sync(() => drawSoon())), Effect.ignore), scope); return; }
+        // A typed path is taken once a space ends it; taken on its last letter, the space would be left
+        // in the field (hiding its hint), and a longer name ("a.png.bak") would lose its tail.
+        if (ch >= " ") { insertText(m, ch, ch === " " ? "space" : "type"); if (ch === " ") yield* absorbPaths; if (m.input.startsWith("/") && !catalog.getCached(m.agent.agent)) yield* Effect.forkIn(catalog.load(m.agent.agent, target).pipe(Effect.tap(() => Effect.sync(() => drawSoon())), Effect.ignore), scope); return; }
         if (ch < " " && ch !== "\t") yield* editOrForward("ctrl+" + String.fromCharCode(ch.charCodeAt(0) + 96));
       }
     }
