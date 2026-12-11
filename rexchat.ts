@@ -670,10 +670,11 @@ function wrap(line: string, width: number): string[] {
   // List items and quotes wrap under their text, not under the bullet.
   const lead = line.replace(ESC_RE, "").match(/^(\s*(?:[•◦☐☑▎] |\d+\. ))/);
   const hang = lead ? " ".repeat(vis(lead[1])) : "";
-  const words = line.split(/(\s+)/); const out: string[] = []; let cur = "";
-  const next = (done: string) => { out.push(done.trimEnd()); return hang + sgrOpen(done); };
+  // Breaks only at ordinary spaces: a link's icon slot is non-breaking and stays with the link.
+  const words = line.split(/([ \t]+)/); const out: string[] = []; let cur = "";
+  const next = (done: string) => { out.push(done.replace(/[ \t]+$/, "")); return hang + sgrOpen(done); };
   for (const w of words) {
-    if (vis(cur + w) > width && vis(cur.trim())) { cur = next(cur) + w.trimStart(); }
+    if (vis(cur + w) > width && vis(cur.trim())) { cur = next(cur) + w.replace(/^[ \t]+/, ""); }
     else cur += w;
     // A word longer than the line (a path, a URL) breaks at the width, counting only visible characters.
     for (let g = 0; vis(cur) > width && g < 200; g++) { const [head, rest] = cutVis(cur, width); cur = next(head) + rest; }
@@ -1319,9 +1320,11 @@ function linkColour(c: string | null): string {
   return rgb(Math.round(r), Math.round(g), Math.round(b));
 }
 // A link as text: two spaces for the icon when there is one, then the text in its colour.
+// The spaces are non-breaking so wrapping never leaves the slot on the line above and the
+// link at the start of the next, where the icon would land in the bubble's edge.
 function linkText(text: string, url: string): string {
   const f = fav(url);
-  const slot = f?.img && graphics() ? "  " : "";
+  const slot = f?.img && graphics() ? "\u00a0\u00a0" : "";
   return `${slot}\x1b[4m${fg(linkColour(f?.rgb ?? null))}${text}\x1b[24m${fg(T.text)}`;
 }
 function favPic(h: string, f: Fav): Pic {
@@ -1342,7 +1345,7 @@ function linkIcons(): string {
     const row = cells.map((c) => (c === "" ? "\u0001" : c)).join("");
     const place = (i: number, url: string) => {
       const f = fav(url);
-      if (!f?.img || i < 2 || row[i - 1] !== " " || row[i - 2] !== " ") return;
+      if (!f?.img || i < 2 || row[i - 1] !== "\u00a0" || row[i - 2] !== "\u00a0") return;
       out += putPic(favPic(hostOf(url), f), ri + 1, i - 1, 2, 1, 0, 1, 0);
     };
     for (const [text, url] of links) { let i = row.indexOf(text); while (i >= 0) { place(i, url); i = row.indexOf(text, i + 1); } }
@@ -2974,6 +2977,7 @@ function selectionOverlay(): string {
   return out + searchOverlay() + `${E}?25l`;
 }
 function copyText(t: string) {
+  t = t.replace(/\u00a0/g, " "); // link icon slots
   if (!t) return;
   // OSC 52 reaches the clipboard of whichever device is showing the pane (phone included);
   // pbcopy covers the Mac in case the terminal ignores OSC 52.
