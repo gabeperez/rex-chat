@@ -19,7 +19,7 @@ The bar: the rewrite goes in only if it is as good or better everywhere that mat
 | Speed | Worse. Opening a chat takes about 80 ms longer (fixed builds: 562 vs 483 ms on a big session, 370 vs 291 ms on a small one). Keypress to screen is the same (46 vs 48 ms) |
 | Resources | Worse. About twice the memory (small session 116 vs 50 MB) and 2 to 3 times the idle CPU. Install is 126 vs 29 MB |
 | Code quality | Better. Typechecked, 45 unit tests (main has none), split into modules, a staged install that keeps the old copy if packages fail |
-| Bugs | Testing found 10. Five were PR #7 only (3, 5, 7, 8, 10), all regressions from main. Five affected main too, counting bug 9, which our own fixes caused and which was fixed before release. All 10 are fixed on local branches |
+| Bugs | Testing found 10. Five were PR #7 only (3, 5, 7, 8, 10), all regressions from main. Five affected main too, counting bug 9, which the fixes themselves caused and which was fixed before release. All 10 are fixed on local branches |
 
 **Recommendation**
 1. Ship main's fixes now (`fix/eval-main`: bugs 1, 2, 4, 6, 9). **Done: merged as #8.** They are real bugs users can hit today, such as Claude and Codex trust menus not showing and long drafts being split.
