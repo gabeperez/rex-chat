@@ -2385,10 +2385,13 @@ function quit() {
 // Read what's typed in the agent's input line (Claude "❯", Codex "›", Antigravity ">"). Text that arrives already
 // styled is the agent's grey suggestion, not something you typed.
 function agentDraft(vt: string): { text: string; lines: number } {
+  // A menu on screen hides the input box, and its marked option ("› 1. Review hooks") looks like it.
+  const sc = plainText(vt);
+  if (parsePrompt(sc) || parseArrowMenu(sc)) return { text: "", lines: 0 };
   const rows = vt.replace(/\r/g, "").split("\n").slice(-12);
   for (let i = rows.length - 1; i >= 0; i--) {
     const line = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "");
-    let m = line.match(/^[❯›][  ](.*)$/);
+    let m = /^[❯›]\s+\d{1,2}[.)]\s/.test(plainText(line)) ? null : line.match(/^[❯›][  ](.*)$/);
     // Antigravity: a blue ">" then a one-cell step, between two rules. Its own transcript also
     // starts lines with ">", so only the line right under a rule counts.
     const above = (rows[i - 1] || "").replace(/\x1b\[[0-9;]*m/g, "").trim();
