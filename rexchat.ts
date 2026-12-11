@@ -2,7 +2,7 @@
 // rexchat: a chat-only view of a Claude Code, Codex or Antigravity CLI running in a Rex pane.
 // It reads the agent's own transcript, so the agent keeps running untouched underneath.
 import { Database } from "bun:sqlite";
-import { existsSync, readFileSync, readdirSync, statSync, openSync, readSync, closeSync, mkdirSync } from "fs";
+import { existsSync, readFileSync, readdirSync, statSync, openSync, readSync, closeSync, mkdirSync, watch } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 
@@ -845,8 +845,9 @@ const THEME_FILE = join(HOME, ".config", "rex-chat", "theme");
 // Thinking: show the agent's narration, steps and thinking above each reply. Off by default.
 const THINK_FILE = join(HOME, ".config", "rex-chat", "thinking");
 let showThinking = (() => { try { return readFileSync(THINK_FILE, "utf8").trim() === "on"; } catch { return false; } })();
-function setThinking(v: boolean) {
+function setThinking(v: boolean, save = true) {
   showThinking = v; lastFrame = "";
+  if (!save) return;
   flash = v ? "Thinking shown · /thinking or Ctrl+T hides it" : "Thinking hidden"; flashUntil = Date.now() + 2500;
   try { mkdirSync(join(HOME, ".config", "rex-chat"), { recursive: true }); Bun.write(THINK_FILE, (v ? "on" : "off") + "\n"); } catch {}
 }
@@ -882,9 +883,9 @@ function workLines(tr: Trail, skip: number, width: number): string[] {
 }
 const STYLE_FILE = join(HOME, ".config", "rex-chat", "style");
 let chatStyle: "plain" | "imessage" = (() => { try { return readFileSync(STYLE_FILE, "utf8").trim() === "imessage" ? "imessage" : "plain"; } catch { return "plain"; } })();
-function setStyle(v: "plain" | "imessage") {
+function setStyle(v: "plain" | "imessage", save = true) {
   chatStyle = v;
-  try { mkdirSync(join(HOME, ".config", "rex-chat"), { recursive: true }); Bun.write(STYLE_FILE, v + "\n"); } catch {}
+  if (save) try { mkdirSync(join(HOME, ".config", "rex-chat"), { recursive: true }); Bun.write(STYLE_FILE, v + "\n"); } catch {}
   // The two looks lay the screen out differently, so start from a blank screen: no old cells,
   // no old image placements, no cached layout, and the newest messages in view.
   memo.clear(); scroll = 0;
@@ -900,9 +901,9 @@ function applyTheme() {
   BASE = bg(T.base) + fg(T.text);
   lastFrame = "";
 }
-function setTheme(t: "auto" | "light" | "dark") {
+function setTheme(t: "auto" | "light" | "dark", save = true) {
   themePref = t;
-  try { mkdirSync(join(HOME, ".config", "rex-chat"), { recursive: true }); Bun.write(THEME_FILE, t + "\n"); } catch {}
+  if (save) try { mkdirSync(join(HOME, ".config", "rex-chat"), { recursive: true }); Bun.write(THEME_FILE, t + "\n"); } catch {}
   applyTheme();
 }
 const fg = (c: string) => `${E}38;2;${c}m`;
@@ -1868,8 +1869,8 @@ function drawThread(W: number, H: number): string {
   // A send is confirmed once any user message at or after it reaches the transcript.
   prunePending(msgs);
 
-  type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[] };
-  const items: Item[] = msgs.filter((m) => m !== live).map((m) => ({ role: m.role, text: m.text, at: m.at }));
+  type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[]; trail?: Trail };
+  const items: Item[] = msgs.filter((m) => m !== live).map((m) => ({ role: m.role, text: m.text, at: m.at, trail: m.trail }));
   for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
   const lastUser = items.map((m) => m.role).lastIndexOf("user");
 
@@ -1914,12 +1915,14 @@ function drawThread(W: number, H: number): string {
         body.push(fg(T.sub) + rightAlign(receipt + " ", inner) + C.reset);
       }
     } else {
+      if (showThinking && m.trail?.length) for (const l of workLines(m.trail, m.trail.map((e) => e.k).lastIndexOf("note"), inner - 4)) body.push("  " + l);
       const lines: string[] = [...memoize(`ta|${themeKey()}|${bubbleText}|${m.text}`, () => prose(m.text).flatMap((l) => wrap(l, bubbleText)))];
       while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
       body.push(...bubble(lines.length ? lines : [""], T.gray, T.text, !next || next.role !== "agent", "left", 1));
     }
   });
   if (!welcomed) body.push(...welcomeCard(inner));
+  if (showThinking && state.working && state.trail?.length) { body.push(""); for (const l of workLines(state.trail, -1, inner - 4)) body.push("  " + l); }
   if (state.working) {
     body.push("");
     const k = tick % 3;
@@ -2164,6 +2167,25 @@ function historyKey(dir: "up" | "down") {
   if (i >= mine.length) { histAt = -1; input = histText = ""; return; }
   histAt = i; input = histText = mine[i];
 }
+// Every open chat view follows the thinking, look and appearance settings, so a change made in
+// one view shows in the others at once. Watching the folder costs nothing while nothing changes.
+function syncPrefs() {
+  const read = (f: string) => { try { return readFileSync(f, "utf8").trim(); } catch { return ""; } };
+  const th = read(THINK_FILE) === "on";
+  if (th !== showThinking) setThinking(th, false);
+  const st = read(STYLE_FILE) === "imessage" ? "imessage" : "plain";
+  if (st !== chatStyle) setStyle(st, false);
+  const tp = read(THEME_FILE);
+  const want = tp === "light" || tp === "dark" ? tp : "auto";
+  if (want !== themePref) setTheme(want, false);
+  if (lastFrame === "") draw();
+}
+try {
+  const dir = join(HOME, ".config", "rex-chat");
+  mkdirSync(dir, { recursive: true });
+  let t: ReturnType<typeof setTimeout> | undefined;
+  watch(dir, () => { clearTimeout(t); t = setTimeout(syncPrefs, 80); });
+} catch {}
 process.stdin.resume();
 const PAGE = () => Math.max(1, (process.stdout.rows || 24) - 8);
 // Input can arrive batched (typed text plus Enter in one read), so walk it key by key.

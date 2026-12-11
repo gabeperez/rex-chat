@@ -82,7 +82,7 @@ The thread shows one reply per turn. Each message has its sender and time above 
 
 Photos the agent names by path in a reply show under it. Several photos show as a row of thumbnails. Tapping one opens that photo in the device's own viewer (Quick Look on iPhone, Preview on a Mac); Ctrl+O opens the built-in viewer instead, and it takes over if the device can't open them. When the agent suggests a next prompt, it shows in the empty input; Tab or a tap fills it in.
 
-Type `/thinking` or press Ctrl+T to show the agent's work above each reply: what it said between steps (●), its steps (⎿), and its thinking (✻) where the agent records it. While the agent works, the turn shows as it happens. Press it again to hide it; the choice is remembered. Claude Code keeps the text of only some thinking blocks, so some turns show none.
+Type `/thinking` or press Ctrl+T to show the agent's work above each reply: what it said between steps (●), its steps (⎿), and its thinking (✻) where the agent records it. While the agent works, the turn shows as it happens. Press it again to hide it. The choice is remembered and applies at once in every open chat view, with no reload. Claude Code keeps the text of only some thinking blocks, so some turns show none.
 
 When Codex fails a request (a model your account can't use, say), the error shows in the status line, since Codex doesn't write it to its transcript.
 
