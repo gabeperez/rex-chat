@@ -127,7 +127,11 @@ export const attachLabel = (files: readonly Attach[]) => {
 };
 
 // ---- VT screen scrapers ----
-export const plainText = (vt: string) => vt.replace(/\r/g, "").replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ");
+// Screen text from a vt capture: cursor steps become spaces; colours, hyperlinks (OSC 8, as on
+// Claude's "Security guide" link) and any other escape sequences go.
+export const stripOsc = (vt: string) => vt.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b[P^_X][^\x1b]*\x1b\\/g, "");
+export const plainText = (vt: string) => stripOsc(vt.replace(/\r/g, "")).replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "")
+  .replace(/\x1b[()#%][0-9A-Za-z@]/g, "").replace(/\x1b[^\[\]]?/g, "").replace(/\u00a0/g, " ");
 // Some screens (Codex's folder trust) draw at the top and pad the pane with rows holding one space,
 // which --trim keeps; they'd push the content out of the bottom-anchored windows the readers use.
 export const dropPadding = (screen: string) => {
@@ -154,7 +158,7 @@ export const agentDraft = (vt: string) => {
   // A menu on screen hides the input box, and its marked option ("› 1. Review hooks") looks like it.
   const sc = plainText(vt);
   if (parsePrompt(sc) || parseArrowMenu(sc)) return { text: "", lines: 0 };
-  const rows = vt.replace(/\r/g, "").split("\n").slice(-12);
+  const rows = stripOsc(vt.replace(/\r/g, "")).split("\n").slice(-12);
   for (let i = rows.length - 1; i >= 0; i--) {
     const line = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "");
     // Antigravity: typed text follows a one-cell step; its grey hint ("Accept-edits mode: …") a reset and a space.
@@ -253,7 +257,7 @@ export const readAgyFoot = (screen: string) => {
 // Claude's empty-field placeholder (Try "how does <filepath> work?") is an example, not a suggestion.
 const CLAUDE_PLACEHOLDER = /^Try "[^"]+"$/;
 export const readSuggestion = (vt: string) => {
-  for (const r of vt.replace(/\r/g, "").split("\n").slice(-12).reverse()) {
+  for (const r of stripOsc(vt.replace(/\r/g, "")).split("\n").slice(-12).reverse()) {
     const m = r.replace(/^(\x1b\[[0-9;]*m)+/, "").match(/^[❯›][\u00a0 ](.*)$/);
     if (m) return /^\x1b\[/.test(m[1].replace(/^(\x1b\[0?m)+/, "")) ? ((t) => t.length > 1 && !CLAUDE_PLACEHOLDER.test(t) ? t : "")(plainText(m[1]).trim()) : "";
   }

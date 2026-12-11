@@ -142,6 +142,20 @@ describe("screen parsers", () => {
     expect(p!.options.map((o) => o.label)).toEqual(["Trust and continue", "Back to Agent Command Center"]);
   });
 
+  test("reads Claude's trust menu from a live capture with a hyperlink in it", async () => {
+    const vt = await Bun.file(new URL("./fixtures/claude-trust.vt", import.meta.url)).text();
+    const t = plainText(dropPadding(vt));
+    expect(t).not.toContain("\x1b");
+    expect(parsePrompt(t)).toBeNull();
+    const p = parseArrowMenu(t);
+    expect(p).not.toBeNull();
+    expect(p!.question[0]).toStartWith("Quick safety check:");
+    expect(p!.cur).toBe(0);
+    expect(p!.options.map((o) => o.label)).toEqual(["No, exit", "Yes, I trust this folder"]);
+    expect(agentDraft(dropPadding(vt))).toEqual({ text: "", lines: 0 });
+    expect(plainText("a\x1b]8;id=1;https://x.test\x1b\\link\x1b]8;;\x1b\\ b\x1b]0;title\x07c\x1b(Bd\x1b=e")).toBe("alink bcde");
+  });
+
   test("parses Claude rewind picker", () => {
     const screen = [
       "Rewind",
