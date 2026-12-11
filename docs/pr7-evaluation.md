@@ -101,7 +101,10 @@ Each bug is logged here when found, fixed by a helper in a separate worktree (`f
 | 2 | Menus drawn high on screen are missed: Codex pads the pane with rows of single spaces, which pushes the menu out of the 14-line window the reader checks | both | fixed: main `f408210`, PR `19aca23`, fixture test; retest pending |
 | 3 | Closing a chat view loses the text typed in its field. main hands it back to the agent's input; PR #7 drops it (its runtime ignored the hang-up signal a closing pane sends) | PR #7 only | fixed: PR `8647a11`, 4 new tests; retest pending |
 | 5 | `rexchat dump` piped into another program is cut off at 512 bytes (output not flushed before exit). Root cause not pinned down; fixed by waiting for the write | PR #7 only | fixed: PR `30186f2`, 1 new test |
-| 6 | Drafts taken from the agent's input get real line breaks where the agent's screen wrapped them, so a long one-line message is sent split | both | sent for fixing |
+| 6 | Drafts taken from the agent's input get real line breaks where the agent's screen wrapped them, so a long one-line message is sent split | both | fixed: main `81d1a54`, PR `fedfed2`, 1 new test |
+| 7 | With a photo attached, PR #7 draws the bottom of the screen one row too low: the message field and its hints drop off screen | PR #7 only | sent for fixing |
+| 8 | PR #7 logging: crash log lines have no stack trace (`Cause([Die(Error: boom)])`), errors thrown outside its Effect code are not caught or logged, and `REXCHAT_DEBUG` writes nothing to render.log | PR #7 only | sent for fixing |
+| 9 | Codex menus (folder trust, hooks review) are also read as a draft, so the field fills with the menu text and number keys type instead of answering. Caused by the fixes for bugs 2 and 6, not in the original main | both (fix branches only) | sent for fixing |
 | 4 | Claude's empty-field example (`Try "how does <filepath> work?"`) shows as a Tab suggestion; Tab would fill the field with it | both | fixed: main `8bdddf2`, PR `7072ada`, 1 new test; retest pending |
 
 Not bugs (test artifacts): a pane running `zsh -c 'codex; …'` shows "no agent running" in both builds, because the shell stays in front.
