@@ -2407,7 +2407,7 @@ function agentDraft(vt: string): { text: string; lines: number } {
 }
 async function takeDraft() {
   if (TEST) return;
-  const d = agentDraft(await outOf([REX, "capture", "-b", target, "--format", "vt", "--trim"]));
+  const d = agentDraft(dropPadding(await outOf([REX, "capture", "-b", target, "--format", "vt", "--trim"])));
   if (!d.text || input) return;
   input = d.text; lastFrame = ""; draw();
   // A queued message brought back to edit is no longer queued.
@@ -2809,7 +2809,7 @@ async function cycleMode(want = "") {
     for (let k = 0; k < 6; k++) {
       if (!(await rexSeq([["send-key", "-b", target, "shift+tab"]]))) break;
       await Bun.sleep(300);
-      const sc = plainText(await outOf([REX, "capture", "-b", target, "--trim"]));
+      const sc = dropPadding(plainText(await outOf([REX, "capture", "-b", target, "--trim"])));
       const f = agy ? readAgyFoot(sc) : readFoot(sc);
       if (f.mode) foot = { ...foot, mode: f.mode, extras: f.extras };
       if (prompt || !want || foot.mode.startsWith(want)) break;
@@ -2817,6 +2817,14 @@ async function cycleMode(want = "") {
   } finally { cycling = false; }
   if (!prompt) { flash = foot.mode ? `Mode: ${agy ? foot.mode : modeLabel(foot.mode).replace(/^\S+ /, "")}` : "Mode changed"; flashUntil = Date.now() + 2500; }
   lastFrame = ""; draw();
+}
+// Some screens (Codex's folder trust) draw at the top and pad the pane with rows holding one space,
+// which --trim keeps; they'd push the content out of the bottom-anchored windows the readers use.
+function dropPadding(screen: string): string {
+  const rows = screen.split("\n");
+  let n = rows.length;
+  while (n > 0 && !plainText(rows[n - 1]).trim()) n--;
+  return rows.slice(0, n).join("\n");
 }
 const plainText = (vt: string) => vt.replace(/\r/g, "").replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ");
 // The task list, above the field: one line folded (done/total and the current task), or every task.
@@ -2876,7 +2884,8 @@ function pollPrompt() {
   if (capBusy || Date.now() - lastCap < (busy() ? 900 : 2500) || !target) return;
   capBusy = true; lastCap = Date.now();
   const pr = Bun.spawn([REX, "capture", "-b", target, "--format", "vt", "--trim"], { stdout: "pipe", stderr: "ignore" });
-  new Response(pr.stdout).text().then((vt) => {
+  new Response(pr.stdout).text().then((raw) => {
+    const vt = dropPadding(raw);
     const t = vt.replace(/\r/g, "").replace(/\x1b\[(\d*)C/g, (_x, n) => " ".repeat(+n || 1)).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u00a0/g, " ");
     // Codex shows a failed request ("■ …") on screen only; it never reaches the transcript.
     const err = state.agent === "Codex" ? codexError(t) : state.agent === "Antigravity" ? agyError(t) : "";
