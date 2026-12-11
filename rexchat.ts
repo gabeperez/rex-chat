@@ -2042,6 +2042,7 @@ function newer(a: string, b: string): boolean {
   return false;
 }
 async function checkUpdate(now = false) {
+  if (updating && now) { flash = "An update is already installing"; flashUntil = Date.now() + 3000; return; }
   if (TEST || updating || !existsSync(join(SHARE, "install.sh"))) return;
   if (!now) try { if (Date.now() - statSync(CHECK_FILE).mtimeMs < 20 * 3600e3) return; } catch {}
   let tag = "";

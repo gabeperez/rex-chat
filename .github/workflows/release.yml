@@ -11,6 +11,10 @@ on:
         default: patch
 permissions:
   contents: write
+# Two runs at once would pick the same version number.
+concurrency:
+  group: release
+  cancel-in-progress: false
 jobs:
   release:
     # Releases come from main only.
@@ -34,5 +38,5 @@ jobs:
             *) patch=$((patch + 1)) ;;
           esac
           next="v$major.$minor.$patch"
-          gh release create "$next" --target "$GITHUB_SHA" --title "$next" --generate-notes
+          gh release create "$next" --target main --title "$next" --generate-notes
           echo "Published $next" >> "$GITHUB_STEP_SUMMARY"

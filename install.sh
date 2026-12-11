@@ -86,7 +86,10 @@ need bun
 need jq
 
 mkdir -p "$SHARE" "$BIN" "$REXCONF"
-cp "$SRC/rexchat.ts" "$SRC/chat-hook.sh" "$SRC/package.json" "$SRC/install.sh" "$SHARE/"
+cp "$SRC/rexchat.ts" "$SRC/chat-hook.sh" "$SRC/package.json" "$SHARE/"
+# An update runs the installed install.sh while this replaces it: rename a new copy over it, so
+# the running shell keeps reading the old file instead of the new one at the old offset.
+cp "$SRC/install.sh" "$SHARE/.install.sh.new" && mv -f "$SHARE/.install.sh.new" "$SHARE/install.sh"
 # The canvas library draws the bubbles; without it chat mode falls back to plain text.
 ( cd "$SHARE" && bun install --production --silent ) || echo "note: couldn't install @napi-rs/canvas; chat mode will use the text renderer"
 chmod +x "$SHARE/chat-hook.sh"
