@@ -6,11 +6,25 @@ The bar: the rewrite goes in only if it is as good or better everywhere that mat
 - **Candidate:** branch `pr7-eval` = PR #7 + main merged in (updates, separate replies, text editor, link icons, formatting keys ported to its modules) + a staged installer swap.
 - **Baseline:** `main` at `57e90d1`.
 - **Where:** Rex on macOS, background windows only, same agent panes for both builds, run one after the other.
-- **Status:** in progress
+- **Status:** done
 
 ## Verdict
 
-_Pending._
+**Not yet.** You asked that the switch only happen if everything is as good or better. After its bugs were fixed, PR #7 matches main on what it shows and does, but it is slower and heavier, so it doesn't clear that bar today.
+
+| Area | Result |
+|---|---|
+| Accuracy | Same. 634 of 634 messages read identically from a long session; fresh Claude, Codex and Antigravity panes identical |
+| Features | Same, once fixed. Everything tested live behaves the same in both |
+| Speed | Worse. Opening a chat takes about 80 ms longer (fixed builds: 562 vs 483 ms on a big session, 370 vs 291 ms on a small one). Keypress to screen is the same (46 vs 48 ms) |
+| Resources | Worse. About twice the memory (small session 116 vs 50 MB) and 2 to 3 times the idle CPU. Install is 126 vs 29 MB |
+| Code quality | Better. Typechecked, 45 unit tests (main has none), split into modules, a staged install that keeps the old copy if packages fail |
+| Bugs | Testing found 10. Five were PR #7 only (3, 5, 7, 8, 10), all regressions from main. Five affected main too, counting bug 9, which our own fixes caused and which was fixed before release. All 10 are fixed on local branches |
+
+**Recommendation**
+1. Ship main's fixes now (`fix/eval-main`: bugs 1, 2, 4, 6, 9). They are real bugs users can hit today, such as Claude and Codex trust menus not showing and long drafts being split.
+2. Hold PR #7 until its idle cost comes down. The gap is mostly Effect's runtime: higher memory, extra CPU while idle, and slower startup. Since the project rule is "an idle view should make as few calls as possible", the idle CPU is the part to fix first. The PR #7 fixes (`fix/eval-pr7`) are ready to hand to its author.
+3. If you value the tests and structure more than the extra ~80 ms and memory, PR #7 with these fixes is safe to switch to: nothing user-visible is worse.
 
 ## 1. Build and static checks
 
@@ -62,7 +76,7 @@ Result per build: ✅ works, ⚠️ works with a problem, ❌ broken, – not te
 | Working status: elapsed, step count, latest step | ✅ | ✅ | Also shows background shells ("1 shell") |
 | Stop the agent (Ctrl+C / stop button), message back in the field | ✅ | ✅ | Claude shows Interrupted; message returns to the field |
 | Questions and permission prompts as option cards, answered from chat | ✅ | ✅ | Claude's question tool, answered with 2. Real permission prompts not reachable: this machine's settings allow the commands tried |
-| Claude folder-trust menu (bug 1) | ❌ → fixed | ❌ → fixed | Retest pending |
+| Claude folder-trust menu (bug 1) | ✅ fixed | ✅ fixed | Retested live: card shown, answering it works |
 | Codex trust menus (bug 2) | ✅ fixed | ✅ fixed | Retested live on the hooks menu: card shown, 3 answers it |
 | Antigravity trust menu | – | – | Antigravity didn't ask in a new folder this time. Antigravity itself: identical screens, draft round-trip and a sent message all work in both |
 | Drafts move into chat on open and back on leave/close (bug 3) | ⚠️ (bug 6) | ❌ → fixed (bug 3), ⚠️ (bug 6) | Both turn the agent's soft wraps into real line breaks (bug 6) |
@@ -107,16 +121,16 @@ Each bug is logged here when found, fixed by a helper in a separate worktree (`f
 
 | # | Bug | Builds | Status |
 |---|---|---|---|
-| 1 | Claude Code's "trust this folder?" menu (unnumbered, `❯` marker) never shows as a card, so a new folder can't be answered from chat | both | first fix passed its test but failed live: the real screen carries a hidden link code before the marker. Second fix sent |
-| 2 | Menus drawn high on screen are missed: Codex pads the pane with rows of single spaces, which pushes the menu out of the 14-line window the reader checks | both | fixed: main `f408210`, PR `19aca23`, fixture test; retest pending |
-| 3 | Closing a chat view loses the text typed in its field. main hands it back to the agent's input; PR #7 drops it (its runtime ignored the hang-up signal a closing pane sends) | PR #7 only | fixed: PR `8647a11`, 4 new tests; retest pending |
+| 1 | Claude Code's "trust this folder?" menu (unnumbered, `❯` marker) never shows as a card, so a new folder can't be answered from chat | both | fixed: main `27e5edd` + `c31a261`, PR `f6f6739` + `3b346b5`. The first fix missed a hidden link code in the real screen; retested live ✅ |
+| 2 | Menus drawn high on screen are missed: Codex pads the pane with rows of single spaces, which pushes the menu out of the 14-line window the reader checks | both | fixed: main `f408210`, PR `19aca23`; retested live on Codex's hooks menu ✅ |
+| 3 | Closing a chat view loses the text typed in its field. main hands it back to the agent's input; PR #7 drops it (its runtime ignored the hang-up signal a closing pane sends) | PR #7 only | fixed: PR `8647a11`, 4 new tests; retested live ✅ (draft returns to Claude and Antigravity on close) |
 | 5 | `rexchat dump` piped into another program is cut off at 512 bytes (output not flushed before exit). Root cause not pinned down; fixed by waiting for the write | PR #7 only | fixed: PR `30186f2`, 1 new test |
 | 6 | Drafts taken from the agent's input get real line breaks where the agent's screen wrapped them, so a long one-line message is sent split | both | fixed: main `81d1a54`, PR `fedfed2`, 1 new test; retested live ✅ |
 | 7 | With a photo attached, PR #7 draws the bottom of the screen one row too low: the message field and its hints drop off screen | PR #7 only | fixed: PR `8416b9b` (a typed path is attached only once a space or Enter ends it), render test; retested live ✅ |
 | 8 | PR #7 logging: crash log lines have no stack trace (`Cause([Die(Error: boom)])`), errors thrown outside its Effect code are not caught or logged, and `REXCHAT_DEBUG` writes nothing to render.log | PR #7 only | fixed: PR `8b03d35` (stack traces, catch-all handlers, render.log), tests |
 | 10 | PR #7's text renderer (for terminals without graphics) lost main's navigation bar: the "‹ Terminal" back control (clicking it leaves chat mode), the centred name with its status line, and the "Message" placeholder | PR #7 only | fixed: PR `cfe3b64`; retested live: same header. PR's bubbles are still 2 columns narrower in text mode |
 | 9 | Codex menus (folder trust, hooks review) are also read as a draft, so the field fills with the menu text and number keys type instead of answering. Caused by the fixes for bugs 2 and 6, not in the original main | both (fix branches only) | fixed: main `9317c32`, PR `c6b0caa`, tests with the real screen; retested live ✅ |
-| 4 | Claude's empty-field example (`Try "how does <filepath> work?"`) shows as a Tab suggestion; Tab would fill the field with it | both | fixed: main `8bdddf2`, PR `7072ada`, 1 new test; retest pending |
+| 4 | Claude's empty-field example (`Try "how does <filepath> work?"`) shows as a Tab suggestion; Tab would fill the field with it | both | fixed: main `8bdddf2`, PR `7072ada`, 1 new test; the speed runs no longer stall on it ✅ |
 
 Not bugs (test artifacts): a pane running `zsh -c 'codex; …'` shows "no agent running" in both builds, because the shell stays in front.
 
@@ -127,6 +141,7 @@ Not bugs (test artifacts): a pane running `zsh -c 'codex; …'` shows "no agent 
 - Bugs 1 to 3 found while answering the agents' first-run menus from chat; fixes running in parallel.
 - Section 2 (speed) filled in. Bug 4 found while timing.
 - Section 3 (accuracy) filled in; bug 5 found there.
+- Bug 1 second fix retested live ✅. Speed re-measured on the fixed builds. Verdict written.
 - Retests: bugs 6, 7, 9, 10 pass live. Bug 1 failed live again (second cause found).
 - Section 5 (logging, updates, install) filled in; bugs 8 and 10 found. Codex menu retest found bug 9 (caused by the fixes).
 - Live feature tests on a real Haiku session: sending, several replies, stop, question cards, modes, plans, rewind, editing, settings sync. Bug 6 found during rewind.
