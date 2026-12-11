@@ -114,16 +114,26 @@ class Jsonl {
     return out;
   }
 }
-// Consecutive agent text in one turn is one message; `text` is its latest segment.
-// `at` is when the message was written (ms); an agent turn takes the time of its latest segment.
+// Each piece of agent text is its own message, so several replies in one turn show as several bubbles.
+// `at` is when the message was written (ms).
 // Every message of yours ever read, rewound ones included: Claude's rewind picker still lists those.
 const everMine = new Set<string>();
-function pushMsg(msgs: Msg[], role: Role, text: string, at?: number) {
-  text = text.trim(); if (!text) return;
+function pushMsg(msgs: Msg[], role: Role, text: string, at?: number): Msg | null {
+  text = text.trim(); if (!text) return null;
   if (role === "user") everMine.add(text.replace(/\s+/g, " "));
-  const last = msgs[msgs.length - 1];
-  if (last && last.role === "agent" && role === "agent") { last.parts!.push(text); last.text = text; if (at) last.at = at; }
-  else msgs.push({ role, text, parts: [text], at });
+  const m: Msg = { role, text, parts: [text], at };
+  msgs.push(m);
+  return m;
+}
+// A reply's own work: the turn's trail since the reply before it, ending with this reply's text.
+function ownTrail(trail: Trail): Trail {
+  const k = trail.slice(0, -1).map((e) => e.k).lastIndexOf("note");
+  return trail.slice(k + 1);
+}
+// The turn's work after its latest reply, still in progress or left without a reply.
+function tailTrail(trail: Trail | undefined): Trail {
+  if (!trail) return [];
+  return trail.slice(trail.map((e) => e.k).lastIndexOf("note") + 1);
 }
 
 // ---------- what the agent did ----------
@@ -300,7 +310,7 @@ class ClaudeSource {
         }
       } else if (e.type === "assistant" && Array.isArray(c)) {
         for (const x of c) {
-          if (x.type === "text") { if (x.text?.trim()) this.trail.push({ k: "note", s: x.text.trim() }); pushMsg(this.msgs, "agent", x.text, at); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent") { l.steps = this.turn; l.trail = this.trail; } }
+          if (x.type === "text") { if (x.text?.trim()) this.trail.push({ k: "note", s: x.text.trim() }); const l = pushMsg(this.msgs, "agent", x.text, at); if (l) { l.steps = this.turn; l.trail = ownTrail(this.trail); } }
           else if (x.type === "thinking") { if (x.thinking?.trim()) this.trail.push({ k: "think", s: x.thinking.trim() }); }
           else if (x.type === "tool_use") { this.steps++; this.turn.push(stepLine(x.name, x.input)); this.trail.push({ k: "step", s: this.turn[this.turn.length - 1] }); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent" && !l.steps) l.steps = this.turn; if (x.name === "Read" && x.input?.file_path) this.reads.set(x.id, x.input.file_path); this.tool(x, at); }
         }
@@ -324,7 +334,7 @@ class ClaudeSource {
       // The plan you're asked to approve: it lives in the tool call, not in Claude's text.
       let plan = typeof a.plan === "string" ? a.plan : "";
       if (!plan && a.planFilePath) try { plan = readFileSync(a.planFilePath, "utf8"); } catch {}
-      if (plan.trim()) { pushMsg(this.msgs, "agent", plan, at); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent") { l.steps = this.turn; l.trail = this.trail; } }
+      if (plan.trim()) { const l = pushMsg(this.msgs, "agent", plan, at); if (l) { l.steps = this.turn; l.trail = tailTrail(this.trail); } }
     }
   }
   mark(e: any) { this.lastPrompt = e.timestamp ? Date.parse(e.timestamp) : Date.now(); this.steps = 0; this.turn = []; this.trail = []; }
@@ -386,7 +396,7 @@ class CodexSource {
       else if (e.type === "response_item" && p.type === "message") {
         const t = (p.content || []).filter((x: any) => /text/.test(x.type)).map((x: any) => x.text).join("\n");
         if (p.role === "user" && !t.trimStart().startsWith("<") && !t.startsWith("# AGENTS.md")) { pushMsg(this.msgs, "user", t, ts); this.turn = []; this.trail = []; }
-        else if (p.role === "assistant") { if (t.trim()) this.trail.push({ k: "note", s: t.trim() }); pushMsg(this.msgs, "agent", t, ts); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent") { l.steps = this.turn; l.trail = this.trail; } }
+        else if (p.role === "assistant") { if (t.trim()) this.trail.push({ k: "note", s: t.trim() }); const l = pushMsg(this.msgs, "agent", t, ts); if (l) { l.steps = this.turn; l.trail = ownTrail(this.trail); } }
       } else if (e.type === "response_item" && p.type === "reasoning") {
         // Codex logs a short summary of its reasoning.
         const t = (p.summary || []).map((x: any) => x.text || "").join("\n").trim();
@@ -492,6 +502,7 @@ class AgySource {
           const think = f.get(3)?.[0];
           if (think instanceof Uint8Array && think.length) trail.push({ k: "think", s: dec.decode(think).trim() });
           const t = f.get(1)?.[0];
+          const ni = trail.length;
           if (t instanceof Uint8Array && t.length) trail.push({ k: "note", s: dec.decode(t).trim() });
           for (const c of f.get(7) || []) {
             if (!(c instanceof Uint8Array)) continue;
@@ -502,9 +513,8 @@ class AgySource {
             turn.push(line); trail.push({ k: "step", s: line });
             steps++;
           }
-          if (t instanceof Uint8Array) pushMsg(msgs, "agent", dec.decode(t), at);
-          const l = msgs[msgs.length - 1];
-          if (l?.role === "agent") { l.steps = turn; l.trail = trail; }
+          const l = t instanceof Uint8Array ? pushMsg(msgs, "agent", dec.decode(t), at) : null;
+          if (l) { l.steps = turn; l.trail = ownTrail(trail.slice(0, ni + 1)); }
         }
       }
       const last = rows[rows.length - 1];
@@ -1442,12 +1452,12 @@ function drawThreadGfx(W: number, H: number): string {
   prunePending(msgs);
   type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[]; trail?: Trail; live?: boolean };
   // Claude logs a stop as a message from you; it isn't one, so it stays out of the thread.
-  const items: Item[] = msgs.filter((m) => m !== live && !(m.role === "user" && /^\[Request interrupted by user/.test(m.text.trim()))).map((m) => ({ role: m.role, text: m.text, at: m.at, steps: m.steps, trail: m.trail }));
+  const items: Item[] = msgs.filter((m) => !(m.role === "user" && /^\[Request interrupted by user/.test(m.text.trim()))).map((m) => ({ role: m.role, text: m.text, at: m.at, steps: m.steps, trail: m.trail }));
   for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
   // With thinking shown, the turn in progress appears as it happens.
   // A turn that ended without a reply (stopped, or failed like a used-up quota) still shows its steps.
   const unanswered = !state.working && state.msgs[state.msgs.length - 1]?.role === "user";
-  if (showThinking && (state.working || unanswered) && state.trail?.length) items.push({ role: "agent", text: "", trail: state.trail, live: true });
+  if (showThinking && (state.working || unanswered) && tailTrail(state.trail).length) items.push({ role: "agent", text: "", trail: tailTrail(state.trail), live: true });
   const lastUser = items.map((m) => m.role).lastIndexOf("user");
 
   const body: string[] = [];
@@ -1897,7 +1907,7 @@ function drawThread(W: number, H: number): string {
   prunePending(msgs);
 
   type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[]; trail?: Trail };
-  const items: Item[] = msgs.filter((m) => m !== live).map((m) => ({ role: m.role, text: m.text, at: m.at, trail: m.trail }));
+  const items: Item[] = msgs.map((m) => ({ role: m.role, text: m.text, at: m.at, trail: m.trail }));
   for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
   const lastUser = items.map((m) => m.role).lastIndexOf("user");
 
@@ -1949,7 +1959,7 @@ function drawThread(W: number, H: number): string {
     }
   });
   if (!welcomed) body.push(...welcomeCard(inner));
-  if (showThinking && (state.working || state.msgs[state.msgs.length - 1]?.role === "user") && state.trail?.length) { body.push(state.working ? "" : "  " + C.gray + "stopped" + C.reset); for (const l of workLines(state.trail, -1, inner - 4)) body.push("  " + l); }
+  if (showThinking && (state.working || state.msgs[state.msgs.length - 1]?.role === "user") && tailTrail(state.trail).length) { body.push(state.working ? "" : "  " + C.gray + "stopped" + C.reset); for (const l of workLines(tailTrail(state.trail), -1, inner - 4)) body.push("  " + l); }
   if (state.working) {
     body.push("");
     const k = tick % 3;

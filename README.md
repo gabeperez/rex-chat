@@ -89,7 +89,7 @@ To ship an update, run the **Release** workflow (Actions tab, or `gh workflow ru
 
 Type in the chat view and press Enter to send to the agent. PgUp and PgDn scroll.
 
-The thread shows one reply per turn. Each message has its sender and time above it: yours sit on the right, the agent's on the left. A status line above the input shows whether the agent is working, with the time elapsed, the step count and its latest step. Photos you attach show as thumbnails above the input before you send and as cards in the thread after. Click one to open it in the device's own viewer. Other files show as one line, such as `▸ 📄 1 file · 1.4 MB`.
+The thread shows each reply the agent writes as its own message, including several in one turn while it keeps working. Each message has its sender and time above it: yours sit on the right, the agent's on the left. A status line above the input shows whether the agent is working, with the time elapsed, the step count and its latest step. Photos you attach show as thumbnails above the input before you send and as cards in the thread after. Click one to open it in the device's own viewer. Other files show as one line, such as `▸ 📄 1 file · 1.4 MB`.
 
 Photos the agent names by path in a reply show under it. Several photos show as a row of thumbnails. Tapping one opens that photo in the device's own viewer (Quick Look on iPhone, Preview on a Mac); Ctrl+O opens the built-in viewer instead, and it takes over if the device can't open them. When the agent suggests a next prompt, it shows in the empty input; Tab or a tap fills it in.
 
