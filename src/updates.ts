@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync, mkdirSync, writeFileSync } from "fs";
-import { dirname, join } from "path";
+import { basename, dirname, join } from "path";
 import { draw } from "./render.ts";
 import { HOME, S, TEST } from "./state.ts";
 
@@ -9,8 +9,8 @@ import { HOME, S, TEST } from "./state.ts";
 // release in the background (install.sh --update); the next chat view runs it. Turned off
 // (/update off) or on a development copy, it only says an update is out.
 export const REPO = "gabeperez/rex-chat";
-// The installed copy's folder (this file sits in its src/).
-export const SHARE = join(import.meta.dir, "..");
+// The installed copy's folder: this file sits in its src/, or is bundled into rexchat.js there.
+export const SHARE = basename(import.meta.dir) === "src" ? dirname(import.meta.dir) : import.meta.dir;
 export const AUTO_FILE = join(HOME, ".config", "rex-chat", "autoupdate");
 export const CHECK_FILE = join(HOME, ".local", "state", "rex-chat", "update-check");
 export let updateNote = "", updating = false;

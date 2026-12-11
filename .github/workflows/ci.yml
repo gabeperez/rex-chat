@@ -23,7 +23,7 @@ jobs:
       - name: Tests pass
         run: bun test
       - name: Viewer compiles
-        run: bun build rexchat.ts --target=bun --outfile=/tmp/rexchat.js
+        run: bun build rexchat.ts --target=bun --external @napi-rs/canvas --outfile=/tmp/rexchat.js
       - name: Shell scripts parse and pass shellcheck
         run: |
           sh -n install.sh

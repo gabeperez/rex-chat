@@ -99,6 +99,10 @@ cp -R "$SRC/src" "$NEW/src"
 if [ -d "$SHARE/node_modules" ]; then cp -R "$SHARE/node_modules" "$NEW/node_modules"; fi
 # The canvas library draws the bubbles; without it chat mode falls back to plain text.
 ( cd "$NEW" && bun install --production --silent ) || echo "note: couldn't install @napi-rs/canvas; chat mode will use the text renderer"
+# Chat mode runs src/ bundled into one file: Bun loads it with less memory than module by module.
+# rexchat.ts runs the same code if bundling fails.
+ENTRY=rexchat.ts
+if ( cd "$NEW" && bun build rexchat.ts --target=bun --external @napi-rs/canvas --outfile=rexchat.js >/dev/null 2>&1 ); then ENTRY=rexchat.js; fi
 if [ -f "$SHARE/version.json" ]; then cp "$SHARE/version.json" "$NEW/"; fi
 rm -rf "$SHARE.old"
 mv "$SHARE" "$SHARE.old"
@@ -116,7 +120,7 @@ if [[ -n \$t ]]; then
   n=\$(rex block call -b "\$t" process 2>/dev/null | jq -r '.foreground.argv0 // empty' 2>/dev/null)
   [[ -n \$n ]] && name=\${n:t}
 fi
-exec -a "\$name" "$BUN" "$SHARE/rexchat.ts" "\$@"
+exec -a "\$name" "$BUN" "$SHARE/$ENTRY" "\$@"
 EOF
 chmod +x "$BIN/rexchat"
 cp "$SRC/chatmode.lua" "$REXCONF/chatmode.lua"
