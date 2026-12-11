@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { Effect, Layer, Ref, Stream } from "effect";
+import { mkdtempSync, readFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { Cause, Effect, Layer, Ref, Stream } from "effect";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { initModel } from "../src/app.ts";
 import { FaviconService, GraphicsCanvas, MediaService } from "../src/assets.ts";
-import { AppConfig, CommandsCatalog, makeAppConfig, PrefsStore } from "../src/platform.ts";
+import { AppConfig, CommandsCatalog, crashText, makeAppConfig, PrefsStore } from "../src/platform.ts";
 import { makeRenderer } from "../src/render.ts";
 import type { ChatStyle } from "../src/parsers.ts";
 
@@ -48,3 +51,32 @@ describe("bottom area layout", () => {
     });
   }
 });
+
+// A fixed stack, so the check doesn't depend on how the runtime fills one in.
+const withStack = (msg: string) => Object.assign(new Error(msg), { stack: `Error: ${msg}\n    at handler (/tmp/app.ts:12:34)` });
+
+describe("crash log", () => {
+  test("a fiber's Die cause is logged with its stack", async () => {
+    const home = mkdtempSync(join(tmpdir(), "rexchat-crash-"));
+    const layer = Layer.mergeAll(
+      Layer.effect(AppConfig, makeAppConfig({ home, testMode: true })).pipe(Layer.provide(BunPath.layer)), BunFileSystem.layer,
+      Layer.succeed(PrefsStore, { get: Effect.succeed({ theme: "dark", style: "imessage", showThinking: false, welcomed: true }), changes: Stream.empty } as any),
+      Layer.succeed(GraphicsCanvas, canvas as any), Layer.succeed(MediaService, media as any), Layer.succeed(FaviconService, favs as any),
+      Layer.succeed(CommandsCatalog, { getCached: () => [] } as any),
+    );
+    await Effect.runPromise(Effect.gen(function* () {
+      const r = yield* makeRenderer(initModel("b1", 0), yield* Ref.make(0), Effect.void);
+      yield* r.survive(Cause.die(withStack("boom")));
+    }).pipe(Effect.provide(layer)) as any);
+    const log = readFileSync(join(home, ".local", "state", "rex-chat", "crash.log"), "utf8");
+    expect(log).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z Error: boom/);
+    expect(log).toContain("at handler (/tmp/app.ts:12:34)");
+    expect(log).not.toContain("Cause([");
+  });
+
+  test("a thrown value outside a fiber is logged with its stack", () => {
+    expect(crashText(withStack("raw callback"))).toBe("Error: raw callback\n    at handler (/tmp/app.ts:12:34)");
+    expect(crashText("plain")).toBe("plain");
+  });
+});
+

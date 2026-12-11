@@ -8,7 +8,7 @@ import {
   parseArrowMenu, parsePrompt, parseRewind, parseTerminalInput, PATH_RE, plainMarkdownContext, plainText, prose,
   readAgyFoot, readFoot, readSuggestion, short, splitAttachments, stripPath, TermEvent, VIDEO_EXT, type Img,
 } from "./parsers.ts";
-import { AppConfig, AppConfigLive, ClipboardService, ClipboardServiceLive, CommandsCatalog, CommandsCatalogLive, orElse, PrefsStore, PrefsStoreLive, ProcessInspectorLive, RexClient, RexClientLive } from "./platform.ts";
+import { AppConfig, AppConfigLive, ClipboardService, ClipboardServiceLive, CommandsCatalog, CommandsCatalogLive, debugOn, orElse, PrefsStore, PrefsStoreLive, ProcessInspectorLive, renderLog, RexClient, RexClientLive } from "./platform.ts";
 import { makeUpdater } from "./updates.ts";
 import { clickAt, editKey, insertText, lineMove, newEditor, pasteText, type EditEffect } from "./editor.ts";
 import { CLEAR_ALL_IMAGES, FaviconService, FaviconServiceLive, GraphicsCanvas, GraphicsCanvasLive, MediaService, MediaServiceLive } from "./assets.ts";
@@ -53,6 +53,13 @@ export const runViewSession = (target: string) => Effect.scoped(Effect.gen(funct
   const setFlash = (text: string, ms = 2500) => Clock.currentTimeMillis.pipe(Effect.map((t) => { m.flash = text; m.flashUntil = t + ms; drawSoon(); }));
   const isBusy = Clock.currentTimeMillis.pipe(Effect.map((t) => m.agent.working || !!m.prompt || m.cycling || t - m.lastInputAt < 10000));
   const renderer = yield* makeRenderer(m, crashesRef, requestShutdown);
+  // A throw in a raw callback (stdin, a timer, a watcher, a promise) would end the view with nothing
+  // logged; log it like any other fault and carry on with a fresh frame.
+  const onFault = (err: unknown) => { Effect.runFork(renderer.survive(err)); drawSoon(true); };
+  yield* Effect.acquireRelease(
+    Effect.sync(() => { process.on("uncaughtException", onFault); process.on("unhandledRejection", onFault); }),
+    () => Effect.sync(() => { process.off("uncaughtException", onFault); process.off("unhandledRejection", onFault); }),
+  );
   const updater = makeUpdater(cfg.home, !!cfg.testMode, { note: (s) => { if (s !== m.updateNote) { m.updateNote = s; drawSoon(true); } }, flash: (s, ms) => setFlash(s, ms).pipe(Effect.andThen(Effect.sync(() => drawSoon(true)))) });
 
   const returnDraft = returnDraftTo(rex, target, m);
@@ -91,7 +98,7 @@ export const runViewSession = (target: string) => Effect.scoped(Effect.gen(funct
     yield* rex.enqueueSeq(keys);
   });
   const quit = Effect.gen(function* () { yield* returnDraft; if (!(yield* rex.run(["do", "chat_mode_exit", "-s", target, "--args", JSON.stringify({ agent: target })]))) yield* rex.run(["focus", target]); yield* requestShutdown; });
-  const forwardKey = (name: string) => !name ? Effect.void : Effect.forkIn(rex.seq([["send-key", "-b", target, name]]).pipe(Effect.andThen(Effect.sleep(Duration.millis(150))), Effect.andThen(Queue.offer(wakeCapQ, undefined)), Effect.ignore), scope).pipe(Effect.asVoid);
+  const forwardKey = (name: string) => !name ? Effect.void : Effect.sync(() => { if (debugOn(cfg)) renderLog(cfg, `forward ${name}`); }).pipe(Effect.andThen(Effect.forkIn(rex.seq([["send-key", "-b", target, name]]).pipe(Effect.andThen(Effect.sleep(Duration.millis(150))), Effect.andThen(Queue.offer(wakeCapQ, undefined)), Effect.ignore), scope)), Effect.asVoid);
   const stopAgent = Effect.gen(function* () {
     yield* rex.enqueueSeq([["send-key", "-b", target, "escape"], 300, ["send-key", "-b", target, "ctrl+u"]]);
     const mine = [...m.agent.msgs].reverse().find((x) => x.role === "user");

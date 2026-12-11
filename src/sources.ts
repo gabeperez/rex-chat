@@ -3,7 +3,7 @@ import { Reactivity } from "effect/reactivity/Reactivity";
 import type { SqlClient } from "effect/sql/SqlClient";
 import { SqliteClient } from "@effect/sql-sqlite-bun";
 import { emptyAgentState, kindOfProc, ownTrail, parseProtobuf, pbGet, prettyModel, pushMsg, stepLine, tailTrail, type AgentKind, type AgentState, type Msg, type Proc, type Todo, type TrailEntry } from "./parsers.ts";
-import { AppConfig, orElse, ProcessInspector, type AppConfigShape, type ProcessInspectorShape } from "./platform.ts";
+import { AppConfig, debugOn, orElse, ProcessInspector, renderLog, type AppConfigShape, type ProcessInspectorShape } from "./platform.ts";
 import { MediaService, type MediaServiceShape } from "./assets.ts";
 
 export class JsonlTailer {
@@ -71,7 +71,7 @@ export const makeClaudeSource = (pid: number, everMine: Set<string>, deps: { fs:
         if (lastUuid) { const l = msgs[msgs.length - 1]; snaps.set(lastUuid, [msgs.length, l?.parts?.length || 0]); }
         if (e.type === "user" && !e.isMeta && e.parentUuid && e.parentUuid !== lastUuid && (typeof c === "string" || (Array.isArray(c) && !c.some((x: any) => x.type === "tool_result")))) {
           const sn = snaps.get(e.parentUuid);
-          if (sn && sn[0] < msgs.length) { msgs.length = sn[0]; const l = msgs[sn[0] - 1]; if (l?.role === "agent" && l.parts && l.parts.length > sn[1]) { l.parts.length = sn[1]; l.text = l.parts[sn[1] - 1] || ""; } turn = []; trail = []; }
+          if (sn && sn[0] < msgs.length) { if (debugOn(config)) renderLog(config, `cut ${msgs.length}->${sn[0]} parent=${e.parentUuid} last=${lastUuid} text=${String(typeof c === "string" ? c : JSON.stringify(c)).slice(0, 80)}`); msgs.length = sn[0]; const l = msgs[sn[0] - 1]; if (l?.role === "agent" && l.parts && l.parts.length > sn[1]) { l.parts.length = sn[1]; l.text = l.parts[sn[1] - 1] || ""; } turn = []; trail = []; }
         }
         if (e.uuid) lastUuid = e.uuid;
         if (e.type === "system" && e.subtype === "compact_boundary") { pushMsg(msgs, everMine, "event", e.compactMetadata?.trigger === "manual" ? "Conversation compacted" : "Conversation compacted automatically", at); continue; }

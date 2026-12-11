@@ -1,7 +1,9 @@
-import { Clock, Config, Context, Deferred, Duration, Effect, FileSystem, Layer, Option, Path, Queue, Ref, Runtime, Stream, SubscriptionRef } from "effect";
+import { Cause, Clock, Config, Context, Deferred, Duration, Effect, FileSystem, Layer, Option, Path, Queue, Ref, Runtime, Stream, SubscriptionRef } from "effect";
 import { Base64 } from "effect/encoding";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { appendFileSync, existsSync, mkdirSync } from "fs";
 import { homedir } from "os";
+import { dirname, join } from "path";
 import { dropPadding, short, type ChatStyle, type Prefs, type Proc, type SlashCmd, type ThemePref } from "./parsers.ts";
 
 // Like BunRuntime.runMain, but SIGHUP interrupts too: closing the pane (Rex "block close") hangs up,
@@ -41,6 +43,14 @@ export const makeAppConfig = (ov?: { home?: string; rexBin?: string; testMode?: 
   };
 });
 export type AppConfigShape = Effect.Success<ReturnType<typeof makeAppConfig>>;
+
+// Logs are written synchronously so a line survives the crash it describes.
+export const appendLog = (file: string, line: string) => { try { mkdirSync(dirname(file), { recursive: true }); appendFileSync(file, line + "\n"); } catch {} };
+// render.log: paint errors always; the rest with REXCHAT_DEBUG set or a "debug" file in the state dir.
+export const debugOn = (cfg: AppConfigShape) => cfg.debug || existsSync(join(cfg.stateDir, "debug"));
+export const renderLog = (cfg: AppConfigShape, line: string) => appendLog(cfg.renderLogFile, line);
+// Faults reach survive as an Effect Cause (from a fiber) or a thrown value (from a raw callback).
+export const crashText = (err: unknown) => Cause.isCause(err) ? Cause.pretty(err) : (err as any)?.stack || String(err);
 export class AppConfig extends Context.Service<AppConfig, AppConfigShape>()("rex-chat/AppConfig") {}
 export const AppConfigLive = Layer.effect(AppConfig, makeAppConfig());
 

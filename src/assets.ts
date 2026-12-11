@@ -2,9 +2,9 @@ import { ByteSize, Clock, Context, Duration, Effect, FileSystem, Layer, Option, 
 import { Base64 } from "effect/encoding";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "fs";
 import { E, type Img } from "./parsers.ts";
-import { AppConfig, orElse } from "./platform.ts";
+import { AppConfig, debugOn, orElse, renderLog } from "./platform.ts";
 
 export const CLEAR_IMAGES = "\x1b_Ga=d,d=a,q=2\x1b\\", CLEAR_ALL_IMAGES = "\x1b_Ga=d,d=A,q=2\x1b\\";
 export const transmitB64 = (id: number, b64: string) => { let o = ""; for (let i = 0; i < b64.length; i += 4096) o += `${i === 0 ? `\x1b_Gf=100,a=t,i=${id},q=2,` : "\x1b_G"}m=${i + 4096 < b64.length ? 1 : 0};${b64.slice(i, i + 4096)}\x1b\\`; return o; };
@@ -41,8 +41,11 @@ const makeGraphicsCanvas = Effect.gen(function* () {
     const hit = pics.get(key); if (hit) return hit; capMap(pics, 600, (o) => picSent.delete(o.id));
     const sc = Math.min(3, 4096 / Math.max(1, w), 4096 / Math.max(1, h), Math.sqrt(6e6 / Math.max(1, w * h)));
     const c = canvasMod.createCanvas(Math.max(1, Math.round(w * sc)), Math.max(1, Math.round(h * sc))), g = c.getContext("2d");
-    g.scale(sc, sc); try { paint(g, w, h); } catch {}
-    const pc: Pic = { id: picId++, b64: Buffer.from(c.toBuffer("image/png")).toString("base64"), sc }; return pics.set(key, pc), pc;
+    // One bad image must not drop the frame: log it and keep what was painted.
+    g.scale(sc, sc); try { paint(g, w, h); } catch (e: any) { renderLog(cfg, `${new Date().toISOString()} ${key}: ${e?.stack || e}`); }
+    const pc: Pic = { id: picId++, b64: Buffer.from(c.toBuffer("image/png")).toString("base64"), sc };
+    if (debugOn(cfg)) { renderLog(cfg, `${key} id=${pc.id} ${Math.round(w * sc)}x${Math.round(h * sc)} ${pc.b64.length}b`); try { writeFileSync(`${cfg.stateDir}/pic-${pc.id}.png`, Buffer.from(pc.b64, "base64")); } catch {} }
+    return pics.set(key, pc), pc;
   };
   const sendPic = (pc: Pic) => picSent.has(pc.id) ? "" : (picSent.add(pc.id), transmitB64(pc.id, pc.b64));
   const nextPid = (id: number) => { const n = (pidCount.get(id) ?? 0) + 1; pidCount.set(id, n); return n; };
@@ -70,6 +73,7 @@ const makeGraphicsCanvas = Effect.gen(function* () {
       if (!ord.slice(0, 3).every((o) => { const im = loadCImg(o.png); return im?.complete && im.width > 0; })) return null;
       return makePic(`s|${key}|${front}|${cols}x${rows}|${cellW}x${cellH}|${T.base}`, cols * cellW, rows * cellH, (g, W, H) => {
         const peek = Math.min(ord.length - 1, 2), pw = W - peek * 9, ph = H - 4;
+        if (debugOn(cfg)) renderLog(cfg, `stack ${key} W=${W} H=${H} ` + ord.map((o) => { const im = loadCImg(o.png); return `${o.png.split("/").pop()}:${im?.width}x${im?.height}:${im?.complete}`; }).join(" "));
         for (let k = peek; k >= 0; k--) { g.save(); g.beginPath(); g.roundRect(k * 9, 2 + k * 6, pw, ph - k * 12, 16); g.clip(); const im = loadCImg(ord[k].png); if (im) cover(g, im, k * 9, 2, pw, ph); if (k > 0) { g.fillStyle = "rgba(0,0,0,0.35)"; g.fillRect(0, 0, W, H); } g.restore(); }
       });
     },

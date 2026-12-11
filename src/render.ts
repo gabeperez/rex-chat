@@ -6,7 +6,7 @@ import {
   type AgentState, type Attach, type ChatStyle, type Foot, type Img, type MarkdownContext, type MarkdownTheme,
   type Prompt, type Role, type SlashCmd, type ThemePref, type Todo, type TrailEntry,
 } from "./parsers.ts";
-import { AppConfig, CommandsCatalog, PrefsStore } from "./platform.ts";
+import { AppConfig, appendLog, CommandsCatalog, crashText, PrefsStore } from "./platform.ts";
 import { fieldStyles, inputView, type Editor, type FieldLine } from "./editor.ts";
 import { CLEAR_IMAGES, FaviconService, fitImg, GraphicsCanvas, MediaService, placeImg, rgb, transmitB64, type CanvasTheme, type Pic } from "./assets.ts";
 
@@ -345,7 +345,7 @@ export const makeRenderer = (m: AppModel, crashesRef: Ref.Ref<number>, requestSh
     clearMemo: (sub?: string) => { if (!sub) memo.clear(); else for (const k of memo.keys()) if (k.includes(sub)) memo.delete(k); },
     clearForStyle: Effect.sync(() => { memo.clear(); m.scroll = 0; write(`${E}0m${E}2J${CLEAR_IMAGES}`); m.fullRepaint = true; }),
     notify: (title: string, body: string) => Effect.sync(() => { if (!m.focused) { const b = short(body.replace(ESC_RE, ""), 120).replace(/[\x00-\x1f;]/g, " "); write(`\x1b]9;${title}: ${b}\x07\x1b]777;notify;${title};${b}\x07`); } }),
-    survive: (err: unknown) => Effect.gen(function* () { yield* fs.makeDirectory(cfg.stateDir, { recursive: true }).pipe(Effect.andThen(fs.writeFileString(cfg.crashLogFile, `${new Date(yield* Clock.currentTimeMillis).toISOString()} ${(err as any)?.stack || err}\n`, { flag: "a" })), Effect.ignore); m.fullRepaint = true; if ((yield* Ref.updateAndGet(crashesRef, (n) => n + 1)) > 50) yield* requestShutdown; }),
+    survive: (err: unknown) => Effect.gen(function* () { appendLog(cfg.crashLogFile, `${new Date(yield* Clock.currentTimeMillis).toISOString()} ${crashText(err)}`); m.fullRepaint = true; if ((yield* Ref.updateAndGet(crashesRef, (n) => n + 1)) > 50) yield* requestShutdown; }),
     draw: Effect.gen(function* () {
       const t0 = performance.now(), now = yield* Clock.currentTimeMillis, prefs = yield* prefsStore.get, T = resolveTheme(prefs.theme, m.termIsLight);
       let W = process.stdout.columns || 80, H = process.stdout.rows || 24; try { const ws = process.stdout.getWindowSize?.(); if (ws?.[0] && ws?.[1]) [W, H] = ws; } catch {}
