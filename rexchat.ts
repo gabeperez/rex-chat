@@ -2695,21 +2695,27 @@ function parsePrompt(screen: string): Prompt | null {
   }
   return { question, options: opts.map(({ n, label, desc }) => ({ n, label, desc })), cur: Math.max(0, opts.findIndex((o) => o.marked)) };
 }
-// Antigravity's menus aren't numbered: the current choice has ">" in front, and a hint line under
-// them reads "↑/↓ Navigate · enter Confirm". Options are told apart by that marker or a two-space indent.
+// Unnumbered menus: the current choice has a marker in front and a hint line sits under them.
+// Antigravity's hint reads "↑/↓ Navigate · enter Confirm"; Claude's (folder trust) "enter to confirm ·
+// esc to cancel". Options are told apart by that marker or a two-space indent.
 function parseArrowMenu(screen: string): Prompt | null {
   const lines = screen.split("\n").slice(-40).map((l) => l.replace(/[│┃╭╮╰╯]/g, " ").replace(/\s+$/, ""));
-  let hint = -1;
-  for (let i = lines.length - 1; i >= 0 && i >= lines.length - 8; i--) if (/↑\s*\/?\s*↓/.test(lines[i]) && /enter/i.test(lines[i])) { hint = i; break; }
+  let hint = -1, claude = false;
+  for (let i = lines.length - 1; i >= 0 && i >= lines.length - 8; i--) {
+    claude = /enter to confirm|esc to cancel/i.test(lines[i]);
+    if (claude || (/↑\s*\/?\s*↓/.test(lines[i]) && /enter/i.test(lines[i]))) { hint = i; break; }
+  }
   if (hint < 0) return null;
   let end = hint - 1;
   while (end >= 0 && !lines[end].trim()) end--;
+  // Claude's hint sits right under its options; further away it belongs to something else.
+  if (claude && hint - end > 2) return null;
   const opt = /^(\s*)([>❯›▶])?\s*(\S.*)$/;
   const opts: { label: string; marked: boolean; at: number }[] = [];
   let indent = -1;
   for (let i = end; i >= 0 && opts.length < 12; i--) {
     const m = lines[i].match(opt);
-    if (!m || !lines[i].trim()) break;
+    if (!m || !lines[i].trim() || /^[─━═]{4,}/.test(lines[i].trim())) break;
     const ind = m[2] ? m[1].length : m[1].length - 2;
     if (indent >= 0 && ind !== indent) break;
     indent = ind;
@@ -2721,12 +2727,13 @@ function parseArrowMenu(screen: string): Prompt | null {
   const question: string[] = [];
   let i = opts[0].at - 1;
   while (i >= 0 && !lines[i].trim()) i--;
-  // The question can sit a paragraph above the explanation; take up to two paragraphs.
+  // The question can sit a paragraph or two above the explanation (Claude's trust prompt has three).
   let paras = 0;
-  for (; i >= 0 && question.length < 6; i--) {
+  const maxParas = claude ? 3 : 2;
+  for (; i >= 0 && question.length < (claude ? 8 : 6); i--) {
     const t = lines[i].trim();
     if (/^[─━═\-_]{4,}$/.test(t)) break;
-    if (!t) { if (++paras >= 2 || !lines[i - 1]?.trim()) break; continue; }
+    if (!t) { if (++paras >= maxParas || !lines[i - 1]?.trim()) break; continue; }
     question.unshift(t);
   }
   return { question, options: opts.map((o, k) => ({ n: k + 1, label: o.label, desc: "" })), cur: opts.findIndex((o) => o.marked) };
@@ -2885,7 +2892,7 @@ function pollPrompt() {
       const nf = { mode: f.mode || foot.mode, extras: f.mode ? f.extras : foot.extras, ctx: f.ctx, compacting: f.compacting };
       if (JSON.stringify(nf) !== JSON.stringify(foot)) { foot = nf; lastFrame = ""; }
     }
-    const np = Date.now() < promptHold ? null : parsePrompt(t) ?? (state.agent === "Claude" ? parseRewind(t) : state.agent === "Antigravity" ? parseArrowMenu(t) : null);
+    const np = Date.now() < promptHold ? null : parsePrompt(t) ?? (state.agent === "Claude" ? parseRewind(t) ?? parseArrowMenu(t) : state.agent === "Antigravity" ? parseArrowMenu(t) : null);
     if (JSON.stringify(np) !== JSON.stringify(prompt)) {
       if (np && !prompt) notify(`${state.agent} needs you`, np.question[0] || np.options.map((o) => o.label).join(" / "));
       prompt = np; lastFrame = ""; draw();
