@@ -300,11 +300,15 @@ export const runViewSession = (target: string) => Effect.scoped(Effect.gen(funct
   yield* Deferred.await(shutdown);
 }));
 
+// A write to a pipe can still be in flight when the program ends, and the rest is lost (dump
+// piped to jq got 512 bytes); wait until stdout has taken all of it.
+export const writeOut = (s: string) => Effect.callback<void>((resume) => { process.stdout.write(s, () => resume(Effect.void)); });
+
 const runDump = (target: string) => Effect.gen(function* () {
   const rex = yield* RexClient, sources = yield* AgentSourceManager;
   const { note } = yield* sources.applyProc((yield* rex.foreground(target)).proc); yield* sources.waitReady;
   const st = (yield* sources.poll) ?? { ...emptyAgentState, note: note ?? "" }, ctx = plainMarkdownContext(DARK);
-  yield* Effect.sync(() => console.log(JSON.stringify({ ...st, msgs: st.msgs.length, last: st.msgs.slice(-3).map((x) => ({ role: x.role, text: prose(x.text, ctx).join("\n").replace(ESC_RE, "").slice(0, 300) })) }, null, 1)));
+  yield* writeOut(JSON.stringify({ ...st, msgs: st.msgs.length, last: st.msgs.slice(-3).map((x) => ({ role: x.role, text: prose(x.text, ctx).join("\n").replace(ESC_RE, "").slice(0, 300) })) }, null, 1) + "\n");
 });
 
 const BaseLayer = Layer.mergeAll(BunServices.layer, FetchHttpClient.layer, Reactivity.layer);

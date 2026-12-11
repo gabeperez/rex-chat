@@ -154,3 +154,15 @@ describe("leaving the view returns the draft", () => {
     expect(m.draftReturned).toBe(true);
   });
 });
+
+describe("CLI output", () => {
+  test("a large write reaches a slow reader through a pipe in full", async () => {
+    const size = 300_000;
+    const proc = Bun.spawn([process.execPath, new URL("./fixtures/big-output.ts", import.meta.url).pathname, String(size)], { stdout: "pipe", stderr: "ignore" });
+    // Let the pipe fill before reading, so the write is still pending when the program ends.
+    await Bun.sleep(300);
+    const out = await new Response(proc.stdout).text();
+    await proc.exited;
+    expect(out.length).toBe(size + 1);
+  });
+});
