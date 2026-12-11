@@ -533,8 +533,10 @@ class AgySource {
 const E = "\x1b[";
 const C = { youBg: E + "48;5;236m" + E + "38;5;255m", reset: E + "0m", dim: E + "2m", bold: E + "1m", you: E + "38;5;75m", agent: E + "38;5;214m", work: E + "38;5;114m", gray: E + "38;5;244m", inv: E + "7m" };
 const ESC_RE = /\x1b\[[0-9;]*m/g;
+// Cells a character takes on screen: Japanese, Chinese and Korean text and emoji take two.
 const WIDE = /\p{Extended_Pictographic}/u;
-const vis = (s: string) => { let n = 0; for (const ch of s.replace(ESC_RE, "")) n += WIDE.test(ch) ? 2 : ch === "\uFE0F" ? 0 : 1; return n; };
+const charW = (ch: string) => ch === "\uFE0F" ? 0 : WIDE.test(ch) ? 2 : Math.min(2, Bun.stringWidth(ch));
+const vis = (s: string) => { let n = 0; for (const ch of s.replace(ESC_RE, "")) n += charW(ch); return n; };
 
 // ---------- attachments ----------
 // Pasted file paths (backslash-escaped spaces allowed), file:// URLs and Claude's [Image #N] markers.
@@ -689,7 +691,9 @@ function cutVis(s: string, n: number): [string, string] {
   while (i < s.length && k < n) {
     const m = s.charCodeAt(i) === 27 ? s.slice(i).match(ESC_AT) : null;
     if (m) { i += m[0].length; continue; }
-    i += String.fromCodePoint(s.codePointAt(i)!).length; k++;
+    const ch = String.fromCodePoint(s.codePointAt(i)!), w = charW(ch);
+    if (k + w > n && k) break;  // a two-cell character never fits one cell; take it rather than stall
+    i += ch.length; k += w;
   }
   while (i < s.length && s.charCodeAt(i) === 27) { const m = s.slice(i).match(ESC_AT); if (!m) break; i += m[0].length; }
   return [s.slice(0, i), s.slice(i)];
@@ -700,7 +704,7 @@ function clip(s: string, width: number): string {
   let out = "", n = 0;
   for (const part of s.split(/(\x1b\[[0-9;]*m)/)) {
     if (part.startsWith("\x1b[")) { out += part; continue; }
-    for (const ch of part) { if (n >= width - 1) return out + "…" + C.reset; out += ch; n++; }
+    for (const ch of part) { const w = charW(ch); if (n + w > width - 1) return out + "…" + C.reset; out += ch; n += w; }
   }
   return out;
 }
@@ -1218,7 +1222,7 @@ function dayStampOf(ms: number, now: Date): string {
 let screenCells: string[][] = [];
 function toCells(s: string): string[] {
   const out: string[] = [];
-  for (const ch of s.replace(ESC_RE, "")) { if (ch === "\uFE0F") continue; out.push(ch); if (WIDE.test(ch)) out.push(""); }
+  for (const ch of s.replace(ESC_RE, "")) { const w = charW(ch); if (!w) continue; out.push(ch); if (w === 2) out.push(""); }
   return out;
 }
 // What each screen row holds now, so a frame only rewrites the rows that changed.
