@@ -1,7 +1,8 @@
 name: Dependabot auto-merge
 
-# Patch updates, and any GitHub Actions update, merge on their own once CI passes.
-# Minor and major package updates wait for a look.
+# Patch updates to packages merge on their own once CI passes. GitHub Actions updates edit
+# workflow files, which the built-in token isn't allowed to merge, so those wait for a click,
+# as do minor and major package updates.
 on: pull_request
 
 permissions:
@@ -15,7 +16,7 @@ jobs:
     steps:
       - id: meta
         uses: dependabot/fetch-metadata@v3
-      - if: steps.meta.outputs.update-type == 'version-update:semver-patch' || steps.meta.outputs.package-ecosystem == 'github_actions'
+      - if: steps.meta.outputs.update-type == 'version-update:semver-patch' && steps.meta.outputs.package-ecosystem == 'npm_and_yarn'
         run: gh pr merge --auto --squash "$PR"
         env:
           PR: ${{ github.event.pull_request.html_url }}
