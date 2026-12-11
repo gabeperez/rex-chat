@@ -14,12 +14,14 @@ _Pending._
 
 ## 1. Build and static checks
 
-| Check | main | PR #7 |
+| Check | main | PR #7 (ported) |
 |---|---|---|
-| Typecheck | n/a (none) | pending |
-| Unit tests | 0 | pending |
-| Bundle size | pending | pending |
-| Runtime dependencies | pending | pending |
+| Typecheck | none | `tsc --noEmit` clean |
+| Unit tests | 0 | 26 pass (16 from PR #7, 10 for the ported features) |
+| Viewer code | 3,176 lines, 1 file | 1,968 lines in 9 files (denser lines) |
+| JS bundle (unminified / minified) | 233 KB / 138 KB | 959 KB / 509 KB (4.1x / 3.7x) |
+| Runtime dependencies | `@napi-rs/canvas` (optional) | `effect`, `@effect/platform-bun`, `@effect/sql-sqlite-bun` (required) + canvas |
+| `node_modules` on disk | 28.8 MB | 164.8 MB (5.7x) |
 
 ## 2. Speed and resources
 
@@ -39,8 +41,18 @@ Pending.
 
 ## 6. Bugs found
 
-Pending.
+Each bug is logged here when found, fixed by a helper in a separate worktree (`fix/eval-main`, `fix/eval-pr7`), and retested.
+
+| # | Bug | Builds | Status |
+|---|---|---|---|
+| 1 | Claude Code's "trust this folder?" menu (unnumbered, `❯` marker) never shows as a card, so a new folder can't be answered from chat | both | fixed: main `27e5edd`, PR `f6f6739`, 2 new tests; retest pending |
+| 2 | Menus drawn high on screen are missed: Codex pads the pane with rows of single spaces, which pushes the menu out of the 14-line window the reader checks | both | sent for fixing |
+| 3 | Closing a chat view loses the text typed in its field. main hands it back to the agent's input; PR #7 drops it | PR #7 only | sent for fixing |
+
+Not bugs (test artifacts): a pane running `zsh -c 'codex; …'` shows "no agent running" in both builds, because the shell stays in front.
 
 ## Change log
 
 - Started evaluation.
+- Section 1 filled in.
+- Bugs 1 to 3 found while answering the agents' first-run menus from chat; fixes running in parallel.
