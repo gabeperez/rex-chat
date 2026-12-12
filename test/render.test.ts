@@ -1,0 +1,55 @@
+import { afterAll, describe, expect, setSystemTime, test } from "bun:test";
+import { clickText } from "../src/app.ts";
+import { dayStamps, paintFrame, readWhen, rowMsg, shortWhen } from "../src/render.ts";
+import { rexQ } from "../src/rex.ts";
+import { HOME } from "../src/state.ts";
+import { readFileSync, rmSync } from "fs";
+import { join } from "path";
+
+describe("times under messages", () => {
+  // Local times, so the results don't depend on the machine's time zone.
+  const now = new Date(2026, 4, 20, 15, 30);
+  afterAll(() => { setSystemTime(); });
+
+  test("today shows the time; other days the day too", () => {
+    setSystemTime(now); dayStamps.clear();
+    expect(shortWhen(new Date(2026, 4, 20, 9, 5).getTime())).toBe("09:05");
+    expect(shortWhen(new Date(2026, 4, 19, 23, 59).getTime())).toBe("Yesterday 23:59");
+    expect(shortWhen(new Date(2026, 4, 12, 8, 0).getTime())).toBe("Tue, May 12 08:00");
+  });
+
+  test("read receipts show the time today, otherwise only the day", () => {
+    setSystemTime(now); dayStamps.clear();
+    expect(readWhen(new Date(2026, 4, 20, 14, 1).getTime())).toBe("14:01");
+    expect(readWhen(new Date(2026, 4, 19, 14, 1).getTime())).toBe("Yesterday");
+    expect(readWhen(new Date(2026, 4, 12, 14, 1).getTime())).toBe("Tue, May 12");
+  });
+});
+
+describe("tapping a link that wraps", () => {
+  const url = "https://github.com/gabeperez/rex-chat/pulls?q=is%3Apr+is%3Amerged+sort%3Aupdated-desc";
+  const msg = `Here is the list: ${url} and the rex-chat repo.`;
+  // A bubble on screen: the link wrapped over three lines, its icon (two non-breaking cells) in front.
+  const lines = ["   Here is the list:", "     https://github.com/gabeperez/rex-ch", "   at/pulls?q=is%3Apr+is%3Amerged+sort%", "   3Aupdated-desc and the rex-chat repo."];
+  const log = join(HOME, "rex-calls.log");
+  const tap = async (x: number, y: number) => {
+    rmSync(log, { force: true });
+    paintFrame(lines.map((l) => l.padEnd(45)), 0, "", 0);
+    rowMsg.clear();
+    lines.forEach((_, i) => rowMsg.set(i + 1, msg));
+    const hit = clickText(x, y);
+    await rexQ;
+    let opened = "";
+    try { opened = readFileSync(log, "utf8").trim(); } catch {}
+    return { hit, opened };
+  };
+
+  test("every line of the link, and its icon, open the whole link", async () => {
+    for (const [x, y] of [[10, 2], [4, 2], [15, 3], [5, 4]]) expect(await tap(x, y)).toEqual({ hit: true, opened: `open ${url}` });
+  });
+
+  test("a plain word, even one that is part of the link, opens nothing", async () => {
+    expect(await tap(30, 4)).toEqual({ hit: false, opened: "" }); // "rex-chat" after the link
+    expect(await tap(6, 1)).toEqual({ hit: false, opened: "" });
+  });
+});

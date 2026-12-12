@@ -4,7 +4,7 @@ import { join } from "path";
 import { csiKey, csiName, keyName } from "../src/keys.ts";
 import { toCells } from "../src/render.ts";
 import { HOME } from "../src/state.ts";
-import { ESC_RE, attachLabel, chips, clip, cutVis, fmtBytes, prose, splitAttachments, vis, wrap, wrapLine } from "../src/text.ts";
+import { ESC_RE, PATH_RE, attachLabel, charW, chips, clip, cutVis, fmtBytes, prose, splitAttachments, vis, wrap, wrapLine } from "../src/text.ts";
 import { newer } from "../src/updates.ts";
 
 describe("width", () => {
@@ -86,3 +86,53 @@ describe("updates", () => {
   });
 });
 
+describe("character widths", () => {
+  test("emoji with a variation selector take two cells; the selector takes none", () => {
+    expect(charW("\u2764")).toBe(2); // the heart counts as an emoji even before its selector
+    expect(charW("\uFE0F")).toBe(0);
+    expect(vis("❤️")).toBe(2);
+    expect(vis("‼️")).toBe(2);
+    expect(vis("👍")).toBe(2);
+    expect(charW("日")).toBe(2);
+    expect(charW("a")).toBe(1);
+    expect(vis("日本 ok")).toBe(7);
+  });
+
+  test("clip and cutVis never split a two-cell character", () => {
+    expect(clip("日本語のテキスト", 7)).toBe("日本語…\x1b[0m");
+    expect(cutVis("日本語", 3)).toEqual(["日", "本語"]);
+  });
+});
+
+describe("photo paths", () => {
+  const paths = (t: string) => t.match(PATH_RE) || [];
+  test("a path can end at a backtick, an asterisk or a closing angle bracket", () => {
+    expect(paths("Saved to `/tmp/shot.png` just now")).toEqual(["/tmp/shot.png"]);
+    expect(paths("**/tmp/out/chart.png**")).toEqual(["/tmp/out/chart.png"]);
+    expect(paths("<~/Desktop/a.jpg>")).toEqual(["~/Desktop/a.jpg"]);
+    expect(paths("see /tmp/a.png, then /tmp/b.png")).toEqual(["/tmp/a.png", "/tmp/b.png"]);
+    expect(paths("not a path: tmp/a.png")).toEqual([]);
+  });
+});
+
+describe("tables", () => {
+  const lay = (t: string, w: number) => prose(t).flatMap((l) => wrap(l, w)).map((l) => l.replace(ESC_RE, ""));
+  test("a long cell wraps inside its column and numbers line up on the right", () => {
+    expect(lay("| Name | Notes |\n|:--|--:|\n| alpha | a long note that has to wrap inside its column |\n| beta | 12 |", 30)).toEqual([
+      "Name                     Notes",
+      "──────────────────────────────",
+      "alpha     a long note that has",
+      "            to wrap inside its",
+      "                        column",
+      "┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈",
+      "beta                        12",
+      "▦ table · 2 rows · click to",
+      "copy",
+    ]);
+  });
+
+  test("too narrow for columns, each row becomes a card", () => {
+    const out = lay("| Name | Size | Notes |\n|---|---|---|\n| alpha | 12 MB | a long note that has to wrap |", 24);
+    expect(out.slice(0, 6)).toEqual(["alpha", "  Size", "    12 MB", "  Notes", "    a long note that has", "    to wrap"]);
+  });
+});
