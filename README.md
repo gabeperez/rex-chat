@@ -57,7 +57,7 @@ The first time you open chat mode, a card at the bottom lists the basics. It goe
 | Show the agent's steps and thinking | Ctrl+T or `/thinking` |
 | Edit a queued or last message | Up in an empty field |
 | Stop the agent | Ctrl+C |
-| Change the look | `/imessage`, `/plain`, `/light`, `/dark`, `/auto` |
+| Change the look | `/bluebubbles`, `/plain`, `/light`, `/dark`, `/auto` |
 | Show the tips again | `/welcome` |
 
 Something hidden or stuck? Run **Chat mode: bring back hidden agent panes** from the Rex command palette.
@@ -108,7 +108,7 @@ Messages, yours and the agent's, are formatted from Markdown: bold, italics, str
 
 Links show in the site's own colour with its icon in front; tap one to open it on the device you're using. The icon comes from the linked site itself and is cached for 30 days.
 
-Type `/imessage` for the iMessage look (bubbles, read receipts, a typing bubble) and `/plain` to go back; the choice is remembered. Everything above works in both looks. Type `/light`, `/dark` or `/auto` to pick the appearance; auto follows the terminal's background.
+Type `/bluebubbles` for the BlueBubbles look (bubbles, read receipts, a typing bubble) and `/plain` to go back; the choice is remembered. Everything above works in both looks. Type `/light`, `/dark` or `/auto` to pick the appearance; auto follows the terminal's background.
 
 
 ## How it works

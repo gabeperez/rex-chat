@@ -1202,7 +1202,8 @@ const LIGHT = {
 };
 // Appearance: "auto" follows the terminal's background colour; /light and /dark pin it.
 const THEME_FILE = join(HOME, ".config", "rex-chat", "theme");
-// Look: "plain" (names, times and text, the default) or "imessage" (bubbles drawn as pictures).
+// Look: "plain" (names, times and text, the default) or BlueBubbles (bubbles drawn as pictures),
+// saved as "imessage", its old name, so earlier choices still load.
 // Thinking: show the agent's narration, steps and thinking above each reply. Off by default.
 const THINK_FILE = join(HOME, ".config", "rex-chat", "thinking");
 let showThinking = (() => { try { return readFileSync(THINK_FILE, "utf8").trim() === "on"; } catch { return false; } })();
@@ -1244,7 +1245,7 @@ function workLines(tr: Trail, skip: number, width: number): string[] {
 }
 const STYLE_FILE = join(HOME, ".config", "rex-chat", "style");
 // Tests can pick the look without touching the saved setting: REXCHAT_STYLE=imessage.
-let chatStyle: "plain" | "imessage" = (() => { if (TEST && process.env.REXCHAT_STYLE) return process.env.REXCHAT_STYLE === "imessage" ? "imessage" : "plain"; try { return readFileSync(STYLE_FILE, "utf8").trim() === "imessage" ? "imessage" : "plain"; } catch { return "plain"; } })();
+let chatStyle: "plain" | "imessage" = (() => { if (TEST && process.env.REXCHAT_STYLE) return /^(imessage|bluebubbles)$/.test(process.env.REXCHAT_STYLE) ? "imessage" : "plain"; try { return readFileSync(STYLE_FILE, "utf8").trim() === "imessage" ? "imessage" : "plain"; } catch { return "plain"; } })();
 function setStyle(v: "plain" | "imessage", save = true) {
   chatStyle = v;
   if (save) try { mkdirSync(join(HOME, ".config", "rex-chat"), { recursive: true }); Bun.write(STYLE_FILE, v + "\n"); } catch {}
@@ -1305,7 +1306,7 @@ const WELCOME_TIPS = [
   "Esc or /code goes back to the terminal. Ctrl+A then C switches again.",
   "Type / for commands. Ctrl+F searches. Ctrl+T shows the agent's steps.",
   "Up in an empty field edits a queued message or your last one.",
-  "/imessage or /plain picks the look. /light, /dark or /auto the colours.",
+  "/bluebubbles or /plain picks the look. /light, /dark or /auto the colours.",
   "The agent's own shortcuts still work here. /welcome shows this again.",
 ];
 function welcomeCard(inner: number): string[] {
@@ -2171,7 +2172,7 @@ function drawThreadGfx(W: number, H: number): string {
     const row = clip(`${c.name}${c.desc ? "  " + fg(T.sub) + c.desc : ""}`, inner - 10);
     chipRows.push(" ".repeat(ind) + (k === menuSel ? `\x1b[${T === DARK ? "48;2;44;44;46" : "48;2;229;229;234"}m` : "") + fg(T.text) + " " + row + " " + C.reset);
   });
-  const ph = plain ? "Message" : "iMessage";
+  const ph = plain ? "Message" : "rexMessage";
   const hintIdle = plain ? ph : W < 60 ? ph : state.working ? `${ph}  ·  Ctrl+C stops  ·  Ctrl+F search` : `${ph}  ·  / commands  ·  Ctrl+F search  ·  Esc terminal`;
   shown.forEach((l, i) => {
     const content = searchMode
@@ -2596,8 +2597,8 @@ function send(text: string, submit = "enter") {
   const up = text.trim().match(/^\/update(?:\s+(on|off))?$/);
   if (!attached.length && up) { if (up[1]) setAutoUpdate(up[1] === "on"); else checkUpdate(true); return; }
   if (!attached.length && text.trim() === "/tasks") { tasksOpen = !(tasksOpen ?? (process.stdout.columns || 80) >= 70); return; }
-  const sty = text.trim().match(/^\/(plain|imessage)$/);
-  if (!attached.length && sty) { setStyle(sty[1] as any); flash = sty[1] === "plain" ? "Plain look" : "iMessage look"; flashUntil = Date.now() + 2500; return; }
+  const sty = text.trim().match(/^\/(plain|bluebubbles|imessage)$/); // /imessage: the old name, still accepted
+  if (!attached.length && sty) { setStyle(sty[1] === "plain" ? "plain" : "imessage"); flash = sty[1] === "plain" ? "Plain look" : "BlueBubbles look"; flashUntil = Date.now() + 2500; return; }
   if (!welcomed) setWelcomed(true);
   text = withNotes(text.trim());
   // Attachments go first as escaped paths, the way a terminal drop would type them.
@@ -3273,7 +3274,7 @@ const CODEX_CMDS: [string, string][] = [
   ["/model", "pick the model"], ["/approvals", "change approval mode"], ["/new", "start a new conversation"], ["/compact", "summarize the conversation"],
   ["/diff", "show the git diff"], ["/review", "review changes"], ["/status", "show session status"], ["/init", "write an AGENTS.md"], ["/mention", "mention a file"],
 ];
-const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/imessage", "chat mode: iMessage bubbles"], ["/thinking", "chat mode: show or hide thinking and steps (Ctrl+T)"], ["/mode", "switch the agent's mode (Shift+Tab); /mode plan picks one"], ["/tasks", "chat mode: show or fold the task list"], ["/welcome", "chat mode: show or hide the quick tips"], ["/update", "chat mode: install the newest version; /update off stops automatic updates"], ["/code", "leave chat mode"]];
+const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/bluebubbles", "chat mode: message bubbles"], ["/thinking", "chat mode: show or hide thinking and steps (Ctrl+T)"], ["/mode", "switch the agent's mode (Shift+Tab); /mode plan picks one"], ["/tasks", "chat mode: show or fold the task list"], ["/welcome", "chat mode: show or hide the quick tips"], ["/update", "chat mode: install the newest version; /update off stops automatic updates"], ["/code", "leave chat mode"]];
 function frontDesc(file: string): string {
   try {
     const lines = readFileSync(file, "utf8").split("\n");

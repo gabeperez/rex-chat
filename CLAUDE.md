@@ -22,4 +22,4 @@ See README.md for what it does and how it reads each agent's transcript.
 - `rexchat dump --target BLOCK` prints what the viewer parsed from an agent pane, without drawing.
 - `REXCHAT_TEST=1` runs a look-only view that never types into the agent pane.
   `REXCHAT_TEXT=1` forces the text renderer; `REXCHAT_CELL=8x16` forces the graphics one.
-  `REXCHAT_STYLE=imessage` or `plain` picks the look for that view without changing the saved setting.
+  `REXCHAT_STYLE=bluebubbles` or `plain` picks the look for that view without changing the saved setting.
