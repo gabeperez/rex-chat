@@ -1975,6 +1975,7 @@ function drawThreadGfx(W: number, H: number): string {
   });
   close();
   if (!welcomed) body.push(...welcomeCard(inner));
+  if (!plain) body.push(""); // keeps the last line off the rows above the field
   function renderItem(m: Item, i: number) {
     const next = items[i + 1], prev = items[i - 1];
     if (plain) {
