@@ -1,0 +1,36 @@
+// What every part of the viewer shares: the environment, the transcript types, the agent pane it
+// shows, and the few bits of view state that several modules change.
+import { homedir } from "os";
+
+export const HOME = homedir();
+export const REX = process.env.REX_BIN || "rex";
+
+export type Role = "user" | "agent" | "event"; // event: a line across the thread, like "Conversation compacted"
+// What the agent did in a turn, in order: what it said between steps, the steps, and its thinking.
+export type Trail = { k: "note" | "step" | "think"; s: string }[];
+// A message the sheet or a reply points at.
+export type MsgRef = { key: string; role: Role; text: string; at?: number };
+export type Msg = { role: Role; text: string; parts?: string[]; at?: number; steps?: string[]; trail?: Trail };
+// Claude's task list (TodoWrite, or TaskCreate/TaskUpdate in newer versions).
+export type Todo = { id: string; text: string; active?: string; status: string };
+export type State = { agent: string; msgs: Msg[]; working: boolean; since: number | null; steps: number; note: string; trail?: Trail; todos?: Todo[]; model?: string; effort?: string };
+
+// REXCHAT_TEST=1: a look-only view for testing. It never types into the agent pane or toggles chat mode.
+export const TEST = !!process.env.REXCHAT_TEST;
+
+// The Rex block of the agent pane this view shows, from --target.
+export let target = "";
+export function setTarget(t: string) { target = t; }
+
+// View state that more than one module changes.
+export const S = {
+  input: "", // the message field
+  flash: "", // a short notice in the status line, shown until flashUntil
+  flashUntil: 0,
+  scroll: 0, // lines scrolled up from the newest
+  lastFrame: "", // "" repaints everything on the next frame
+  menuSel: 0, // highlighted row of the slash-command menu
+  tasksOpen: null as boolean | null, // the task list unfolded (null: the default for the screen)
+  sheetFor: null as MsgRef | null, // the message whose sheet (reactions, Reply, Copy) is open
+  replyTo: null as MsgRef | null, // the message your next one replies to
+};

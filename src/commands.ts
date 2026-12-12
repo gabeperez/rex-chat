@@ -1,0 +1,70 @@
+// The slash-command menu: the agent's own commands, your custom commands and skills, and chat mode's.
+import { existsSync, readFileSync, readdirSync } from "fs";
+import { join } from "path";
+import { prompt, searchMode, state } from "./app.ts";
+import { foreground } from "./rex.ts";
+import { short } from "./sources.ts";
+import { HOME, S, target } from "./state.ts";
+
+// ----- slash commands -----
+export type Cmd = { name: string; desc: string };
+export let commands: Cmd[] | null = null;
+export const CLAUDE_CMDS: [string, string][] = [
+  ["/compact", "summarize the conversation to free space"], ["/clear", "start a fresh conversation"], ["/context", "show what's using the context"],
+  ["/cost", "show token usage"], ["/model", "pick the model"], ["/resume", "resume an earlier conversation"], ["/rewind", "go back to an earlier point"],
+  ["/review", "review a pull request"], ["/init", "write a CLAUDE.md for this project"], ["/memory", "edit memory files"], ["/mcp", "manage MCP servers"],
+  ["/agents", "manage subagents"], ["/permissions", "view tool permissions"], ["/status", "show account and model status"], ["/usage", "show plan usage"],
+  ["/todos", "show the to-do list"], ["/export", "export the conversation"], ["/help", "list commands"],
+];
+export const CODEX_CMDS: [string, string][] = [
+  ["/model", "pick the model"], ["/approvals", "change approval mode"], ["/new", "start a new conversation"], ["/compact", "summarize the conversation"],
+  ["/diff", "show the git diff"], ["/review", "review changes"], ["/status", "show session status"], ["/init", "write an AGENTS.md"], ["/mention", "mention a file"],
+];
+export const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/bluebubbles", "chat mode: message bubbles"], ["/thinking", "chat mode: show or hide thinking and steps (Ctrl+T)"], ["/mode", "switch the agent's mode (Shift+Tab); /mode plan picks one"], ["/tasks", "chat mode: show or fold the task list"], ["/welcome", "chat mode: show or hide the quick tips"], ["/update", "chat mode: install the newest version; /update off stops automatic updates"], ["/code", "leave chat mode"]];
+export function frontDesc(file: string): string {
+  try {
+    const lines = readFileSync(file, "utf8").split("\n");
+    const i = lines.findIndex((l) => /^description:/.test(l));
+    if (i < 0) return "";
+    let v = lines[i].replace(/^description:\s*/, "").trim();
+    // YAML block styles (">-", "|") put the text on the indented lines that follow.
+    if (/^[>|][-+]?$/.test(v) || !v) { const more: string[] = []; for (let k = i + 1; k < lines.length && /^\s+\S/.test(lines[k]); k++) more.push(lines[k].trim()); v = more.join(" "); }
+    return short(v.replace(/^["']|["']$/g, ""), 70);
+  } catch { return ""; }
+}
+// Antigravity's own commands (its menu also lists every skill, read from the skill folders below).
+export const AGY_CMDS: [string, string][] = [
+  ["/add-dir", "add a directory to the workspace"], ["/agents", "list custom agents"], ["/artifact", "view and review artifacts"],
+  ["/btw", "ask a side question"], ["/changelog", "show release notes"], ["/clear", "start a new conversation"], ["/compact", "compact the conversation"],
+  ["/config", "open settings"], ["/context", "show what's using the context"], ["/copy", "copy the last reply"], ["/credits", "show remaining credits"],
+  ["/diff", "view uncommitted changes"], ["/effort", "set the reasoning effort"], ["/feedback", "send feedback"], ["/fork", "branch the conversation"],
+  ["/help", "list commands"], ["/hooks", "manage hooks"], ["/mcp", "manage MCP servers"], ["/model", "pick the model"], ["/open", "open a file"],
+  ["/permissions", "manage tool permissions"], ["/plan", "plan before acting"], ["/projects", "create and edit projects"], ["/rename", "rename the conversation"],
+  ["/resume", "resume an earlier conversation"], ["/rewind", "rewind the conversation"], ["/schedule", "run an instruction on a schedule"],
+  ["/skills", "list skills"], ["/tasks", "view background tasks"], ["/usage", "view model quota"],
+];
+export function loadCommands(): Cmd[] {
+  const out = new Map<string, string>();
+  const kind = state.agent;
+  for (const [n, d] of kind === "Codex" ? CODEX_CMDS : kind === "Claude" ? CLAUDE_CMDS : kind === "Antigravity" ? AGY_CMDS : []) out.set(n, d);
+  if (kind === "Antigravity") for (const d of [join(HOME, ".gemini", "antigravity-cli", "builtin", "skills"), join(HOME, ".gemini", "skills"), join(HOME, ".agents", "skills")])
+    try { for (const f of readdirSync(d)) if (existsSync(join(d, f, "SKILL.md")) && !out.has("/" + f)) out.set("/" + f, frontDesc(join(d, f, "SKILL.md"))); } catch {}
+  const cwd = foreground(target)?.cwd || "";
+  const dirs = kind === "Claude" ? [join(HOME, ".claude"), cwd && join(cwd, ".claude")] : kind === "Codex" ? [join(HOME, ".codex")] : [];
+  for (const d of dirs.filter(Boolean) as string[]) {
+    try { for (const f of readdirSync(join(d, kind === "Codex" ? "prompts" : "commands"))) if (f.endsWith(".md")) out.set("/" + f.slice(0, -3), frontDesc(join(d, kind === "Codex" ? "prompts" : "commands", f))); } catch {}
+    if (kind === "Claude") try { for (const f of readdirSync(join(d, "skills"))) if (existsSync(join(d, "skills", f, "SKILL.md"))) out.set("/" + f, frontDesc(join(d, "skills", f, "SKILL.md"))); } catch {}
+  }
+  for (const [n, d] of CHAT_CMDS) out.set(n, d);
+  return [...out].map(([name, desc]) => ({ name, desc }));
+}
+export function slashMatches(): Cmd[] {
+  if (searchMode || prompt || !/^\/\S*$/.test(S.input)) return [];
+  commands ??= loadCommands();
+  const q = S.input.slice(1).toLowerCase();
+  const first = commands.filter((c) => c.name.slice(1).toLowerCase().startsWith(q));
+  const more = commands.filter((c) => !first.includes(c) && c.name.toLowerCase().includes(q));
+  const all = [...first, ...more].slice(0, 6);
+  if (S.menuSel >= all.length) S.menuSel = 0;
+  return all;
+}
