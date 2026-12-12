@@ -143,7 +143,7 @@ These are internal formats, so an agent update can break a reader. If a chat vie
 
 ## Contributing
 
-Pull requests are welcome. Every PR runs CI: the viewer must compile, the scripts must pass shellcheck, and the history is scanned for secrets. PRs from the owner and collaborators also get an automatic review from Claude, and they can comment `@claude` on an issue or PR to have Claude make the change. Rules for changes are in [CLAUDE.md](CLAUDE.md).
+Pull requests are welcome. Every PR runs CI: the viewer must typecheck, pass its tests and compile, the scripts must pass shellcheck, and the history is scanned for secrets. PRs from the owner and collaborators also get an automatic review from Claude, and they can comment `@claude` on an issue or PR to have Claude make the change. Rules for changes are in [CLAUDE.md](CLAUDE.md).
 
 ### How it's drawn
 
