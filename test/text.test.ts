@@ -1,0 +1,88 @@
+import { describe, expect, test } from "bun:test";
+import { writeFileSync } from "fs";
+import { join } from "path";
+import { csiKey, csiName, keyName } from "../src/keys.ts";
+import { toCells } from "../src/render.ts";
+import { HOME } from "../src/state.ts";
+import { ESC_RE, attachLabel, chips, clip, cutVis, fmtBytes, prose, splitAttachments, vis, wrap, wrapLine } from "../src/text.ts";
+import { newer } from "../src/updates.ts";
+
+describe("width", () => {
+  test("vis and toCells agree for ASCII, CJK-free text, emoji and styles", () => {
+    for (const s of ["hello", "hi 🚀!", "\x1b[1mbold\x1b[0m", "✳ star"]) expect(vis(s)).toBe(toCells(s).length);
+    expect(vis("🚀")).toBe(2);
+    expect(vis("\x1b[38;2;1;2;3mab\x1b[0m")).toBe(2);
+  });
+
+  test("clip and cutVis count visible characters only", () => {
+    expect(clip("hello world", 6)).toBe("hello…\x1b[0m");
+    expect(clip("short", 10)).toBe("short");
+    expect(cutVis("\x1b[1mabc\x1b[22mdef", 4)).toEqual(["\x1b[1mabc\x1b[22md", "ef"]);
+  });
+});
+
+describe("wrapping", () => {
+  test("long words break at the width; lists wrap under their text", () => {
+    expect(wrap("abcdefghij", 4)).toEqual(["abcd", "efgh", "ij"]);
+    expect(wrap("• one two three", 9).map((l) => l.replace(ESC_RE, ""))).toEqual(["• one two", "  three"]);
+  });
+
+  test("typed text keeps each line's trailing space", () => {
+    expect(wrapLine("one two three", 8)).toEqual(["one two ", "three"]);
+  });
+});
+
+describe("Markdown", () => {
+  test("a code block becomes a card you can click to copy", () => {
+    const lines = prose("```ts\nconst x = 1\n```");
+    expect(lines[0]).toContain("▤ ts · 1 line · click to copy");
+    expect(chips.get("▤ ts · 1 line · click to copy")).toBe("const x = 1");
+    expect(lines[1].replace(ESC_RE, "")).toBe("\u0002 const x = 1");
+  });
+
+  test("tables, lists, headings and inline styles", () => {
+    const plain = (t: string) => prose(t).map((l) => l.replace(ESC_RE, "").replace(/[\u0002\u0004]/g, ""));
+    // A table is laid out by wrap() once the width is known: a number column lines up on the right.
+    const table = prose("| a | b |\n|---|---|\n| 1 | 22 |").flatMap((l) => wrap(l, 40)).map((l) => l.replace(ESC_RE, ""));
+    expect(table).toEqual(["a    b", "──────", "1   22", "▦ table · 1 rows · click to copy"]);
+    expect(plain("# Title\n- item\n  - sub\n1. first\n- [x] done")).toEqual(["Title", "• item", "  ◦ sub", "1. first", "☑ done"]);
+    expect(prose("**b** *i* `c`")[0]).toContain("\x1b[1mb\x1b[22m");
+  });
+});
+
+describe("attachments", () => {
+  test("paths of files in a message become attachments", () => {
+    const f = join(HOME, "shot one.png");
+    writeFileSync(f, "x".repeat(2048));
+    const { text, files } = splitAttachments(`look at ${f.replace(/ /g, "\\ ")} please [Image #1]`);
+    expect(text).toBe("look at please");
+    expect(files.map((x) => [x.kind, x.name, x.bytes])).toEqual([["image", "", undefined], ["image", "shot one.png", 2048]]);
+    expect(attachLabel(files)).toBe("📎 2 images · 2 KB");
+    expect(fmtBytes(512)).toBe("512 B");
+    expect(fmtBytes(3 * 1024 * 1024)).toBe("3.0 MB");
+  });
+});
+
+describe("keys", () => {
+  test("escape sequences to key names", () => {
+    expect(csiName("\x1b[1;3D")).toBe("alt+left");
+    expect(csiName("\x1b[3;2~")).toBe("shift+delete");
+    expect(csiName("\x1b[A")).toBe("up");
+    expect(keyName(9, "z")).toBe("super+shift+z");
+    // Bare cursor keys stay in the field; modified ones and the rest can go to the agent.
+    expect(csiKey("\x1b[D")).toBe("");
+    expect(csiKey("\x1b[1;5D")).toBe("ctrl+left");
+    expect(csiKey("\x1b[15~")).toBe("f5");
+  });
+});
+
+describe("updates", () => {
+  test("release numbers compare as numbers", () => {
+    expect(newer("v1.2.10", "v1.2.9")).toBe(true);
+    expect(newer("v1.0.0", "v1.0.0")).toBe(false);
+    expect(newer("v1.0.0", "v1.0.1")).toBe(false);
+    expect(newer("v1.0.0", "")).toBe(true);
+    expect(newer("v2", "v1.9.9")).toBe(true);
+  });
+});
+
