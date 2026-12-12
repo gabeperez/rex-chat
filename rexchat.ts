@@ -3451,8 +3451,8 @@ function onMouse(b: number, x: number, y: number, press: boolean) {
   }
   if (y === 1 && x <= 14) return quit();
   const act = rowActs.find((a) => a.row === y && x >= a.c0 && x <= a.c1);
-  // While the sheet is open, a tap anywhere else closes it.
-  if (sheetFor && !act?.sheet) { const same = tapRef?.key === sheetFor.key; sheetFor = null; lastFrame = ""; if (same || !act) return; }
+  // While the sheet is open, a tap anywhere else closes it; a link or photo tapped then still opens.
+  if (sheetFor && !act?.sheet) { sheetFor = null; lastFrame = ""; tapRef = null; }
   if (act) { act.fn(); lastFrame = ""; return; }
   if (clickText(x, y)) return;
   const h = hits.find((h) => y >= h.r0 && y <= h.r1 && x >= h.c0 && x <= h.c1);
