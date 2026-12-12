@@ -389,8 +389,6 @@ export function wheelBurstStart(): boolean {
   if (fresh) wheelSwallow = false;
   return fresh;
 }
-// Trackpads and phones send a burst of scroll events per swipe; page once per burst.
-export let lastSwipe = 0;
 export function swipePage(fwd: boolean, vertical: boolean) {
   if (!preview || !wheelBurstStart()) return;
   const n = preview.imgs.length;

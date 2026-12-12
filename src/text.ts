@@ -300,9 +300,6 @@ export function clip(s: string, width: number): string {
   return out;
 }
 // Wrap typed text at spaces, keeping each line's trailing space so the cursor lands right.
-export function wrapInput(text: string, width: number): string[] {
-  return text.split("\n").flatMap((p) => wrapLine(p, width));
-}
 export function wrapLine(text: string, width: number): string[] {
   const out: string[] = [];
   let cur = "";

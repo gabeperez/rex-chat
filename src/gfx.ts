@@ -2,7 +2,6 @@
 // bars and link icons drawn behind the text.
 import { existsSync, readFileSync, statSync, openSync, readSync, closeSync, mkdirSync } from "fs";
 import { join } from "path";
-import { state } from "./app.ts";
 import { draw, memo, screenCells } from "./render.ts";
 import { recovered } from "./sources.ts";
 import { HOME, S, TEST } from "./state.ts";
@@ -267,8 +266,6 @@ export function fillRect(rgb: string, row: number, col: number, cols: number, ro
   const pid = (pidCount.get(pc.id) ?? 0) + 1; pidCount.set(pc.id, pid);
   return sendPic(pc) + `${E}${row};${col}H\x1b_Ga=p,i=${pc.id},p=${pid},c=${cols},r=${rows},C=1,z=${z},q=2\x1b\\`;
 }
-export const PANEL = () => (T === DARK ? rgb(24, 24, 26) : rgb(250, 250, 252));
-export const INLINE = () => (T === DARK ? rgb(58, 58, 62) : rgb(214, 214, 219));
 export const SELECT = () => (T === DARK ? rgb(38, 79, 140) : rgb(179, 215, 255));
 export const FOUND = () => rgb(255, 214, 10);
 export function putPic(pc: Pic, screenRow: number, col: number, cols: number, rows: number, from: number, to: number, z = -1, c0 = 0, cw = cols): string {
@@ -279,12 +276,6 @@ export function putPic(pc: Pic, screenRow: number, col: number, cols: number, ro
   // Source crop in image pixels.
   const ih = rows * cellH * pc.sc, y = Math.round((from / rows) * ih), h = Math.round(((to - from) / rows) * ih);
   return sendPic(pc) + `${E}${screenRow + from};${col + c0}H\x1b_Ga=p,i=${pc.id},p=${pid},x=${Math.round(c0 * cellW * pc.sc)},y=${y},w=${Math.round(cw * cellW * pc.sc)},h=${h},c=${cw},r=${to - from},C=1,z=${z},q=1\x1b\\`;
-}
-export function retirePlacements(): string {
-  let out = "";
-  for (const k of placedLast) if (!placedNow.has(k)) { const [i, p] = k.split(":"); out += `\x1b_Ga=d,d=i,i=${i},p=${p},q=2\x1b\\`; }
-  placedLast = placedNow; placedNow = new Set(); pidCount.clear();
-  return out;
 }
 export const hex = (c: string) => "#" + c.split(";").map((n) => Number(n).toString(16).padStart(2, "0")).join("");
 
@@ -319,7 +310,6 @@ export function bubblePic(textCols: number, n: number, fill: string, side: "left
 
 // Photo stack: the front photo with up to two cards peeking out behind its right edge.
 export const stackFront = new Map<string, number>();
-export async function noop() {}
 export function stackPic(key: string, imgs: Img[], front: number, cols: number, rows: number): Pic | null {
   const order = imgs.map((_, i) => imgs[(front + i) % imgs.length]);
   // Photos decode in the background; draw the stack once they're ready.
@@ -354,32 +344,6 @@ export function loadCanvasImage(path: string) {
   return im;
 }
 
-// Avatar colours per agent.
-export function avatarFor(agent: string): [string, string, string] {
-  if (/codex/i.test(agent)) return ["#3A3A3C", "#1C1C1E", "◎"];
-  if (/antigravity|agy|gemini/i.test(agent)) return ["#4C8DF6", "#9B72CB", "▲"];
-  return ["#F0A36B", "#D97757", "✳"];
-}
-export function navPic(W: number): Pic {
-  const dark = T === DARK;
-  return makePic(`nav|${W}|${state.agent}|${dark}|${cellW}x${cellH}`, W * cellW, 3 * cellH, (g, w, h) => {
-    g.fillStyle = dark ? "#161618" : "#F6F6F6"; g.fillRect(0, 0, w, h);
-    g.fillStyle = dark ? "#38383A" : "#C6C6C8"; g.fillRect(0, h - 1, w, 1);
-    const [a, b, glyph] = avatarFor(state.agent);
-    const r = cellH * 0.95, cx = w / 2, cy = cellH * 1.05;
-    const gr = g.createLinearGradient(0, cy - r, 0, cy + r); gr.addColorStop(0, a); gr.addColorStop(1, b);
-    g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
-    // Glyphs are drawn as shapes so they don't depend on fonts.
-    g.strokeStyle = "#fff"; g.fillStyle = "#fff"; g.lineCap = "round"; g.lineWidth = Math.max(1.5, r * 0.16);
-    if (glyph === "✳") {
-      for (let k = 0; k < 8; k++) { const a = (k * Math.PI) / 4; g.beginPath(); g.moveTo(cx + Math.cos(a) * r * 0.12, cy + Math.sin(a) * r * 0.12); g.lineTo(cx + Math.cos(a) * r * 0.55, cy + Math.sin(a) * r * 0.55); g.stroke(); }
-    } else if (glyph === "◎") {
-      g.beginPath(); g.arc(cx, cy, r * 0.45, 0, Math.PI * 2); g.stroke();
-    } else {
-      g.beginPath(); g.moveTo(cx, cy - r * 0.5); g.lineTo(cx + r * 0.45, cy + r * 0.4); g.lineTo(cx - r * 0.45, cy + r * 0.4); g.closePath(); g.fill();
-    }
-  });
-}
 export function composePic(cols: number, rows: number, mode: "send" | "stop" | "mic"): Pic {
   const dark = T === DARK;
   const canSend = mode === "send";

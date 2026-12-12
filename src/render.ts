@@ -488,7 +488,6 @@ export function drawThreadGfx(W: number, H: number): string {
     sheetTop = chipRows.length;
     chipRows.push("", "  " + fg(T.sub) + "“" + clip(excerpt(plainOf(S.sheetFor), inner), inner - 8) + "”" + C.reset);
     if (S.sheetFor.role === "agent") {
-      const cur = reactions[S.sheetFor.key];
       chipRows.push("  " + REACTIONS.map((e) => " " + e + " ").join("  "));
     } else chipRows.push("");
     chipRows.push("");
@@ -866,8 +865,6 @@ export function drawThread(W: number, H: number): string {
   fieldMap = S.input ? { top: inputRow - iv.row, col: margin + 3, lines: iv.lines } : null;
   return out + `${E}${inputRow};${inputCol}H${E}?25h`;
 }
-// The text renderer's photo cards use their own placements; clear them when switching.
-export function retiredClear() { return ""; }
 export let rowMsg = new Map<number, string>();
 export let rowRef = new Map<number, MsgRef>();
 export let rowActs: { row: number; c0: number; c1: number; fn: () => void; sheet?: boolean; btn?: boolean }[] = [];
