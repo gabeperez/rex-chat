@@ -1711,12 +1711,7 @@ function composePic(cols: number, rows: number, mode: "send" | "stop" | "mic"): 
     } else if (mode === "stop") {
       g.fillStyle = dark ? "#3A3A3C" : "#D1D1D6"; g.beginPath(); g.arc(sx, sy, r * 0.8, 0, Math.PI * 2); g.fill();
       g.fillStyle = dark ? "#FFFFFF" : "#1C1C1E"; g.beginPath(); g.roundRect(sx - r * 0.28, sy - r * 0.28, r * 0.56, r * 0.56, 2); g.fill();
-    } else {
-      g.strokeStyle = dark ? "#8E8E93" : "#8E8E93"; g.lineWidth = 1.6; g.lineCap = "round";
-      g.beginPath(); g.roundRect(sx - 3, sy - 7, 6, 10, 3); g.stroke();
-      g.beginPath(); g.arc(sx, sy - 1, 6, 0.1 * Math.PI, 0.9 * Math.PI); g.stroke();
-      g.beginPath(); g.moveTo(sx, sy + 5); g.lineTo(sx, sy + 8); g.stroke();
-    }
+    } // an empty field shows no button: there's nothing to send and no voice messages
   });
 }
 // Thumbnails of photos about to be sent: rounded cards with a small remove badge.
