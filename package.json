@@ -2,7 +2,15 @@
   "name": "rex-chat",
   "private": true,
   "description": "Chat mode for Rex",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
   "dependencies": {
     "@napi-rs/canvas": "^1.2.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
   }
 }
