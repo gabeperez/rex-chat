@@ -1699,12 +1699,8 @@ function composePic(cols: number, rows: number, mode: "send" | "stop" | "mic"): 
   return makePic(`cmp|${cols}|${rows}|${mode}|${dark}|${cellW}x${cellH}`, cols * cellW, rows * cellH, (g, w, h) => {
     const r = cellH * 0.62;
     const cy = h - cellH * 1.5; // middle of the last text row
-    // "+" button
-    g.fillStyle = dark ? "#2C2C2E" : "#E9E9EB"; g.beginPath(); g.arc(cellW * 2, cy, r, 0, Math.PI * 2); g.fill();
-    g.strokeStyle = dark ? "#AEAEB2" : "#8E8E93"; g.lineWidth = 1.6; g.beginPath();
-    g.moveTo(cellW * 2 - r * 0.45, cy); g.lineTo(cellW * 2 + r * 0.45, cy); g.moveTo(cellW * 2, cy - r * 0.45); g.lineTo(cellW * 2, cy + r * 0.45); g.stroke();
-    // Field
-    const fx = cellW * 4, fw = w - fx - 2, fy = cellH * 0.4, fh = h - cellH * 0.8;
+    // Field. No "+" button: a terminal can't open the phone's photo picker; drop or paste files instead.
+    const fx = cellW, fw = w - fx - 2, fy = cellH * 0.4, fh = h - cellH * 0.8;
     g.strokeStyle = dark ? "#3A3A3C" : "#C6C6C8"; g.lineWidth = 1; g.beginPath(); g.roundRect(fx + 0.5, fy, fw - 1, fh, Math.min(cellH * 0.75, fh / 2)); g.stroke();
     // Send button
     const sx = w - cellW * 2 - 2, sy = cy;
@@ -1870,7 +1866,7 @@ function drawThreadGfx(W: number, H: number): string {
   // The plain look keeps lines to a readable 110 columns, centred.
   const margin = plain ? Math.max(0, Math.floor((W - Math.max(20, Math.min(W - 4, 110))) / 2)) : W > 166 ? Math.floor((W - 160) / 2) : W >= 100 ? 3 : 0;
   const inner = plain ? Math.max(20, Math.min(W - 4, 110)) : Math.max(24, W - margin * 2);
-  const ind = plain ? 2 : 6; // where the compose text and the photo tray start
+  const ind = plain ? 2 : 3; // where the compose text and the photo tray start
   // Phones use most of the width; wider screens keep a readable column.
   const maxText = Math.max(10, Math.floor(inner * (W >= 100 ? 0.62 : W >= 70 ? 0.74 : 0.92)) - 6);
   const msgs = state.msgs;
@@ -2118,7 +2114,7 @@ function drawThreadGfx(W: number, H: number): string {
   }
 
   // Compose bar: "+" button, rounded field (picture) and the typed text on top.
-  const fieldCols = plain ? inner - 3 : inner - 9;
+  const fieldCols = plain ? inner - 3 : inner - 7;
   const iv = inputView(fieldCols);
   const shown = input ? iv.shown : [""];
   const canSend = !!(input.trim() || attached.length);
@@ -2156,7 +2152,7 @@ function drawThreadGfx(W: number, H: number): string {
       chipRows.push("  " + REACTIONS.map((e) => " " + e + " ").join("  "));
     } else chipRows.push("");
     chipRows.push("");
-    chipRows.push("  " + fg(T.blue) + " Reply " + C.reset + "   " + fg(T.blue) + " Copy " + C.reset + "   " + fg(T.text) + " Cancel " + C.reset);
+    chipRows.push("  " + fg(T.blue) + " Reply " + C.reset + "   " + fg(T.blue) + " Copy " + C.reset + "   " + fg(T.text) + " Cancel " + C.reset, "");
   } else if (replyTo) {
     replyRow = chipRows.length;
     chipRows.push("  " + fg(T.sub) + "↩ Replying to “" + clip(excerpt(plainOf(replyTo), inner), inner - 26) + "”  " + C.reset + fg(T.blue) + "✕" + C.reset);
@@ -2188,8 +2184,8 @@ function drawThreadGfx(W: number, H: number): string {
       : suggestion && !state.working && !prompt ? fg(T.sub) + clip(suggestion, fieldCols - 8) + "  " + fg(T.hair) + "Tab" + C.reset
       : fg(T.sub) + hintIdle + C.reset;
     // The field ends where the send button begins; hints that don't fit are cut, never wrapped.
-    const fit = input && !searchMode ? content : clip(content, plain ? inner - 2 : inner - 13);
-    bar.push(plain ? (i === 0 ? fg(T.blue) + "›" + C.reset + " " : "  ") + fit : " ".repeat(6) + fit);
+    const fit = input && !searchMode ? content : clip(content, plain ? inner - 2 : inner - 8);
+    bar.push(plain ? (i === 0 ? fg(T.blue) + "›" + C.reset + " " : "  ") + fit : " ".repeat(ind) + fit);
   });
   if (plain) {
     // A rule, then a status line (working, ready, messages), then the input.
@@ -2292,7 +2288,7 @@ function drawThreadGfx(W: number, H: number): string {
   // Tapping a suggestion fills it in.
   if (!input && suggestion && !state.working && !prompt && !searchMode) rowActs.push({ row: plain ? rows.length - padBottom - shown.length + 1 : rows.length - 1, c0: margin + 1, c1: margin + inner - 6, fn: () => { input = suggestion; } });
   if (plain && state.working) rowActs.push({ row: rows.length - padBottom - shown.length - 1, c0: margin + inner - 6, c1: margin + inner, fn: stopAgent });
-  if (!plain) rowActs.push({ row: rows.length - 1, c0: margin + inner - 5, c1: margin + inner, fn: () => {
+  if (!plain) rowActs.push({ row: rows.length - 1, c0: margin + inner - 4, c1: margin + inner, btn: true, fn: () => {
     if (input.trim() || attached.length) { const t = input; input = ""; send(t); } else if (state.working) stopAgent();
   } });
   const visLines = end - start;
@@ -2966,7 +2962,7 @@ function swipePage(fwd: boolean, vertical: boolean) {
   preview.idx = (preview.idx + (fwd ? 1 : n - 1)) % n;
 }
 let rowMsg = new Map<number, string>();
-let rowActs: { row: number; c0: number; c1: number; fn: () => void; sheet?: boolean }[] = [];
+let rowActs: { row: number; c0: number; c1: number; fn: () => void; sheet?: boolean; btn?: boolean }[] = [];
 const expandedSteps = new Set<string>();
 let threadRows: [number, number] = [0, 0];
 
@@ -3417,7 +3413,8 @@ function onMouse(b: number, x: number, y: number, press: boolean) {
   // Left button: press starts a possible selection, motion extends it, release copies or clicks.
   if (!preview && (b === 0 || b === 32)) {
     if (b === 0 && press) {
-      if (clickField(x, y, false)) { fieldDrag = true; draw(); return; }
+      const onBtn = rowActs.some((a) => a.btn && a.row === y && x >= a.c0 && x <= a.c1);
+      if (!onBtn && clickField(x, y, false)) { fieldDrag = true; draw(); return; }
       drag = { x, y, moved: false }; pressChunk = inputChunk; if (sel) { sel = null; lastFrame = ""; } return;
     }
     if (fieldDrag) { if (b === 32) { const a = anchor ?? cur; if (clickField(x, y, false)) { anchor = a === cur ? null : a; draw(); } } else fieldDrag = false; return; }
