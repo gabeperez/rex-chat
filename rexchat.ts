@@ -3394,8 +3394,31 @@ function clickText(x: number, y: number): boolean {
   const row = cells.map((c) => (c === "" ? "\u0001" : c)).join("");
   const at = (i: number, len: number) => x - 1 >= i && x - 1 < i + len;
   for (const [label, content] of chips) { const i = row.indexOf(label); if (i >= 0 && at(i, label.length)) { copyText(content); return true; } }
-  for (const m of row.matchAll(/https?:\/\/[^\s\u0001)\]>"']+/g)) if (at(m.index!, m[0].length)) { openLink(m[0].replace(/[.,;:]+$/, "")); return true; }
+  for (const m of row.matchAll(/https?:\/\/[^\s\u0001)\]>"']+/g)) if (at(m.index!, m[0].length)) {
+    // On a wrapped link this row holds only its start; the message has all of it.
+    const full = (rowMsg.get(y)?.match(/https?:\/\/[^\s)\]>"']+/g) || []).find((u) => u.startsWith(m[0]) && u.length > m[0].length);
+    openLink((full || m[0]).replace(/[.,;:]+$/, "")); return true;
+  }
   for (const [text, url] of links) { let i = row.indexOf(text); while (i >= 0) { if (at(i, text.length)) { openLink(url); return true; } i = row.indexOf(text, i + 1); } }
+  // A long link wraps, and its later lines don't start with https://: take the word under the tap
+  // (or just right of a link icon) and open the message's link that contains it.
+  const msg = rowMsg.get(y);
+  if (msg) {
+    const word = (c: string) => !!c && !/[\s\u0001\u00a0]/.test(c);
+    let i = x - 1;
+    while (i < row.length && i < x + 2 && !word(row[i])) i++;
+    if (word(row[i])) {
+      let a = i, b = i;
+      while (a > 0 && word(row[a - 1])) a--;
+      while (b < row.length - 1 && word(row[b + 1])) b++;
+      const w = row.slice(a, b + 1).replace(/[.,;:]+$/, "");
+      // Only a real piece of a wrapped link: it starts the link, or joins the line above or below to make part of it.
+      const words = (r: number) => (screenCells[r - 1] || []).join("").replace(/[\u00a0]/g, " ").trim().split(/\s+/);
+      const prev = words(y - 1).pop() || "", next = words(y + 1)[0] || "";
+      const url = (msg.match(/https?:\/\/[^\s)\]>"']+/g) || []).find((u) => u.includes(w) && (/^https?:/.test(w) || (a === row.search(/\S/) && u.includes(prev + w)) || (b === row.trimEnd().length - 1 && u.includes(w + next))));
+      if (url) { openLink(url.replace(/[.,;:]+$/, "")); return true; }
+    }
+  }
   return false;
 }
 function openLink(url: string) {
