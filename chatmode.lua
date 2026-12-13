@@ -204,6 +204,63 @@ rex.action {
 
 rex.bind("ctrl+a>c", "chat_mode")
 
+-- The media strip: a short pane under an agent showing the photos, videos, files and links in its
+-- conversation, so they can be opened from the normal terminal view too. It works with or without
+-- chat mode and stays until toggled off. Its label names the agent it belongs to.
+local STRIP = "media:"
+local STRIP_ROWS = 7
+local function strip_for(list, agent_id)
+  for _, b in ipairs(list) do if (b.label or "") == STRIP .. agent_id then return b.block_id end end
+end
+-- The agent a pane belongs to: itself, the agent behind a chat view, or the one a strip shows.
+local function agent_of(list, id)
+  local me = find(list, id)
+  local l = me and me.label or ""
+  if l:sub(1, #STRIP) == STRIP then return l:sub(#STRIP + 1) end
+  return agent_for(list, id, l) or id
+end
+local function strip_toggle(ctx)
+  local sid = ctx.session_id
+  if not ctx.block_id then error("Media strip: no focused pane") end
+  local list = blocks(sid)
+  local agent_id = agent_of(list, ctx.block_id)
+  local agent = find(list, agent_id)
+  if not agent then error("Media strip: agent pane not found") end
+  local open = strip_for(list, agent_id)
+  if open then call("block.close", { session_id = sid, block_id = open }); return { mode = "strip off" } end
+  -- With chat mode on, the agent is hidden and the chat view holds its place.
+  local anchor = agent_id
+  if agent.placement == "detached" then
+    local chat_id = parse_hidden(agent.label)
+    if chat_id and find(list, chat_id) then anchor = chat_id end
+  end
+  -- About STRIP_ROWS rows on the smallest screen showing the pane (a phone, usually).
+  local rows = 40
+  local ok, size = pcall(call, "block.method", { session_id = sid, block_id = anchor, method = "size" })
+  if ok and type(size) == "table" then
+    rows = size.rows or rows
+    for _, d in ipairs(size.desired or {}) do if d.rows and d.rows < rows then rows = d.rows end end
+  end
+  local ratio = math.max(0.6, math.min(0.92, 1 - STRIP_ROWS / math.max(rows, 1)))
+  call("session.new_split", {
+    session_id = sid, anchor_id = anchor, direction = "vertical", side = "after", focus = false, ratio = ratio,
+    layout = { block = {
+      flavor = "com.superlogical.terminal.shell", label = STRIP .. agent_id,
+      options = { command = { VIEWER, "strip", "--target", agent_id }, exit = { on_completion = true } },
+    } },
+  })
+  return { mode = "strip on" }
+end
+rex.action {
+  name = "chat_strip",
+  title = "Media strip: toggle",
+  description = "Show the photos, videos, files and links from the agent in this pane, under it",
+  category = "Agents",
+  keywords = "media strip photos videos files links attachments",
+  run = logged("strip", strip_toggle),
+}
+rex.bind("ctrl+a>m", "chat_strip")
+
 
 -- Keys of a Mac text field that Rex keeps for itself (Cmd+A selects the whole pane, say). In a
 -- chat view they go to the message field, which knows what to do with them; in any other pane

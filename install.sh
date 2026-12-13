@@ -76,7 +76,7 @@ if [ "${1:-}" = "--uninstall" ]; then
   rm -rf "$SHARE" "$SHARE.new" "$SHARE.old" "$SHARE.updating"
   strip_hook "$HOME/.claude/settings.json"
   strip_hook "$HOME/.codex/hooks.json"
-  rm -f "$HOME/.claude/commands/chat.md"
+  rm -f "$HOME/.claude/commands/chat.md" "$HOME/.claude/commands/strip.md"
   command -v rex >/dev/null 2>&1 && rex config reload >/dev/null 2>&1 || true
   say "rex-chat removed."
   exit 0
@@ -150,7 +150,7 @@ elif [ "${1:-}" = "--hooks" ]; then
   add_hook "$HOME/.claude/settings.json"
   add_hook "$HOME/.codex/hooks.json"
   mkdir -p "$HOME/.claude/commands"
-  cp "$SRC/commands/chat.md" "$HOME/.claude/commands/chat.md"
+  cp "$SRC/commands/chat.md" "$SRC/commands/strip.md" "$HOME/.claude/commands/"
   say "  Codex asks you to review new hooks the next time it starts; trust this one for /chat to work there."
 else
   say "Add /chat for Claude Code and Codex with: ./install.sh --hooks"

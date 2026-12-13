@@ -89,6 +89,8 @@ export function send(text: string, submit = "enter") {
   const md = text.trim().match(/^\/mode(?:\s+(\S+))?$/);
   if (!attached.length && md) { cycleMode((md[1] || "").toLowerCase()); return; }
   if (!attached.length && text.trim() === "/welcome") { setWelcomed(!welcomed); return; }
+  // The media strip belongs to the agent, so it stays when you leave chat mode.
+  if (!attached.length && text.trim() === "/strip") { if (!TEST) rexRun(["do", "chat_strip", "-s", target, "-b", target]); S.flash = "Media strip toggled"; S.flashUntil = Date.now() + 2500; return; }
   const up = text.trim().match(/^\/update(?:\s+(on|off))?$/);
   if (!attached.length && up) { if (up[1]) setAutoUpdate(up[1] === "on"); else checkUpdate(true); return; }
   if (!attached.length && text.trim() === "/tasks") { S.tasksOpen = !(S.tasksOpen ?? (process.stdout.columns || 80) >= 70); return; }

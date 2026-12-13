@@ -14,6 +14,7 @@ import { C, E, ESC_RE, ICONS, IMAGE_EXT, PATH_RE, TABLE_MARK, VIDEO_EXT, attachL
 import type { Attach } from "./text.ts";
 import { BASE, DARK, T, bg, chatStyle, fg, showThinking, welcomed } from "./theme.ts";
 import { openPreview } from "./preview.ts";
+import { drawStrip } from "./strip.ts";
 import { updateNote } from "./updates.ts";
 import { REACTIONS, excerpt, msgKey, react, reactions, sheetExtra, splitNotes } from "./reactions.ts";
 
@@ -802,6 +803,7 @@ function selectText(m: MsgRef) {
   });
 }
 export function draw() {
+  if (S.strip) return drawStrip(); // a photo finishing its conversion asks for a redraw
   const t0 = performance.now();
   // Read the size fresh every frame: a resize signal can go missing (the iPhone keyboard
   // closing, say), which left the old, shorter frame on screen.
