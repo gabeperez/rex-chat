@@ -157,3 +157,13 @@ describe("AgySource", () => {
     expect(src.poll()).toBe(st);
   });
 });
+
+describe("files the agent sends with a tool", () => {
+  test("SendUserFile becomes its own message: the caption, then each file", async () => {
+    const { ClaudeSource } = await import("../src/sources.ts");
+    const s = new ClaudeSource(0);
+    s.tool({ name: "SendUserFile", input: { files: ["/tmp/a clip.mp4", "/tmp/notes.txt"], caption: "Here you go" } });
+    expect(s.msgs.at(-1)?.text).toBe("Here you go\n\nfile:///tmp/a\\ clip.mp4\nfile:///tmp/notes.txt");
+    expect(s.msgs.at(-1)?.steps).toEqual([]);
+  });
+});

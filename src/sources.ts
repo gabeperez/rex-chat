@@ -245,6 +245,13 @@ export class ClaudeSource {
       const t = this.todos.find((t) => t.id === String(a.taskId));
       if (t && a.status === "deleted") this.todos = this.todos.filter((y) => y !== t);
       else if (t) { this.todos = [...this.todos]; Object.assign(t, a.status ? { status: a.status } : {}, a.subject ? { text: a.subject } : {}, a.activeForm ? { active: a.activeForm } : {}); }
+    } else if (/^(SendUserFile|SendFile|send_file)$/.test(x.name) && (Array.isArray(a.files) || a.file || a.path)) {
+      // Files the agent hands you: shown as their own message, the caption then each file. The
+      // file:// prefix marks them as sent, so any kind of file gets a chip, not only documents.
+      const files: string[] = (Array.isArray(a.files) ? a.files : [a.file || a.path]).filter((f: any) => typeof f === "string");
+      const text = [typeof a.caption === "string" ? a.caption.trim() : "", files.map((f) => "file://" + f.replace(/ /g, "\\ ")).join("\n")].filter(Boolean).join("\n\n");
+      // No steps of its own: the reply before it already lists them, including this one.
+      if (files.length) { const l = pushMsg(this.msgs, "agent", text, at); if (l) { l.steps = []; l.trail = []; } }
     } else if (x.name === "ExitPlanMode") {
       // The plan you're asked to approve: it lives in the tool call, not in Claude's text.
       let plan = typeof a.plan === "string" ? a.plan : "";

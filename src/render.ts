@@ -195,8 +195,8 @@ export const agentPhotos = (text: string): Img[] => memoize(`ap|${text}`, () =>
 // shown as chips under its reply. Source code it mentions stays text: it names those all the time.
 export const DOC_EXT = /\.(pdf|html?|csv|tsv|xlsx?|docx?|pptx?|key|pages|numbers|rtf|epub|zip|mp3|m4a|wav|aac|flac|ics|vcf)$/i;
 export const agentFiles = (text: string): { path: string; name: string; bytes: number }[] => memoize(`af|${text}`, () =>
-  [...new Set(text.match(PATH_RE) || [])].map((p) => p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME).replace(/[.,;:)]+$/, ""))
-    .filter((p) => DOC_EXT.test(p) && existsSync(p))
+  [...new Set(text.match(PATH_RE) || [])].map((p) => ({ sent: p.startsWith("file://"), p: p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME).replace(/[.,;:)]+$/, "") }))
+    .filter(({ sent, p }) => (sent ? !IMAGE_EXT.test(p) && !VIDEO_EXT.test(p) : DOC_EXT.test(p)) && existsSync(p)).map(({ p }) => p)
     .flatMap((p) => { try { const st = statSync(p); return st.isFile() ? [{ path: p, name: p.split("/").pop() || p, bytes: st.size }] : []; } catch { return []; } }));
 // The reply's text without the paths of photos shown as thumbnails under it.
 export const withoutPhotoPaths = (text: string): string => memoize(`np|${text}`, () =>
@@ -204,7 +204,7 @@ export const withoutPhotoPaths = (text: string): string => memoize(`np|${text}`,
   text.replace(new RegExp(PATH_RE.source + "([.,;]?)", "g"), (whole, ...g) => {
     const tail = String(g[0] ?? ""), p = whole.slice(0, whole.length - tail.length);
     const f = p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME);
-    return (IMAGE_EXT.test(f) || VIDEO_EXT.test(f) || DOC_EXT.test(f)) && existsSync(f) ? "\u0000" : whole;
+    return (IMAGE_EXT.test(f) || VIDEO_EXT.test(f) || DOC_EXT.test(f) || p.startsWith("file://")) && existsSync(f) ? "\u0000" : whole;
   }).replace(/ ?\u0000 ?/g, (m) => (m.length > 2 ? " " : "")).replace(/``|\*\*\*\*/g, "").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim());
 // Where the field's text sits on screen, so a click can put the cursor there.
 export let fieldMap: { top: number; col: number; lines: { s: string; at: number }[] } | null = null;
@@ -417,7 +417,7 @@ export function drawThreadGfx(W: number, H: number): string {
         body[top] = " ".repeat(ec) + rx;
         layers.push({ line: top, rows: 1, col: ec - 1, cols: 4, pc: badgePic(), z: -1 });
       }
-      if (shown.length) { close(); pushPhotos(shown, "left"); }
+      if (shown.length) { close(); pushPhotos(shown, "left"); body.push(""); }
       if (agentFiles(m.text).length) { close(); pushFiles(m.text); }
       if (runEnd) {
         close();

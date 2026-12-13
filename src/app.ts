@@ -702,7 +702,7 @@ export function onMouse(b: number, x: number, y: number, press: boolean) {
 export async function openPhotos(imgs: Img[]) {
   const files = imgs.map((im) => (existsSync(im.src) ? im.src : im.png)).filter((f) => existsSync(f));
   if (!files.length) return;
-  S.flash = "Opening photo…"; S.flashUntil = Date.now() + 3000;
+  S.flash = VIDEO_EXT.test(files[0]) ? "Opening video…" : "Opening photo…"; S.flashUntil = Date.now() + 3000;
   // One photo at a time: iOS shows only the last of several files, so the tapped one goes alone.
   const pr = Bun.spawn([REX, "open", files[0]], { stdout: "ignore", stderr: "ignore" });
   if (await pr.exited) { preview = { imgs, idx: 0 }; S.flash = ""; S.lastFrame = ""; draw(); }
