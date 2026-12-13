@@ -4,7 +4,7 @@ import { join } from "path";
 import { csiKey, csiName, keyName } from "../src/keys.ts";
 import { toCells } from "../src/render.ts";
 import { HOME } from "../src/state.ts";
-import { ESC_RE, PATH_RE, attachLabel, charW, chips, clip, cutVis, fmtBytes, prose, splitAttachments, vis, wrap, wrapLine } from "../src/text.ts";
+import { ESC_RE, PATH_RE, attachLabel, charW, chips, clip, cutVis, fmtBytes, inline, links, prose, splitAttachments, vis, wrap, wrapLine } from "../src/text.ts";
 import { newer } from "../src/updates.ts";
 
 describe("width", () => {
@@ -134,5 +134,13 @@ describe("tables", () => {
   test("too narrow for columns, each row becomes a card", () => {
     const out = lay("| Name | Size | Notes |\n|---|---|---|\n| alpha | 12 MB | a long note that has to wrap |", 24);
     expect(out.slice(0, 6)).toEqual(["alpha", "  Size", "    12 MB", "  Notes", "    a long note that has", "    to wrap"]);
+  });
+});
+
+describe("named links", () => {
+  test("bold before a named link doesn't swallow the line", () => {
+    const out = inline("**3. A named link** (tap them): [the release page](https://example.com/releases/v1)");
+    expect(out.replace(ESC_RE, "").replace(/\u00a0/g, "").trim()).toBe("3. A named link (tap them): the release page");
+    expect(links.get("the release page")).toBe("https://example.com/releases/v1");
   });
 });

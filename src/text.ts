@@ -73,15 +73,19 @@ export const chipBg = () => (T === DARK ? "\x1b[48;2;58;58;62m" : "\x1b[48;2;214
 export function inline(t: string): string {
   const spans: string[] = [];
   t = t.replace(/`([^`]+)`/g, (_m, c) => { spans.push(c); return `\u0003${spans.length - 1}\u0003`; });
+  // Named links come out before the styles: bold and the rest add escape codes with a "[" in them,
+  // which the link pattern would otherwise take for the start of a link.
+  const named: string[] = [];
+  t = t
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, x, u) => { links.set(x, u); named.push(linkText(x, u)); return `\u0006${named.length - 1}\u0006`; })
+    .replace(/\[([^\]]+)\]\((?:file:\/\/)?[^)]+\)/g, "$1");
   t = t
     .replace(/\*\*([^*]+)\*\*|__([^_]+)__/g, (_m, a, b) => `\x1b[1m${a ?? b}\x1b[22m`)
     .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\*)/g, (_m, p, a) => `${p}\x1b[3m${a}\x1b[23m`)
     .replace(/(^|\W)_([^_\s][^_]*?)_(?=\W|$)/g, (_m, p, a) => `${p}\x1b[3m${a}\x1b[23m`)
     .replace(/~~([^~]+)~~/g, "\x1b[9m$1\x1b[29m")
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, x, u) => { links.set(x, u); return linkText(x, u); })
-    .replace(/\[([^\]]+)\]\((?:file:\/\/)?[^)]+\)/g, "$1")
     .replace(/(^|[\s(])(https?:\/\/[^\s)\]>"'\x1b]+[^\s)\]>"'.,;:\x1b])/g, (_m, p, u) => p + linkText(u, u));
-  return t.replace(/\u0003(\d+)\u0003/g, (_m, k) => `${chipBg()}${spans[+k]}\x1b[49m`);
+  return t.replace(/\u0006(\d+)\u0006/g, (_m, k) => named[+k]).replace(/\u0003(\d+)\u0003/g, (_m, k) => `${chipBg()}${spans[+k]}\x1b[49m`);
 }
 // A light touch of colour in code: comments dimmed, strings tinted.
 export function codeColor(l: string): string {
