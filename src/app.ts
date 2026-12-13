@@ -559,7 +559,9 @@ function pickTap(x: number, y: number) {
   const cells = screenCells[y - 1] || [];
   const w = wordAt(cells, x);
   if (!w) return;
-  if (!pk.a) { pk.a = { ...at, x: w.c0, cells }; pk.b = { ...at, x: w.c1, cells }; return; }
+  // First tap: where to start. Second: where to stop. A third starts over.
+  if (!pk.a || pk.done) { pk.a = { ...at, x: w.c0, cells }; pk.b = { ...at, x: w.c1, cells }; pk.done = false; return; }
+  pk.done = true;
   // The end snaps to the far side of its word, whichever way it lies from the start.
   const ya = lineRow(pk.a.key, pk.a.dl) ?? 0, before = y < ya || (y === ya && x < pk.a.x);
   if (before) { pk.b = { ...pk.a, x: wordAt(pk.a.cells, pk.a.x)?.c1 ?? pk.a.x }; pk.a = { ...at, x: w.c0, cells }; }

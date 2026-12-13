@@ -518,7 +518,7 @@ export function drawThreadGfx(W: number, H: number): string {
   const btnRows = sheetBtns.length ? sheetBtns[sheetBtns.length - 1].row + 1 : 0;
   if (S.pick) {
     sheetTop = chipRows.length;
-    const hint = !S.pick.a ? "Tap the first word to copy" : "Tap another word to move the end";
+    const hint = !S.pick.a ? "Tap (don't hold) where to start" : !S.pick.done ? "Now tap where to stop" : "Tap Copy, or tap to start over";
     chipRows.push("", "  " + fg(T.sub) + hint + C.reset, "", "");
     for (let r = 0; r < btnRows; r++) chipRows.push("  " + sheetBtns.filter((b) => b.row === r).map((b) => fg(b.color) + " " + b.label + " " + C.reset).join("  "));
     chipRows.push("");

@@ -36,5 +36,5 @@ export const S = {
   tasksOpen: null as boolean | null, // the task list unfolded (null: the default for the screen)
   sheetFor: null as MsgRef | null, // the message whose sheet (reactions, Reply, Copy) is open
   replyTo: null as MsgRef | null, // the message your next one replies to
-  pick: null as { ref: MsgRef; a?: PickEnd; b?: PickEnd } | null, // tap-to-select in one message
+  pick: null as { ref: MsgRef; a?: PickEnd; b?: PickEnd; done?: boolean } | null, // tap-to-select in one message
 };
