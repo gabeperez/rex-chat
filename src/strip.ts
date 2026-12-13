@@ -41,7 +41,7 @@ export function stripItems(msgs: Msg[]): Item[] {
   return out;
 }
 
-let items: Item[] = [], first = 0, hits: { c0: number; c1: number; r0: number; r1: number; it?: Item; filter?: Filter; page?: number }[] = [], lastFrame = "";
+let items: Item[] = [], first = 0, hits: { c0: number; c1: number; r0: number; r1: number; it?: Item; filter?: Filter; page?: number }[] = [];
 let cellsKnown = false, step = 1, lastSize = ""; // step: one row of tiles, what a swipe moves
 type Filter = "all" | Item["kind"];
 let filter: Filter = "all";
@@ -75,62 +75,52 @@ export function videoLength(path: string): string {
 }
 
 // A picture cropped to a rounded square, the way a photo library shows them. Each photo is drawn
-// once at one size and scaled to its tile: tiles drawn per size (the Mac's small ones, the phone's
-// big ones) filled the picture memory Rex keeps per pane, and it dropped them.
-const onScreen = new Set<number>(), inTerminal = new Set<number>(), retried = new Map<number, number>();
-function tile(img: Img, row: number, col: number, cols: number, rows: number): string {
+// once at one size and scaled to its tile, so it is sent once and only moved after that.
+const inTerminal = new Set<number>(), retried = new Map<number, number>(), seenAt = new Map<number, number>();
+function tilePic(img: Img) {
   const im = loadCanvasImage(img.png);
-  if (!im || !im.width) return "";
-  const pc = makePic(`t|${img.png}`, 128, 128, (g, W, H) => {
+  if (!im || !im.width) return null;
+  return makePic(`t|${img.png}`, 128, 128, (g, W, H) => {
     g.save(); g.beginPath(); g.roundRect(0, 0, W, H, 6); g.clip();
     const sc = Math.max(W / im.width, H / im.height);
     g.drawImage(im, (W - im.width * sc) / 2, (H - im.height * sc) / 2, im.width * sc, im.height * sc);
     g.restore();
   });
-  onScreen.add(pc.id); inTerminal.add(pc.id);
-  return sendPic(pc) + `${E}${row};${col}H\x1b_Ga=p,i=${pc.id},p=1,c=${cols},r=${rows},C=1,z=-1,q=1\x1b\\`;
 }
-// Placements of pictures no longer on screen go at once; their data stays a while, so scrolling
-// back and forth doesn't send them again, and goes after 20 seconds unseen or when many are held.
-// (Deleting and resending on every scroll step made the tiles blink.)
-const placed = new Set<number>(), seenAt = new Map<number, number>();
-function tidyPictures(): string {
-  let out = "";
-  const now = Date.now();
-  for (const id of onScreen) seenAt.set(id, now);
-  for (const id of placed) if (!onScreen.has(id)) out += `\x1b_Ga=d,d=i,i=${id},q=2\x1b\\`;
-  placed.clear(); for (const id of onScreen) placed.add(id);
-  const idle = [...inTerminal].filter((id) => !onScreen.has(id)).sort((a, b) => (seenAt.get(a) ?? 0) - (seenAt.get(b) ?? 0));
-  for (const id of idle) {
-    if (now - (seenAt.get(id) ?? 0) < 20000 && inTerminal.size <= 36) continue;
-    out += `\x1b_Ga=d,d=I,i=${id},q=2\x1b\\`; inTerminal.delete(id); picSent.delete(id); seenAt.delete(id);
-  }
-  return out;
-}
+// What is on screen now: each row's text, and where each picture sits. A frame writes only what
+// differs from the last one, the way chat mode paints: the screen is never cleared, a picture that
+// didn't move isn't touched, and one that scrolled off only loses its placement. (Clearing the screen
+// every frame dropped the pictures, so each scroll step sent them all again.)
+let painted: string[] = [];
+const placedAt = new Map<number, string>();
+function repaintAll() { painted = []; placedAt.clear(); }
 
 export function drawStrip() {
   // Read fresh: a resize signal can go missing when the pane moves between devices.
   let W = process.stdout.columns || 80, H = process.stdout.rows || 7;
   try { const ws = process.stdout.getWindowSize?.(); if (ws?.[0] && ws?.[1]) [W, H] = ws; } catch {}
-  if (`${W}x${H}` !== lastSize) { lastSize = `${W}x${H}`; lastFrame = ""; }
+  if (`${W}x${H}` !== lastSize) { lastSize = `${W}x${H}`; repaintAll(); }
   const gfx = graphics() && cellsKnown;
   // Tall (a phone shows panes one at a time, so the strip gets the whole screen): a grid of square
   // tiles. Short (under the agent on a big screen): one row of them.
   const grid = H >= 14;
   const flash = S.flash && Date.now() < S.flashUntil ? S.flash : "";
   const list = shown();
-  let out = "", imgs = "";
+  // Text goes into rows as pieces at columns; pictures into a list of placements.
+  const segs: { col: number; s: string }[][] = Array.from({ length: H + 1 }, () => []);
+  const put = (row: number, col: number, t: string) => { if (row >= 1 && row <= H) segs[row].push({ col, s: t }); };
+  const want = new Map<number, { pc: any; at: string }>();
   hits = [];
-  onScreen.clear();
   // The filters, as pills; a kind with nothing in it isn't offered.
-  let pills = " ", pc = 2;
+  const pillRow = grid ? 2 : 1;
+  let pc = 2;
   for (const [f, name] of FILTERS) {
     const n = f === "all" ? items.length : items.filter((x) => x.kind === f).length;
     if (!n && f !== "all") continue;
     const lab = ` ${name} ${n} `;
     if (pc + vis(lab) > W - 1) break;
-    pills += (f === filter ? bg(T.blue) + fg("255;255;255") + C.bold : bg(T.chip) + fg(T.text)) + lab + C.reset + " ";
-    hits.push({ c0: pc, c1: pc + vis(lab) - 1, r0: grid ? 2 : 1, r1: grid ? 2 : 1, filter: f });
+    put(pillRow, pc, (f === filter ? bg(T.blue) + fg("255;255;255") + C.bold : bg(T.chip) + fg(T.text)) + lab + C.reset);
+    hits.push({ c0: pc, c1: pc + vis(lab) - 1, r0: pillRow, r1: pillRow, filter: f });
     pc += vis(lab) + 1;
   }
   const top = grid ? 4 : 2;
@@ -145,14 +135,16 @@ export function drawStrip() {
   first = Math.max(0, Math.min(first, Math.max(0, list.length - 1)));
   first -= first % perRow;
   step = perRow;
+  // Item k always has the same place in the grid; scrolling only changes which rows are shown.
   for (let k = first; k < list.length && k < first + page; k++) {
     const it = list[k], n = k - first;
     const row = top + Math.floor(n / perRow) * (tr + 1), col = 2 + (n % perRow) * (tc + 1);
-    if (gfx && (it.kind === "photo" || it.kind === "video")) {
-      imgs += tile(it.img, row, col, tc, tr);
+    const pic = gfx && (it.kind === "photo" || it.kind === "video") ? tilePic(it.img) : null;
+    if (pic) {
+      want.set(pic.id, { pc: pic, at: `${row};${col};${tc};${tr}` });
       if (it.kind === "video") {
         const len = videoLength(it.img.src);
-        if (len) out += `${E}${row + tr - 1};${col + tc - vis(len) - 1}H${fg("255;255;255")}${C.bold}${len}${C.reset}`;
+        if (len) put(row + tr - 1, col + tc - vis(len) - 1, `${fg("255;255;255")}${C.bold}${len}${C.reset}`);
       }
     } else {
       // A card: the icon, the name over as many lines as fit, then the size or site.
@@ -161,24 +153,50 @@ export function drawStrip() {
         const t = r === 0 ? ` ${c.icon}` : r - 1 < words.length ? ` ${words[r - 1]}` : r === tr - 1 ? ` ${clip(c.sub, tc - 2)}` : "";
         const sty = r === 0 || r - 1 < words.length ? fg(T.text) + (r ? C.bold : "") : fg(T.sub);
         // clip() ends a cut line with a reset; put the card's colours back after it.
-        out += `${E}${row + r};${col}H${bg(T.chip)}${sty}${t.split(C.reset).join(C.reset + bg(T.chip) + sty)}${" ".repeat(Math.max(0, tc - vis(t)))}${C.reset}`;
+        put(row + r, col, `${bg(T.chip)}${sty}${t.split(C.reset).join(C.reset + bg(T.chip) + sty)}${" ".repeat(Math.max(0, tc - vis(t)))}${C.reset}`);
       }
     }
     hits.push({ c0: col, c1: col + tc - 1, r0: row, r1: row + tr - 1, it });
   }
   const end = Math.min(list.length, first + page);
   const nav = list.length > page ? `‹ ${first + 1}-${end} of ${list.length} ›` : "";
-  if (nav) { hits.push({ c0: W - vis(nav), c1: W - Math.ceil(vis(nav) / 2), r0: 1, r1: 1, page: -1 }, { c0: W - Math.ceil(vis(nav) / 2) + 1, c1: W, r0: 1, r1: 1, page: 1 }); }
+  if (nav) {
+    hits.push({ c0: W - vis(nav), c1: W - Math.ceil(vis(nav) / 2), r0: 1, r1: 1, page: -1 }, { c0: W - Math.ceil(vis(nav) / 2) + 1, c1: W, r0: 1, r1: 1, page: 1 });
+    put(1, Math.max(1, W - vis(nav) + 1), `${fg(T.blue)}${nav}${C.reset}`);
+  }
   const note = flash || (items.length ? "" : "nothing yet");
-  if (grid) out = `${E}1;1H ${C.bold}Media${C.reset}${fg(T.sub)}  ${clip(note, Math.max(0, W - 10 - vis(nav)))}${C.reset}${E}2;1H${pills}` + out;
-  else out = `${E}1;1H${note ? ` ${fg(T.sub)}${clip(note, W - vis(nav) - 3)}${C.reset}` : pills}` + out;
-  if (nav) out += `${E}1;${Math.max(1, W - vis(nav) + 1)}H${fg(T.blue)}${nav}${C.reset}`;
-  out = `${E}H${E}2J` + out;
-  // Compared without picture data or placement numbers, which change on every draw.
-  const frame = out + imgs.replace(/\x1b_G(?:f=100|m=)[^\\]*\\/g, "").replace(/,p=\d+/g, "");
-  if (frame === lastFrame) return;
-  lastFrame = frame;
-  process.stdout.write(tidyPictures() + out + imgs + `${E}?25l`);
+  if (grid) put(1, 1, ` ${C.bold}Media${C.reset}${fg(T.sub)}  ${clip(note, Math.max(0, W - 10 - vis(nav)))}${C.reset}`);
+  else if (note) { segs[1] = segs[1].filter((x) => !hits.some((h) => h.filter && h.c0 === x.col)); put(1, 1, ` ${fg(T.sub)}${clip(note, W - vis(nav) - 3)}${C.reset}`); }
+
+  let out = "";
+  // Text: each row built from its pieces, written only when it changed (erased just before).
+  for (let r = 1; r <= H; r++) {
+    let line = "", cur = 1;
+    for (const g of segs[r].sort((x, y) => x.col - y.col)) {
+      if (g.col < cur) continue;
+      line += " ".repeat(g.col - cur) + g.s; cur = g.col + vis(g.s);
+    }
+    const seg = `${E}${r};1H${E}2K${line}`;
+    if (painted[r] !== seg) { out += seg; painted[r] = seg; }
+  }
+  // Pictures: sent if the terminal doesn't have them, placed only where they moved.
+  const now = Date.now();
+  for (const [id, w] of want) {
+    seenAt.set(id, now); inTerminal.add(id);
+    const sent = sendPic(w.pc);
+    if (sent || placedAt.get(id) !== w.at) {
+      const [row, col, cols, rows] = w.at.split(";");
+      out += sent + `${E}${row};${col}H\x1b_Ga=p,i=${id},p=1,c=${cols},r=${rows},C=1,z=-1,q=1\x1b\\`;
+      placedAt.set(id, w.at);
+    }
+  }
+  for (const id of [...placedAt.keys()]) if (!want.has(id)) { out += `\x1b_Ga=d,d=i,i=${id},q=2\x1b\\`; placedAt.delete(id); }
+  // Picture data stays a while after it leaves the screen, so scrolling back doesn't send it again.
+  for (const id of [...inTerminal].filter((id) => !want.has(id)).sort((a, b) => (seenAt.get(a) ?? 0) - (seenAt.get(b) ?? 0))) {
+    if (now - (seenAt.get(id) ?? 0) < 20000 && inTerminal.size <= 36) continue;
+    out += `\x1b_Ga=d,d=I,i=${id},q=2\x1b\\`; inTerminal.delete(id); picSent.delete(id); seenAt.delete(id);
+  }
+  if (out) process.stdout.write(out);
 }
 // Words on up to `max` lines of `w` columns; the last line is cut with an ellipsis.
 function wrapWords(t: string, w: number, max: number): string[] {
@@ -193,7 +211,7 @@ function wrapWords(t: string, w: number, max: number): string[] {
   return lines.map((l) => clip(l, w));
 }
 // Pictures the terminal no longer has (a device attached after they were sent, say) go again.
-function resend() { picSent.clear(); lastFrame = ""; }
+function resend() { repaintAll(); }
 
 function open(args: string[], what: string) {
   S.flash = `Opening ${what}…`; S.flashUntil = Date.now() + 3000; drawStrip();
@@ -205,8 +223,8 @@ function open(args: string[], what: string) {
 function tap(x: number, y: number) {
   const h = hits.find((h) => x >= h.c0 && x <= h.c1 && y >= h.r0 && y <= h.r1);
   if (!h) return;
-  if (h.filter) { filter = h.filter; first = 0; lastFrame = ""; drawStrip(); return; }
-  if (h.page) { const n = hits.filter((x) => x.it).length || 1; first = Math.max(0, first + h.page * n); lastFrame = ""; drawStrip(); return; }
+  if (h.filter) { filter = h.filter; first = 0; drawStrip(); return; }
+  if (h.page) { const n = hits.filter((x) => x.it).length || 1; first = Math.max(0, first + h.page * n); drawStrip(); return; }
   const it = h.it!;
   if (it.kind === "link") open([it.url], hostOf(it.url));
   else if (it.kind === "file") existsSync(it.path) ? open([it.path], it.name) : ((S.flash = "That file is gone"), (S.flashUntil = Date.now() + 3000), drawStrip());
@@ -231,11 +249,11 @@ export function startStrip() {
     if (s.includes("\x1b[I")) resend();
     const cell = s.match(/\x1b\[6;(\d+);(\d+)t/);
     // Rex answers at start and after resizes; only a new cell size makes the tiles stale.
-    if (cell) { if (+cell[2] !== cellW || +cell[1] !== cellH) { setCellSize(+cell[2], +cell[1]); resend(); } cellsKnown = true; lastFrame = ""; }
+    if (cell) { if (+cell[2] !== cellW || +cell[1] !== cellH) setCellSize(+cell[2], +cell[1]); if (!cellsKnown) repaintAll(); cellsKnown = true; }
     for (const g of s.matchAll(/\x1b_G([^\x1b]*)\x1b\\/g)) {
       const id = g[1].match(/(?:^|,)i=(\d+)/);
       // A picture Rex no longer has goes again, at most once a second each.
-      if (id && /ENOENT/.test(g[1]) && Date.now() - (retried.get(+id[1]) ?? 0) > 1000) { retried.set(+id[1], Date.now()); picSent.delete(+id[1]); lastFrame = ""; }
+      if (id && /ENOENT/.test(g[1]) && Date.now() - (retried.get(+id[1]) ?? 0) > 1000) { retried.set(+id[1], Date.now()); picSent.delete(+id[1]); placedAt.delete(+id[1]); }
     }
     for (const m of s.matchAll(/\x1b\[<(\d+);(\d+);(\d+)([Mm])/g)) {
       const b = +m[1], x = +m[2], y = +m[3];
@@ -243,7 +261,6 @@ export function startStrip() {
       else if (b === 65 || b === 67) first = Math.min(Math.max(0, shown().length - 1), first + step);
       else if (b === 0 && m[4] === "m") { tap(x, y); continue; }
       else continue;
-      lastFrame = "";
     }
     if (s === "\x1b[D" || s === "\x1b[A") first = Math.max(0, first - step);
     if (s === "\x1b[C" || s === "\x1b[B") first = Math.min(Math.max(0, shown().length - 1), first + step);
