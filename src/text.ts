@@ -17,7 +17,7 @@ export const vis = (s: string) => { let n = 0; for (const ch of s.replace(ESC_RE
 
 // ---------- attachments ----------
 // Pasted file paths (backslash-escaped spaces allowed), file:// URLs and Claude's [Image #N] markers.
-export const PATH_RE = /(?:file:\/\/)?(?:~|\/(?:Users|private|tmp|var|Volumes|home))(?:\\ |[^\s\\])+?\.[A-Za-z0-9]{1,8}(?=$|[\s,;:)\]'"`*>])/g;
+export const PATH_RE = /(?:file:\/\/)?(?:~|\/(?:Users|private|tmp|var|Volumes|home))(?:\\ |[^\s\\])+?\.[A-Za-z0-9]{1,8}(?=$|[\s,;:)\]'"`*>]|\.(?:\s|$))/g;
 export const IMAGE_EXT = /\.(png|jpe?g|gif|heic|heif|webp|bmp|tiff?|svg)$/i;
 export const VIDEO_EXT = /\.(mov|mp4|m4v|webm|avi|mkv)$/i;
 export type Attach = { kind: "image" | "video" | "file"; name: string; bytes?: number; path?: string };

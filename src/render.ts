@@ -1,7 +1,7 @@
 // Drawing a frame: the thread in the plain or BlueBubbles look (with pictures behind the text), the
 // text-only renderer, and the full-screen photo viewer.
-import { existsSync } from "fs";
-import { agentError, agentTitle, attached, choosePrompt, copyPick, copyText, cycleMode, foot, pending, preview, prompt, prunePending, search, searchMode, selectionOverlay, send, spin, state, stopAgent, suggestion, tick } from "./app.ts";
+import { existsSync, statSync } from "fs";
+import { agentError, agentTitle, attached, choosePrompt, copyPick, copyText, openFile, cycleMode, foot, pending, preview, prompt, prunePending, search, searchMode, selectionOverlay, send, spin, state, stopAgent, suggestion, tick } from "./app.ts";
 import { slashMatches } from "./commands.ts";
 import { inputView } from "./editor.ts";
 import { CLEAR_IMAGES, FOUND, SELECT, badgePic, bubblePic, cellH, cellW, composePic, fillRect, fit, graphics, linkIcons, loadImg, pidCount, pillPic, place, placedLast, placedNow, putPic, stackFront, stackPic, swatch, transmit, trayPic, typingPic } from "./gfx.ts";
@@ -10,7 +10,7 @@ import { agyModel, modeLabel } from "./parsers.ts";
 import { short, stepSummary, stepSummaryOf, tailTrail } from "./sources.ts";
 import { HOME, S, TEST } from "./state.ts";
 import type { MsgRef, Role, Trail } from "./state.ts";
-import { C, E, ESC_RE, ICONS, IMAGE_EXT, PATH_RE, TABLE_MARK, attachLabel, charW, clip, fmtBytes, fmtElapsed, panelBg, prose, splitAttachments, stamp, tablePlain, vis, wrap } from "./text.ts";
+import { C, E, ESC_RE, ICONS, IMAGE_EXT, PATH_RE, TABLE_MARK, VIDEO_EXT, attachLabel, charW, clip, fmtBytes, fmtElapsed, panelBg, prose, splitAttachments, stamp, tablePlain, vis, wrap } from "./text.ts";
 import type { Attach } from "./text.ts";
 import { BASE, DARK, T, bg, chatStyle, fg, showThinking, welcomed } from "./theme.ts";
 import { openPreview } from "./preview.ts";
@@ -190,13 +190,22 @@ export const widest = (lines: string[]) => memoize(`w|${lines.join("\u0000")}`, 
 // Photos the agent names by path in a reply (a screenshot it took, images it made) show under it.
 export const agentPhotos = (text: string): Img[] => memoize(`ap|${text}`, () =>
   [...new Set(text.match(PATH_RE) || [])].map((p) => p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME))
-    .filter((p) => IMAGE_EXT.test(p) && existsSync(p)).map((p) => loadImg(p)).filter(Boolean) as Img[]);
+    .filter((p) => (IMAGE_EXT.test(p) || VIDEO_EXT.test(p)) && existsSync(p)).map((p) => loadImg(p)).filter(Boolean) as Img[]);
+// Files the agent made or names that you'd want to open (documents, sheets, pages, audio, archives),
+// shown as chips under its reply. Source code it mentions stays text: it names those all the time.
+export const DOC_EXT = /\.(pdf|html?|csv|tsv|xlsx?|docx?|pptx?|key|pages|numbers|rtf|epub|zip|mp3|m4a|wav|aac|flac|ics|vcf)$/i;
+export const agentFiles = (text: string): { path: string; name: string; bytes: number }[] => memoize(`af|${text}`, () =>
+  [...new Set(text.match(PATH_RE) || [])].map((p) => p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME).replace(/[.,;:)]+$/, ""))
+    .filter((p) => DOC_EXT.test(p) && existsSync(p))
+    .flatMap((p) => { try { const st = statSync(p); return st.isFile() ? [{ path: p, name: p.split("/").pop() || p, bytes: st.size }] : []; } catch { return []; } }));
 // The reply's text without the paths of photos shown as thumbnails under it.
 export const withoutPhotoPaths = (text: string): string => memoize(`np|${text}`, () =>
-  text.replace(PATH_RE, (p) => {
+  // A removed path takes the sentence's period or comma with it, so no stray ". " is left behind.
+  text.replace(new RegExp(PATH_RE.source + "([.,;]?)", "g"), (whole, ...g) => {
+    const tail = String(g[0] ?? ""), p = whole.slice(0, whole.length - tail.length);
     const f = p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME);
-    return IMAGE_EXT.test(f) && existsSync(f) ? "" : p;
-  }).replace(/``|\*\*\*\*/g, "").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim());
+    return (IMAGE_EXT.test(f) || VIDEO_EXT.test(f) || DOC_EXT.test(f)) && existsSync(f) ? "\u0000" : whole;
+  }).replace(/ ?\u0000 ?/g, (m) => (m.length > 2 ? " " : "")).replace(/``|\*\*\*\*/g, "").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim());
 // Where the field's text sits on screen, so a click can put the cursor there.
 export let fieldMap: { top: number; col: number; lines: { s: string; at: number }[] } | null = null;
 // Only the newest messages are laid out: TAIL to start with, doubling when you scroll near the top
@@ -291,6 +300,18 @@ export function drawThreadGfx(W: number, H: number): string {
     for (let k = 0; k < box.rows; k++) body.push("");
     lastPhotos = imgs;
   };
+  // The agent's attachments: one tappable chip each, opening the file on the device you're using.
+  const pushFiles = (text: string) => {
+    const files = agentFiles(text);
+    if (!files.length) return;
+    body.push("");
+    for (const f of files) {
+      const lab = ` ${ICONS.file} ${clip(f.name, inner - 16)} · ${fmtBytes(f.bytes)} `;
+      lineActs.push({ line: body.length, c0: 2, c1: 2 + vis(lab), fn: () => { void openFile(f.path); } });
+      body.push("  " + bg(T.chip) + fg(T.text) + lab + C.reset);
+    }
+    body.push("");
+  };
   const pushSteps = (m: Item, when = "") => {
     if (!m.steps?.length) return;
     const key = `${m.at}|${m.steps[0]}`;
@@ -324,7 +345,7 @@ export function drawThreadGfx(W: number, H: number): string {
       body.push("");
       if (m.role === "user") {
         const { text, files } = splitMemo(m.text);
-        const imgs = files.filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
+        const imgs = files.filter((f) => (f.kind === "image" || f.kind === "video") && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
         const rest = files.filter((f) => !imgs.some((g) => g.src === f.path));
         const lab = label("You", T.blue, m.at, m.pending ? (state.working ? "queued" : "sending") : "");
         body.push(" ".repeat(Math.max(0, inner - vis(lab))) + lab);
@@ -344,8 +365,9 @@ export function drawThreadGfx(W: number, H: number): string {
           if (wl.length) body.push("");
         }
         const shown = agentPhotos(m.text);
-        pushPlain(agentLines(shown.length ? withoutPhotoPaths(m.text) : m.text, inner - 2), "left");
+        pushPlain(agentLines(shown.length || agentFiles(m.text).length ? withoutPhotoPaths(m.text) : m.text, inner - 2), "left");
         if (shown.length) { body.push(""); pushPhotos(shown, "left"); }
+        pushFiles(m.text);
         if (!showThinking && (!next || next.role !== "agent")) pushSteps(m);
       }
       return;
@@ -360,7 +382,7 @@ export function drawThreadGfx(W: number, H: number): string {
     const runEnd = !next || next.role !== m.role;
     if (m.role === "user") {
       const { text, files } = splitMemo(m.text);
-      const imgs = files.filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
+      const imgs = files.filter((f) => (f.kind === "image" || f.kind === "video") && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
       const rest = files.filter((f) => !imgs.some((g) => g.src === f.path));
       if (imgs.length) { close(); pushPhotos(imgs); }
       if (rest.length) { pushBubble([attachLabel(rest)], "right", T.chip, T.text, false); }
@@ -388,7 +410,7 @@ export function drawThreadGfx(W: number, H: number): string {
       const rx = reactions[msgKey(m)];
       if (rx) close(); // the badge sits on the bubble's top edge, so that row can't be shared
       const top = body.length;
-      const bb = pushBubble(agentLines(shown.length ? withoutPhotoPaths(m.text) : m.text, maxText), "left", T.gray, T.text, runEnd && !shown.length);
+      const bb = pushBubble(agentLines(shown.length || agentFiles(m.text).length ? withoutPhotoPaths(m.text) : m.text, maxText), "left", T.gray, T.text, runEnd && !shown.length);
       if (rx) {
         // On the top right corner, like a tapback: the emoji is text, the round chip behind it a picture.
         const ec = bb.col + bb.cols - 2;
@@ -396,6 +418,7 @@ export function drawThreadGfx(W: number, H: number): string {
         layers.push({ line: top, rows: 1, col: ec - 1, cols: 4, pc: badgePic(), z: -1 });
       }
       if (shown.length) { close(); pushPhotos(shown, "left"); }
+      if (agentFiles(m.text).length) { close(); pushFiles(m.text); }
       if (runEnd) {
         close();
         const when = m.at ? shortWhen(m.at) : "";
@@ -842,7 +865,7 @@ export function drawThread(W: number, H: number): string {
     if (prev && prev.role !== m.role) body.push("");
     if (m.role === "user") {
       const { text, files } = splitMemo(m.text);
-      const imgs = files.filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
+      const imgs = files.filter((f) => (f.kind === "image" || f.kind === "video") && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
       const rest = files.filter((f) => !imgs.some((g) => g.src === f.path));
       if (imgs.length) {
         // Photo card; several photos fan out behind the first, as in Messages.

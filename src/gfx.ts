@@ -1,11 +1,11 @@
 // Pictures: photos sent with the kitty graphics protocol and, with the canvas library, the bubbles,
 // bars and link icons drawn behind the text.
-import { existsSync, readFileSync, statSync, openSync, readSync, closeSync, mkdirSync } from "fs";
+import { existsSync, readFileSync, statSync, openSync, readSync, closeSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { draw, memo, screenCells } from "./render.ts";
 import { recovered } from "./sources.ts";
 import { HOME, S, TEST } from "./state.ts";
-import { E, links } from "./text.ts";
+import { E, VIDEO_EXT, links } from "./text.ts";
 import { DARK, T, fg, rgb } from "./theme.ts";
 
 // ---------- images (kitty graphics protocol) ----------
@@ -29,7 +29,7 @@ export function loadImg(src: string): Img | null {
       // Converting takes a moment; do it in the background and redraw when the photo is ready.
       if (!converting.has(png)) {
         converting.add(png);
-        Bun.spawn(["sips", "-s", "format", "png", "-Z", "1400", src, "--out", png], { stdout: "ignore", stderr: "ignore" }).exited
+        (VIDEO_EXT.test(src) ? videoThumb(src, png) : Bun.spawn(["sips", "-s", "format", "png", "-Z", "1400", src, "--out", png], { stdout: "ignore", stderr: "ignore" }).exited)
           .then(() => {
             converting.delete(png);
             if (existsSync(png)) imgCache.delete(src); else imgCache.set(src, null); // a failed conversion isn't retried
@@ -45,6 +45,25 @@ export function loadImg(src: string): Img | null {
   } catch {}
   if (img) imgCache.set(src, img);
   return img;
+}
+// A video shows as its first frame with a play badge; tapping it opens the video itself. Quick Look
+// (qlmanage, part of macOS) makes the frame, so no video tools need installing.
+async function videoThumb(src: string, png: string) {
+  const dir = png.replace(/\.png$/, ".d");
+  mkdirSync(dir, { recursive: true });
+  await Bun.spawn(["qlmanage", "-t", "-s", "1000", "-o", dir, src], { stdout: "ignore", stderr: "ignore" }).exited;
+  const frame = join(dir, (src.split("/").pop() || "") + ".png");
+  try {
+    if (!existsSync(frame)) return;
+    if (!canvasMod) { writeFileSync(png, readFileSync(frame)); return; }
+    const im = await canvasMod.loadImage(frame);
+    const c = canvasMod.createCanvas(im.width, im.height), g = c.getContext("2d");
+    g.drawImage(im, 0, 0);
+    const r = Math.max(24, Math.min(im.width, im.height) * 0.12), cx = im.width / 2, cy = im.height / 2;
+    g.fillStyle = "rgba(0,0,0,0.55)"; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#fff"; g.beginPath(); g.moveTo(cx - r * 0.35, cy - r * 0.5); g.lineTo(cx + r * 0.55, cy); g.lineTo(cx - r * 0.35, cy + r * 0.5); g.closePath(); g.fill();
+    writeFileSync(png, c.toBuffer("image/png"));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 export function transmit(img: Img): string {
   if (transmitted.has(img.id)) return "";

@@ -53,3 +53,18 @@ describe("tapping a link that wraps", () => {
     expect(await tap(6, 1)).toEqual({ hit: false, opened: "" });
   });
 });
+
+describe("the agent's attachments", () => {
+  test("documents become chips; source code it mentions stays text", async () => {
+    const { agentFiles, withoutPhotoPaths } = await import("../src/render.ts");
+    const { mkdtempSync, writeFileSync } = await import("fs");
+    const { tmpdir } = await import("os");
+    const d = mkdtempSync(join(tmpdir(), "rexchat-att-"));
+    writeFileSync(join(d, "report.pdf"), "x".repeat(2048));
+    writeFileSync(join(d, "main.ts"), "code");
+    const text = `The report: ${d}/report.pdf. The code: ${d}/main.ts`;
+    expect(agentFiles(text).map((f) => [f.name, f.bytes])).toEqual([["report.pdf", 2048]]);
+    expect(withoutPhotoPaths(text)).toBe(`The report: The code: ${d}/main.ts`);
+    rmSync(d, { recursive: true, force: true });
+  });
+});

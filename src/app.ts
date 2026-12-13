@@ -707,6 +707,15 @@ export async function openPhotos(imgs: Img[]) {
   const pr = Bun.spawn([REX, "open", files[0]], { stdout: "ignore", stderr: "ignore" });
   if (await pr.exited) { preview = { imgs, idx: 0 }; S.flash = ""; S.lastFrame = ""; draw(); }
 }
+// Any other file opens the same way, in the device's default app for it.
+export async function openFile(path: string) {
+  if (!existsSync(path)) { S.flash = "That file is gone"; S.flashUntil = Date.now() + 3000; draw(); return; }
+  S.flash = "Opening " + (path.split("/").pop() || "file") + "…"; S.flashUntil = Date.now() + 3000; draw();
+  const pr = Bun.spawn([REX, "open", path], { stdout: "ignore", stderr: "ignore" });
+  if (await pr.exited) { S.flash = "Couldn't open it: no device is showing this pane"; S.flashUntil = Date.now() + 4000; }
+  else S.flash = "";
+  S.lastFrame = ""; draw();
+}
 // An error anywhere (drawing, a click, a bad transcript line) must not close the chat:
 // log it and carry on with a fresh frame.
 export let crashes = 0;
