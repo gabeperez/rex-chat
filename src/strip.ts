@@ -90,10 +90,21 @@ function tile(img: Img, row: number, col: number, cols: number, rows: number): s
   onScreen.add(pc.id); inTerminal.add(pc.id);
   return sendPic(pc) + `${E}${row};${col}H\x1b_Ga=p,i=${pc.id},p=1,c=${cols},r=${rows},C=1,z=-1,q=1\x1b\\`;
 }
-// Pictures that left the screen are deleted from the terminal, so what's shown always fits.
-function freeOffScreen(): string {
+// Placements of pictures no longer on screen go at once; their data stays a while, so scrolling
+// back and forth doesn't send them again, and goes after 20 seconds unseen or when many are held.
+// (Deleting and resending on every scroll step made the tiles blink.)
+const placed = new Set<number>(), seenAt = new Map<number, number>();
+function tidyPictures(): string {
   let out = "";
-  for (const id of inTerminal) if (!onScreen.has(id)) { out += `\x1b_Ga=d,d=I,i=${id},q=2\x1b\\`; inTerminal.delete(id); picSent.delete(id); }
+  const now = Date.now();
+  for (const id of onScreen) seenAt.set(id, now);
+  for (const id of placed) if (!onScreen.has(id)) out += `\x1b_Ga=d,d=i,i=${id},q=2\x1b\\`;
+  placed.clear(); for (const id of onScreen) placed.add(id);
+  const idle = [...inTerminal].filter((id) => !onScreen.has(id)).sort((a, b) => (seenAt.get(a) ?? 0) - (seenAt.get(b) ?? 0));
+  for (const id of idle) {
+    if (now - (seenAt.get(id) ?? 0) < 20000 && inTerminal.size <= 36) continue;
+    out += `\x1b_Ga=d,d=I,i=${id},q=2\x1b\\`; inTerminal.delete(id); picSent.delete(id); seenAt.delete(id);
+  }
   return out;
 }
 
@@ -167,7 +178,7 @@ export function drawStrip() {
   const frame = out + imgs.replace(/\x1b_G(?:f=100|m=)[^\\]*\\/g, "").replace(/,p=\d+/g, "");
   if (frame === lastFrame) return;
   lastFrame = frame;
-  process.stdout.write(CLEAR_IMAGES + freeOffScreen() + out + imgs + `${E}?25l`);
+  process.stdout.write(tidyPictures() + out + imgs + `${E}?25l`);
 }
 // Words on up to `max` lines of `w` columns; the last line is cut with an ellipsis.
 function wrapWords(t: string, w: number, max: number): string[] {
@@ -202,6 +213,10 @@ function tap(x: number, y: number) {
   else open([existsSync(it.img.src) ? it.img.src : it.img.png], it.kind);
 }
 
+// A swipe is a burst of scroll events: draw once it settles, not for every step.
+let timer: ReturnType<typeof setTimeout> | null = null;
+function soon() { if (!timer) timer = setTimeout(() => { timer = null; drawStrip(); }, 60); }
+
 export function startStrip() {
   S.strip = true;
   cellsKnown = graphics(); // tests set the cell size up front
@@ -232,7 +247,7 @@ export function startStrip() {
     }
     if (s === "\x1b[D" || s === "\x1b[A") first = Math.max(0, first - step);
     if (s === "\x1b[C" || s === "\x1b[B") first = Math.min(Math.max(0, shown().length - 1), first + step);
-    drawStrip();
+    soon();
   });
   process.stdout.on("resize", () => { resend(); process.stdout.write(`${E}16t`); drawStrip(); });
   const tick = () => {
