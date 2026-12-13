@@ -5,6 +5,9 @@ import { Database } from "bun:sqlite";
 import { descendants, openFiles, procStart } from "./rex.ts";
 import { HOME } from "./state.ts";
 import type { Msg, Role, State, Todo, Trail } from "./state.ts";
+// Claude Code wraps a pasted block in <pasted_content id="…"> … </pasted_content id="…"> tags in its
+// transcript; you typed (and want to copy) only what's inside.
+export const unwrapPastes = (t: string) => t.replace(/<\/?pasted_content(?:\s+id="[^"]*")?\s*>\n?/g, "").trim();
 
 // ---------- incremental JSONL reader ----------
 export class Jsonl {
@@ -184,15 +187,16 @@ export class ClaudeSource {
       if (e.isCompactSummary || e.isVisibleInTranscriptOnly) continue; // Claude's own summary after compacting, not something you typed
       // A message you sent while Claude was working joins the running turn as a queued_command.
       if (e.type === "attachment" && e.attachment?.type === "queued_command" && e.attachment.origin?.kind === "human" && typeof e.attachment.prompt === "string") {
-        const qt = e.attachment.prompt.trim();
+        const qt = unwrapPastes(e.attachment.prompt).trim();
         if (qt && !qt.startsWith("<")) { pushMsg(this.msgs, "user", qt, e.attachment.timestamp ? Date.parse(e.attachment.timestamp) : at); this.turn = []; this.trail = []; }
         continue;
       }
       if (e.type === "user" && !e.isMeta) {
         if (typeof c === "string") {
           const cmd = c.match(/<command-name>([^<]+)<\/command-name>/);
+          const ct = unwrapPastes(c);
           if (cmd) { pushMsg(this.msgs, "user", cmd[1], at); this.mark(e); }
-          else if (!c.startsWith("<")) { pushMsg(this.msgs, "user", c, at); this.mark(e); }
+          else if (!ct.startsWith("<")) { pushMsg(this.msgs, "user", ct, at); this.mark(e); }
         } else if (Array.isArray(c)) {
           // Photos Claude opened: their data is in the tool result, so a deleted upload can be rebuilt.
           // A new task's number comes back in its tool result ("Task #3 created").
@@ -207,7 +211,7 @@ export class ClaudeSource {
             if (path && img && !recovered.has(path)) recovered.set(path, saveB64(img.source.data, img.source.media_type || ""));
           }
           if (c.some((x: any) => x.type === "text")) {
-            let t = c.filter((x: any) => x.type === "text").map((x: any) => x.text).join("\n");
+            let t = unwrapPastes(c.filter((x: any) => x.type === "text").map((x: any) => x.text).join("\n"));
             // Images pasted straight into Claude arrive as data; save them and point the
             // "[Image #N]" markers at the saved files so they render as photos.
             const pasted = c.filter((x: any) => x.type === "image" && x.source?.data).map((x: any) => saveB64(x.source.data, x.source.media_type || ""));

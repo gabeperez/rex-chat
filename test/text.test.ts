@@ -144,3 +144,11 @@ describe("named links", () => {
     expect(links.get("the release page")).toBe("https://example.com/releases/v1");
   });
 });
+
+import { unwrapPastes } from "../src/sources.ts";
+describe("pasted text", () => {
+  test("Claude Code's paste tags are removed from your message", () => {
+    expect(unwrapPastes('<pasted_content id="0fb3">\nHello there\nsecond line\n</pasted_content id="0fb3">')).toBe("Hello there\nsecond line");
+    expect(unwrapPastes('see this: <pasted_content id="a1">x</pasted_content id="a1"> ok')).toBe("see this: x ok");
+  });
+});
