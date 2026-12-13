@@ -159,7 +159,8 @@ The images are drawn with [@napi-rs/canvas](https://github.com/Brooooooklyn/canv
 - **What the agent did.** Under each reply, a line like "Edited 2 files · ran 4 commands". Click it to list each step.
 - **Slash commands.** Type `/` for a menu of the agent's commands, your own commands and skills, and chat mode's own (`/light`, `/dark`, `/auto`, `/code`). Arrow keys pick, Tab completes, Enter sends.
 - **Search.** Ctrl+F searches the whole conversation; Enter jumps to older matches, Esc closes it.
-- **Copying.** Drag over text to copy it, or double-click a bubble to copy the whole message. Code blocks show as one-line cards and tables end with one; click it to copy the contents. Links open on the device you're using.
+- **Copying.** Drag over text to copy it: the copy comes from the message itself, so it has no line breaks where the screen wrapped. Double-click a bubble to copy the whole message. Code blocks show as one-line cards and tables end with one; click it to copy the contents. Links open on the device you're using.
+- **Selecting on a phone.** Tap a message, then Select Text. Tap the first word you want and then the last, and tap Copy. Open as Page shows the message as a page on your device instead, with real tables and pictures to select from and, on a Mac, a Copy button on each table, code block, quote and picture.
 - **Notifications.** While you're on another tab, chat mode sends a notification when the agent replies or needs you.
 - **Shift+Enter** starts a new line.
 - **The agent's own shortcuts.** Keys chat mode doesn't use go to the agent as you pressed them, so Ctrl and Alt shortcuts, function keys and Ctrl+Enter work as they do in the terminal, in Claude Code, Codex or Antigravity. Up in an empty field brings back a queued message to edit, or the last one you sent; press it again to go further back. Chat mode keeps Enter, Esc, Tab, Shift+Tab, Page Up and Page Down, Ctrl+C, Ctrl+F, Ctrl+O and Ctrl+T for itself.

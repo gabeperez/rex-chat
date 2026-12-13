@@ -9,7 +9,8 @@ import type { Img } from "./gfx.ts";
 import { FWD, KEY_END, SUBMIT, csiKey, csiName, keyName } from "./keys.ts";
 import { agentDraft, agyError, agyModel, codexError, dropPadding, modeLabel, parseArrowMenu, parsePrompt, parseRewind, plainText, readAgyFoot, readFoot, readSuggestion } from "./parsers.ts";
 import type { Foot, Prompt } from "./parsers.ts";
-import { draw, hits, lastPhotos, rowActs, rowMsg, rowRef, screenCells, splitMemo, stackHits, threadRows } from "./render.ts";
+import { draw, hits, lastPhotos, lineRow, plainOf, rowActs, rowDl, rowMsg, rowRef, screenCells, splitMemo, stackHits, threadRows } from "./render.ts";
+import { sourceSpan, wordAt } from "./pick.ts";
 import { foreground, kindOf, outOf, rexErr, rexRun, rexSeq } from "./rex.ts";
 import type { Proc } from "./rex.ts";
 import { AgySource, ClaudeSource, CodexSource, keepCopy, short } from "./sources.ts";
@@ -269,6 +270,7 @@ export function startView() {
     });
     const escape = () => {
       if (preview) { preview = null; return true; }
+      if (S.pick) { S.pick = null; return true; }
       if (S.sheetFor) { S.sheetFor = null; return true; }
       if (S.replyTo) { S.replyTo = null; return true; }
       if (searchMode) { searchMode = false; search.q = ""; return true; }
@@ -523,14 +525,59 @@ export function searchOverlay(): string {
   }
   return out;
 }
+// Tap-to-select's ends as a screen selection, clipped to the thread when scrolled partly away.
+function pickSel(): Sel | null {
+  const pk = S.pick;
+  if (!pk?.a) return null;
+  const b = pk.b ?? pk.a;
+  let ya = lineRow(pk.a.key, pk.a.dl), yb = lineRow(b.key, b.dl);
+  if (ya === null || yb === null) return null;
+  let xa = pk.a.x, xb = b.x;
+  if (ya > yb || (ya === yb && xa > xb)) { [ya, yb] = [yb, ya]; [xa, xb] = [xb, xa]; }
+  const [t0, t1] = threadRows;
+  if (yb < t0 || ya > t1) return null;
+  if (ya < t0) { ya = t0; xa = 1; }
+  if (yb > t1) { yb = t1; xb = 999; }
+  return { ax: xa, ay: ya, bx: xb, by: yb };
+}
+// The text a selection ends on, found in the message itself; null when it can't be.
+function spanOf(key: string, a: { cells: string[]; x: number }, b: { cells: string[]; x: number }): string | null {
+  const ref = S.pick?.ref.key === key ? S.pick.ref : [...rowRef.values()].find((r) => r.key === key);
+  return ref ? sourceSpan(plainOf(ref), a, b) : null;
+}
+export function copyPick() {
+  const pk = S.pick;
+  if (!pk?.a) return;
+  const b = pk.b ?? pk.a;
+  const s = pickSel();
+  copyText(spanOf(pk.ref.key, pk.a, b) ?? (s ? selText(s) : ""));
+}
+// A tap while selecting: the first marks the start, later ones move the end.
+function pickTap(x: number, y: number) {
+  const pk = S.pick!, at = rowDl.get(y);
+  if (!at || at.key !== pk.ref.key) { S.flash = "Tap inside the message you're selecting"; S.flashUntil = Date.now() + 2500; return; }
+  const cells = screenCells[y - 1] || [];
+  const w = wordAt(cells, x);
+  if (!w) return;
+  if (!pk.a) { pk.a = { ...at, x: w.c0, cells }; pk.b = { ...at, x: w.c1, cells }; return; }
+  // The end snaps to the far side of its word, whichever way it lies from the start.
+  const ya = lineRow(pk.a.key, pk.a.dl) ?? 0, before = y < ya || (y === ya && x < pk.a.x);
+  if (before) { pk.b = { ...pk.a, x: wordAt(pk.a.cells, pk.a.x)?.c1 ?? pk.a.x }; pk.a = { ...at, x: w.c0, cells }; }
+  else pk.b = { ...at, x: w.c1, cells };
+}
 export function selectionOverlay(): string {
-  if (!sel || preview) return searchOverlay();
-  const { x0, y0, x1, y1 } = selRange(sel);
+  const cur = pickSel() ?? sel;
+  if (!cur || preview) return searchOverlay();
+  const { x0, y0, x1, y1 } = selRange(cur);
   const hi = T === DARK ? "48;2;38;79;140" : "48;2;179;215;255";
   let out = "";
   for (let y = y0; y <= y1; y++) {
     const cells = screenCells[y - 1] || [];
-    const a = y === y0 ? x0 : 1, b = Math.min(y === y1 ? x1 : cells.length, cells.length);
+    // Only around the text: not the bubble's padding or the rest of the screen row.
+    const lo = cells.findIndex((c) => c && c !== " " && c !== "\u00a0") + 1;
+    let hi2 = cells.length; while (hi2 > 0 && (!cells[hi2 - 1] || cells[hi2 - 1] === " ")) hi2--;
+    if (!lo) continue;
+    const a = Math.max(y === y0 ? x0 : 1, lo), b = Math.min(y === y1 ? x1 : cells.length, cells.length, hi2);
     if (b < a) continue;
     out += fillRect(SELECT(), y, a, b - a + 1) + `${E}${y};${a}H\x1b[${hi}m${fg(T.text)}${cells.slice(a - 1, b).map((c) => c || "").join("")}${C.reset}`;
   }
@@ -601,7 +648,11 @@ export function onMouse(b: number, x: number, y: number, press: boolean) {
     if (b === 32 && drag) { if (Math.abs(x - drag.x) >= 2 || y !== drag.y) drag.moved = true; if (drag.moved) sel = { ax: drag.x, ay: drag.y, bx: x, by: y }; return; }
     if (b === 0 && !press) {
       const d = drag; drag = null;
-      if (d?.moved && sel) { copyText(selText(sel)); return; }
+      if (d?.moved && sel) {
+        const { x0, y0, x1, y1 } = selRange(sel), ra = rowDl.get(y0), rb = rowDl.get(y1);
+        const span = ra && rb && ra.key === rb.key ? spanOf(ra.key, { cells: screenCells[y0 - 1] || [], x: x0 }, { cells: screenCells[y1 - 1] || [], x: x1 }) : null;
+        copyText(span ?? selText(sel)); return;
+      }
       const dbl = Date.now() - lastClick.at < 450 && Math.abs(x - lastClick.x) <= 2 && y === lastClick.y;
       lastClick = { at: Date.now(), x, y };
       // A touch screen's tap on a message opens its sheet (a phone's hold is the terminal's own
@@ -634,6 +685,7 @@ export function onMouse(b: number, x: number, y: number, press: boolean) {
   }
   if (y === 1 && x <= 14) return quit();
   const act = rowActs.find((a) => a.row === y && x >= a.c0 && x <= a.c1);
+  if (S.pick && !act?.sheet && y >= threadRows[0] && y <= threadRows[1]) { pickTap(x, y); S.lastFrame = ""; return; }
   // While the sheet is open, a tap anywhere else closes it; a link or photo tapped then still opens.
   if (S.sheetFor && !act?.sheet) { S.sheetFor = null; S.lastFrame = ""; tapRef = null; }
   if (act) { act.fn(); S.lastFrame = ""; return; }

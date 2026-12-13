@@ -1,14 +1,14 @@
 // Drawing a frame: the thread in the plain or BlueBubbles look (with pictures behind the text), the
 // text-only renderer, and the full-screen photo viewer.
 import { existsSync } from "fs";
-import { agentError, agentTitle, attached, choosePrompt, copyText, cycleMode, foot, pending, preview, prompt, prunePending, search, searchMode, selectionOverlay, send, spin, state, stopAgent, suggestion, tick } from "./app.ts";
+import { agentError, agentTitle, attached, choosePrompt, copyPick, copyText, cycleMode, foot, pending, preview, prompt, prunePending, search, searchMode, selectionOverlay, send, spin, state, stopAgent, suggestion, tick } from "./app.ts";
 import { slashMatches } from "./commands.ts";
 import { inputView } from "./editor.ts";
 import { CLEAR_IMAGES, FOUND, SELECT, badgePic, bubblePic, cellH, cellW, composePic, fillRect, fit, graphics, linkIcons, loadImg, pidCount, pillPic, place, placedLast, placedNow, putPic, stackFront, stackPic, swatch, transmit, trayPic, typingPic } from "./gfx.ts";
 import type { Img, Pic } from "./gfx.ts";
 import { agyModel, modeLabel } from "./parsers.ts";
 import { short, stepSummary, stepSummaryOf, tailTrail } from "./sources.ts";
-import { HOME, S } from "./state.ts";
+import { HOME, S, TEST } from "./state.ts";
 import type { MsgRef, Role, Trail } from "./state.ts";
 import { C, E, ESC_RE, ICONS, IMAGE_EXT, PATH_RE, TABLE_MARK, attachLabel, charW, clip, fmtBytes, fmtElapsed, panelBg, prose, splitAttachments, stamp, tablePlain, vis, wrap } from "./text.ts";
 import type { Attach } from "./text.ts";
@@ -123,6 +123,8 @@ export let painted: string[] = [], paintedTitle = "", lastImg = "";
 export function paintFrame(rows: string[], margin: number, title: string, H: number) {
   const pad = " ".repeat(margin);
   screenCells = rows.map((r) => toCells(pad + r));
+  // Test views can write the screen's text out, so a test harness can tap on words.
+  if (TEST && process.env.REXCHAT_SCREEN) require("fs").writeFileSync(process.env.REXCHAT_SCREEN, screenCells.map((c) => c.map((x) => x || "\u0000").join("")).join("\n"));
   // A background reset (the end of inline code) returns to this view's background, not the terminal's.
   const paint = (r: string) => BASE + pad + r.split(C.reset).join(C.reset + BASE).replace(/\x1b\[49m/g, bg(T.base));
   let out = title !== paintedTitle ? ((paintedTitle = title), `\x1b]0;${title}\x07`) : "";
@@ -488,7 +490,18 @@ export function drawThreadGfx(W: number, H: number): string {
   // The sheet's buttons, in order; a message with tables or code gets a button to copy just those.
   // They wrap onto a second row when they don't fit across (a phone held upright).
   const sheetBtns: { label: string; color: string; fn: () => void; c0: number; w: number; row: number }[] = [];
-  if (S.sheetFor) {
+  if (S.pick) {
+    const pk = S.pick;
+    const add = (label: string, color: string, fn: () => void) => {
+      const last = sheetBtns[sheetBtns.length - 1], w = label.length + 2;
+      let row = last?.row ?? 0, c0 = last ? last.c0 + last.w + 2 : 2;
+      if (last && c0 + w > inner - 2) { row++; c0 = 2; }
+      sheetBtns.push({ label, color, fn, c0, w, row });
+    };
+    if (pk.a) add("Copy", T.blue, () => { copyPick(); S.pick = null; });
+    add("Open as Page", T.blue, () => { S.pick = null; selectText(pk.ref); });
+    add("Cancel", T.text, () => { S.pick = null; });
+  } else if (S.sheetFor) {
     const m = S.sheetFor, extra = sheetExtra(m.text);
     const add = (label: string, color: string, fn: () => void) => {
       const last = sheetBtns[sheetBtns.length - 1], w = label.length + 2;
@@ -499,11 +512,17 @@ export function drawThreadGfx(W: number, H: number): string {
     add("Reply", T.blue, () => { S.replyTo = m; S.sheetFor = null; });
     add("Copy", T.blue, () => { copyText(plainOf(m)); S.sheetFor = null; });
     if (extra) add(extra.label, T.blue, () => { copyText(extra.content); S.sheetFor = null; });
-    add("Select Text", T.blue, () => { S.sheetFor = null; selectText(m); });
+    add("Select Text", T.blue, () => { S.sheetFor = null; S.pick = { ref: m }; });
     add("Cancel", T.text, () => { S.sheetFor = null; });
   }
   const btnRows = sheetBtns.length ? sheetBtns[sheetBtns.length - 1].row + 1 : 0;
-  if (S.sheetFor) {
+  if (S.pick) {
+    sheetTop = chipRows.length;
+    const hint = !S.pick.a ? "Tap the first word to copy" : "Tap another word to move the end";
+    chipRows.push("", "  " + fg(T.sub) + hint + C.reset, "", "");
+    for (let r = 0; r < btnRows; r++) chipRows.push("  " + sheetBtns.filter((b) => b.row === r).map((b) => fg(b.color) + " " + b.label + " " + C.reset).join("  "));
+    chipRows.push("");
+  } else if (S.sheetFor) {
     sheetTop = chipRows.length;
     chipRows.push("", "  " + fg(T.sub) + "“" + clip(excerpt(plainOf(S.sheetFor), inner), inner - 8) + "”" + C.reset);
     if (S.sheetFor.role === "agent") {
@@ -623,7 +642,19 @@ export function drawThreadGfx(W: number, H: number): string {
   // Pictures behind the text.
   const firstRow = top + padTop + 1; // screen row of body[start]
   rowMsg = new Map(); rowRef = new Map();
-  for (let k = start; k < end; k++) { if (lineMsg[k]) rowMsg.set(firstRow + (k - start), lineMsg[k]); if (lineRef[k]) rowRef.set(firstRow + (k - start), lineRef[k]); }
+  rowDl = new Map();
+  const firstK = new Map<string, number>();
+  const kFirst = (key: string, k = lineRef.findIndex((r) => r?.key === key)) => {
+    let f = firstK.get(key);
+    if (f === undefined) { f = k; while (f > 0 && lineRef[f - 1]?.key === key) f--; firstK.set(key, f); }
+    return f;
+  };
+  for (let k = start; k < end; k++) {
+    if (lineMsg[k]) rowMsg.set(firstRow + (k - start), lineMsg[k]);
+    if (lineRef[k]) { rowRef.set(firstRow + (k - start), lineRef[k]); rowDl.set(firstRow + (k - start), { key: lineRef[k].key, dl: k - kFirst(lineRef[k].key, k) }); }
+  }
+  // Where a message's line is on screen now (above or below the thread when scrolled out of view).
+  lineRow = (key, dl) => { const f = kFirst(key); return f < 0 ? null : firstRow + (f + dl - start); };
   rowActs = [];
   for (const a of lineActs) if (a.line >= start && a.line < end) rowActs.push({ row: firstRow + (a.line - start), c0: margin + 1 + a.c0, c1: margin + 1 + a.c1, fn: a.fn });
   const chipRow = (k: number) => top + avail + k + 1;
@@ -632,7 +663,8 @@ export function drawThreadGfx(W: number, H: number): string {
     const row = infoRow === -2 ? rows.length : chipRow(infoRow);
     rowActs.push({ row, c0: margin + 2, c1: margin + 3 + infoCols, fn: () => { cycleMode(); } });
   }
-  if (sheetTop >= 0 && S.sheetFor) {
+  if (sheetTop >= 0 && S.pick) for (const b of sheetBtns) rowActs.push({ row: chipRow(sheetTop + 4 + b.row), c0: margin + 1 + b.c0, c1: margin + b.c0 + b.w, sheet: true, fn: b.fn });
+  if (sheetTop >= 0 && S.sheetFor && !S.pick) {
     const m = S.sheetFor;
     if (m.role === "agent") REACTIONS.forEach((e, k) => rowActs.push({ row: chipRow(sheetTop + 2), c0: margin + 2 + k * 6, c1: margin + 6 + k * 6, sheet: true, fn: () => react(m, e) }));
     for (const b of sheetBtns) rowActs.push({ row: chipRow(sheetTop + 4 + b.row), c0: margin + 1 + b.c0, c1: margin + b.c0 + b.w, sheet: true, fn: b.fn });
@@ -689,11 +721,11 @@ export function drawThreadGfx(W: number, H: number): string {
   out += linkIcons();
   const barTop = rows.length - barRows + 1;
   if (!plain) out += putPic(composePic(inner, barRows, mode), barTop, margin + 1, inner, barRows, 0, barRows, -2);
-  if (sheetTop >= 0 && S.sheetFor) {
+  if (sheetTop >= 0 && (S.sheetFor || S.pick)) {
     const c0 = margin + 2;
-    if (S.sheetFor.role === "agent") {
+    if (S.sheetFor?.role === "agent" && !S.pick) {
       out += putPic(pillPic(36, T.chip), chipRow(sheetTop + 2), c0, 36, 1, 0, 1, -2);
-      const k = REACTIONS.indexOf(reactions[S.sheetFor.key] ?? "");
+      const k = REACTIONS.indexOf(reactions[S.sheetFor!.key] ?? "");
       if (k >= 0) out += putPic(pillPic(4, T.fill), chipRow(sheetTop + 2), c0 + 1 + k * 6, 4, 1, 0, 1, -1);
     }
     for (let r = 0; r < btnRows; r++) {
@@ -897,6 +929,9 @@ export function drawThread(W: number, H: number): string {
 }
 export let rowMsg = new Map<number, string>();
 export let rowRef = new Map<number, MsgRef>();
+// Each screen row's message line, for tap-to-select, and the reverse.
+export let rowDl = new Map<number, { key: string; dl: number }>();
+export let lineRow: (key: string, dl: number) => number | null = () => null;
 export let rowActs: { row: number; c0: number; c1: number; fn: () => void; sheet?: boolean; btn?: boolean }[] = [];
 export const expandedSteps = new Set<string>();
 export let threadRows: [number, number] = [0, 0];

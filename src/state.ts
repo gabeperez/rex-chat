@@ -10,6 +10,9 @@ export type Role = "user" | "agent" | "event"; // event: a line across the threa
 export type Trail = { k: "note" | "step" | "think"; s: string }[];
 // A message the sheet or a reply points at.
 export type MsgRef = { key: string; role: Role; text: string; at?: number };
+// One end of a tap-to-select selection: the message, the line within it, the column, and that
+// row's text when it was tapped (so the copy still finds it after scrolling).
+export type PickEnd = { key: string; dl: number; x: number; cells: string[] };
 export type Msg = { role: Role; text: string; parts?: string[]; at?: number; steps?: string[]; trail?: Trail };
 // Claude's task list (TodoWrite, or TaskCreate/TaskUpdate in newer versions).
 export type Todo = { id: string; text: string; active?: string; status: string };
@@ -33,4 +36,5 @@ export const S = {
   tasksOpen: null as boolean | null, // the task list unfolded (null: the default for the screen)
   sheetFor: null as MsgRef | null, // the message whose sheet (reactions, Reply, Copy) is open
   replyTo: null as MsgRef | null, // the message your next one replies to
+  pick: null as { ref: MsgRef; a?: PickEnd; b?: PickEnd } | null, // tap-to-select in one message
 };
