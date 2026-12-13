@@ -3,7 +3,8 @@
 // device you're using. It reads the same transcript as chat mode and never touches the agent.
 import { existsSync, readFileSync, statSync } from "fs";
 import { refreshSource, source } from "./app.ts";
-import { CLEAR_IMAGES, type Img, cellH, cellW, graphics, loadCanvasImage, makePic, picSent, sendPic, setCellSize } from "./gfx.ts";
+import { fileColour, preview, whenPreviewReady } from "./cards.ts";
+import { CLEAR_IMAGES, type Img, cellH, cellW, fav, graphics, loadCanvasImage, makePic, picSent, sendPic, setCellSize } from "./gfx.ts";
 import { agentFiles, agentPhotos } from "./render.ts";
 import { REX, S, type Msg } from "./state.ts";
 import { C, E, VIDEO_EXT, clip, fmtBytes, vis } from "./text.ts";
@@ -12,7 +13,7 @@ import { T, bg, fg } from "./theme.ts";
 export type Item =
   | { kind: "photo" | "video"; key: string; img: Img }
   | { kind: "file"; key: string; path: string; name: string; bytes: number }
-  | { kind: "link"; key: string; url: string; label: string };
+  | { kind: "link"; key: string; url: string; label: string; named: boolean };
 
 const URL_RE = /\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]+)\)|https?:\/\/[^\s<>"'`)\]]+/g;
 export const hostOf = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
@@ -33,7 +34,7 @@ export function stripItems(msgs: Msg[]): Item[] {
       const named = mm[1] && mm[1] !== url ? mm[1].replace(/[*_`]/g, "") : "";
       // The host goes on the card's second line, so a bare link shows its path on the first.
       let path = ""; try { const u = new URL(url); path = decodeURIComponent(u.pathname + u.search).replace(/^\/|\/$/g, ""); } catch {}
-      found.push({ kind: "link", key: url, url, label: named || path || hostOf(url) });
+      found.push({ kind: "link", key: url, url, label: named || path || hostOf(url), named: !!named });
     }
     // Within one reply, keep the order it was written in.
     for (const it of found) add(it);
@@ -87,12 +88,42 @@ function tilePic(img: Img) {
     g.restore();
   });
 }
+// A preview picture cropped to fill a card's middle; documents keep their top, photos their middle.
+function previewPic(png: string, cols: number, rows: number, top: boolean) {
+  const im = loadCanvasImage(png);
+  if (!im || !im.width) return null;
+  const w = 240, h = Math.max(8, Math.round((w * rows * cellH) / (cols * cellW)));
+  return makePic(`c|${png}|${h}`, w, h, (g, W, H) => {
+    g.save(); g.beginPath(); g.roundRect(0, 0, W, H, 4); g.clip();
+    g.fillStyle = "#fff"; g.fillRect(0, 0, W, H);
+    const sc = Math.max(W / im.width, H / im.height);
+    g.drawImage(im, (W - im.width * sc) / 2, top ? 0 : (H - im.height * sc) / 2, im.width * sc, im.height * sc);
+    g.restore();
+  });
+}
+// A site's icon, square: two cells wide by one tall.
+function iconPic(url: string) {
+  const f = fav(url);
+  if (!f?.img) return null;
+  return makePic(`f|${hostOf(url)}`, 48, 48, (g, W, H) => {
+    // A dark icon (GitHub's, say) would vanish on the dark band: give it a light circle.
+    if (f.dark) { g.fillStyle = "#f2f3f5"; g.beginPath(); g.arc(W / 2, H / 2, W / 2, 0, Math.PI * 2); g.fill(); g.drawImage(f.img, W * 0.12, H * 0.12, W * 0.76, H * 0.76); }
+    else g.drawImage(f.img, 0, 0, W, H);
+  });
+}
+// A brand colour made dark enough for white text on it.
+function band(c: string) {
+  let [r, g, b] = c.split(";").map(Number);
+  const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255, k = lum > 0.32 ? 0.32 / lum : 1;
+  return `${Math.round(r * k)};${Math.round(g * k)};${Math.round(b * k)}`;
+}
+
 // What is on screen now: each row's text, and where each picture sits. A frame writes only what
 // differs from the last one, the way chat mode paints: the screen is never cleared, a picture that
 // didn't move isn't touched, and one that scrolled off only loses its placement. (Clearing the screen
 // every frame dropped the pictures, so each scroll step sent them all again.)
 let painted: string[] = [];
-const placedAt = new Map<number, string>();
+const placedAt = new Map<string, string>();
 function repaintAll() { painted = []; placedAt.clear(); }
 
 export function drawStrip() {
@@ -109,7 +140,8 @@ export function drawStrip() {
   // Text goes into rows as pieces at columns; pictures into a list of placements.
   const segs: { col: number; s: string }[][] = Array.from({ length: H + 1 }, () => []);
   const put = (row: number, col: number, t: string) => { if (row >= 1 && row <= H) segs[row].push({ col, s: t }); };
-  const want = new Map<number, { pc: any; at: string }>();
+  // Keyed "picture:placement", so one picture (a site's icon, say) can sit on several cards.
+  const want = new Map<string, { pc: any; at: string }>();
   hits = [];
   // The filters, as pills; a kind with nothing in it isn't offered.
   const pillRow = grid ? 2 : 1;
@@ -141,19 +173,42 @@ export function drawStrip() {
     const row = top + Math.floor(n / perRow) * (tr + 1), col = 2 + (n % perRow) * (tc + 1);
     const pic = gfx && (it.kind === "photo" || it.kind === "video") ? tilePic(it.img) : null;
     if (pic) {
-      want.set(pic.id, { pc: pic, at: `${row};${col};${tc};${tr}` });
+      want.set(`${pic.id}:${n + 1}`, { pc: pic, at: `${row};${col};${tc};${tr}` });
       if (it.kind === "video") {
         const len = videoLength(it.img.src);
         if (len) put(row + tr - 1, col + tc - vis(len) - 1, `${fg("255;255;255")}${C.bold}${len}${C.reset}`);
       }
     } else {
-      // A card: the icon, the name over as many lines as fit, then the size or site.
-      const c = card(it), words = wrapWords(c.top, tc - 2, Math.max(1, tr - 3));
-      for (let r = 0; r < tr; r++) {
-        const t = r === 0 ? ` ${c.icon}` : r - 1 < words.length ? ` ${words[r - 1]}` : r === tr - 1 ? ` ${clip(c.sub, tc - 2)}` : "";
-        const sty = r === 0 || r - 1 < words.length ? fg(T.text) + (r ? C.bold : "") : fg(T.sub);
-        // clip() ends a cut line with a reset; put the card's colours back after it.
-        put(row + r, col, `${bg(T.chip)}${sty}${t.split(C.reset).join(C.reset + bg(T.chip) + sty)}${" ".repeat(Math.max(0, tc - vis(t)))}${C.reset}`);
+      // A card: a band in the site's or file type's colour with its icon and name, then a preview
+      // (the page's image, or the file's first page) when there is one, then the title and details.
+      const link = it.kind === "link", f = link ? fav(it.url) : null;
+      const pv = it.kind === "link" ? preview("link", it.url) : it.kind === "file" ? preview("file", it.path) : null;
+      const colour = band(link ? f?.rgb || "88;98;112" : fileColour(it.kind === "file" ? it.name : ""));
+      const ext = it.kind === "file" ? (it.name.split(".").pop() || "").toUpperCase() : "";
+      const head = link ? hostOf(it.url) : ext ? `${ext} file` : "";
+      const icon = gfx && link ? iconPic(it.url) : null;
+      const lead = icon ? "    " : ` ${link ? "🔗" : /^HTML?$/.test(ext) ? "🌐" : "📄"} `;
+      put(row, col, `${bg(colour)}${fg("255;255;255")}${C.bold}${lead}${clip(head, tc - vis(lead) - 1)}${" ".repeat(Math.max(0, tc - vis(lead) - vis(clip(head, tc - vis(lead) - 1))))}${C.reset}`);
+      if (icon) want.set(`${icon.id}:${n + 101}`, { pc: icon, at: `${row};${col + 1};2;1` });
+      const c = card(it);
+      // A link's own words come first, then the page's title; a file's name sits under its title.
+      let path = ""; if (it.kind === "link") { try { const u = new URL(it.url); path = decodeURIComponent(u.pathname + u.search).replace(/^\/|\/$/g, ""); } catch {} }
+      const title = it.kind === "link" ? (it.named ? it.label : pv?.title || it.label) : pv?.title || c.top;
+      const sub = it.kind === "link" ? (it.named ? pv?.title || path : pv?.title ? path : "") : it.kind === "file" ? (pv?.title ? `${it.name} · ${c.sub}` : c.sub) : c.sub;
+      const pr = tr - 3;
+      const pic = gfx && pv?.png && pr >= 2 ? previewPic(pv.png, tc, pr, it.kind === "file") : null;
+      const rowStyle = (t: string, sty: string) => `${bg(T.chip)}${sty}${t.split(C.reset).join(C.reset + bg(T.chip) + sty)}${" ".repeat(Math.max(0, tc - vis(t)))}${C.reset}`;
+      if (pic) {
+        want.set(`${pic.id}:${n + 201}`, { pc: pic, at: `${row + 1};${col};${tc};${pr}` });
+        put(row + tr - 2, col, rowStyle(` ${clip(title, tc - 2)}`, fg(T.text) + C.bold));
+        put(row + tr - 1, col, rowStyle(` ${clip(sub, tc - 2)}`, fg(T.sub)));
+      } else {
+        const words = wrapWords(title, tc - 2, Math.max(1, tr - 2 - (sub ? 1 : 0)));
+        for (let r = 1; r < tr; r++) {
+          const last = r === tr - 1 && sub;
+          const t = last ? ` ${clip(sub, tc - 2)}` : r - 1 < words.length ? ` ${words[r - 1]}` : "";
+          put(row + r, col, rowStyle(t, last ? fg(T.sub) : fg(T.text) + C.bold));
+        }
       }
     }
     hits.push({ c0: col, c1: col + tc - 1, r0: row, r1: row + tr - 1, it });
@@ -180,19 +235,20 @@ export function drawStrip() {
     if (painted[r] !== seg) { out += seg; painted[r] = seg; }
   }
   // Pictures: sent if the terminal doesn't have them, placed only where they moved.
-  const now = Date.now();
-  for (const [id, w] of want) {
-    seenAt.set(id, now); inTerminal.add(id);
+  const now = Date.now(), live = new Set<number>();
+  for (const [key, w] of want) {
+    const id = w.pc.id, pid = key.split(":")[1];
+    live.add(id); seenAt.set(id, now); inTerminal.add(id);
     const sent = sendPic(w.pc);
-    if (sent || placedAt.get(id) !== w.at) {
+    if (sent || placedAt.get(key) !== w.at) {
       const [row, col, cols, rows] = w.at.split(";");
-      out += sent + `${E}${row};${col}H\x1b_Ga=p,i=${id},p=1,c=${cols},r=${rows},C=1,z=-1,q=1\x1b\\`;
-      placedAt.set(id, w.at);
+      out += sent + `${E}${row};${col}H\x1b_Ga=p,i=${id},p=${pid},c=${cols},r=${rows},C=1,z=-1,q=1\x1b\\`;
+      placedAt.set(key, w.at);
     }
   }
-  for (const id of [...placedAt.keys()]) if (!want.has(id)) { out += `\x1b_Ga=d,d=i,i=${id},q=2\x1b\\`; placedAt.delete(id); }
+  for (const key of [...placedAt.keys()]) if (!want.has(key)) { const [id, pid] = key.split(":"); out += `\x1b_Ga=d,d=i,i=${id},p=${pid},q=2\x1b\\`; placedAt.delete(key); }
   // Picture data stays a while after it leaves the screen, so scrolling back doesn't send it again.
-  for (const id of [...inTerminal].filter((id) => !want.has(id)).sort((a, b) => (seenAt.get(a) ?? 0) - (seenAt.get(b) ?? 0))) {
+  for (const id of [...inTerminal].filter((id) => !live.has(id)).sort((a, b) => (seenAt.get(a) ?? 0) - (seenAt.get(b) ?? 0))) {
     if (now - (seenAt.get(id) ?? 0) < 20000 && inTerminal.size <= 36) continue;
     out += `\x1b_Ga=d,d=I,i=${id},q=2\x1b\\`; inTerminal.delete(id); picSent.delete(id); seenAt.delete(id);
   }
@@ -236,6 +292,7 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 function soon() { if (!timer) timer = setTimeout(() => { timer = null; drawStrip(); }, 60); }
 
 export function startStrip() {
+  whenPreviewReady(() => soon());
   S.strip = true;
   cellsKnown = graphics(); // tests set the cell size up front
   process.stdout.write(`${E}?1049h${E}2J${E}?1002h${E}?1006h${E}?1004h${E}?25l${E}16t`);
@@ -253,7 +310,7 @@ export function startStrip() {
     for (const g of s.matchAll(/\x1b_G([^\x1b]*)\x1b\\/g)) {
       const id = g[1].match(/(?:^|,)i=(\d+)/);
       // A picture Rex no longer has goes again, at most once a second each.
-      if (id && /ENOENT/.test(g[1]) && Date.now() - (retried.get(+id[1]) ?? 0) > 1000) { retried.set(+id[1], Date.now()); picSent.delete(+id[1]); placedAt.delete(+id[1]); }
+      if (id && /ENOENT/.test(g[1]) && Date.now() - (retried.get(+id[1]) ?? 0) > 1000) { retried.set(+id[1], Date.now()); picSent.delete(+id[1]); for (const k of [...placedAt.keys()]) if (k.startsWith(`${id[1]}:`)) placedAt.delete(k); }
     }
     for (const m of s.matchAll(/\x1b\[<(\d+);(\d+);(\d+)([Mm])/g)) {
       const b = +m[1], x = +m[2], y = +m[3];
