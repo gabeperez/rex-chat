@@ -3,7 +3,7 @@
 // device you're using. It reads the same transcript as chat mode and never touches the agent.
 import { existsSync, readFileSync, statSync } from "fs";
 import { refreshSource, source } from "./app.ts";
-import { CLEAR_IMAGES, type Img, cellH, cellW, graphics, loadCanvasImage, makePic, picMissing, picSent, sendPic, setCellSize } from "./gfx.ts";
+import { CLEAR_IMAGES, type Img, cellH, cellW, graphics, loadCanvasImage, makePic, picSent, sendPic, setCellSize } from "./gfx.ts";
 import { agentFiles, agentPhotos } from "./render.ts";
 import { REX, S, type Msg } from "./state.ts";
 import { C, E, VIDEO_EXT, clip, fmtBytes, vis } from "./text.ts";
@@ -42,7 +42,7 @@ export function stripItems(msgs: Msg[]): Item[] {
 }
 
 let items: Item[] = [], first = 0, hits: { c0: number; c1: number; r0: number; r1: number; it?: Item; filter?: Filter; page?: number }[] = [], lastFrame = "";
-let cellsKnown = false, step = 1; // step: one row of tiles, what a swipe moves
+let cellsKnown = false, step = 1, lastSize = ""; // step: one row of tiles, what a swipe moves
 type Filter = "all" | Item["kind"];
 let filter: Filter = "all";
 const FILTERS: [Filter, string][] = [["all", "All"], ["photo", "Photos"], ["video", "Videos"], ["file", "Files"], ["link", "Links"]];
@@ -74,25 +74,34 @@ export function videoLength(path: string): string {
   return out;
 }
 
-// A picture cropped to fill a tile with rounded corners, the way a photo library shows them. It is
-// drawn at the tile's size, as chat mode draws its photos: a whole thumbnail can be megabytes, more
-// than a phone's Rex keeps, which left the tiles blank.
+// A picture cropped to a rounded square, the way a photo library shows them. Each photo is drawn
+// once at one size and scaled to its tile: tiles drawn per size (the Mac's small ones, the phone's
+// big ones) filled the picture memory Rex keeps per pane, and it dropped them.
+const onScreen = new Set<number>(), inTerminal = new Set<number>(), retried = new Map<number, number>();
 function tile(img: Img, row: number, col: number, cols: number, rows: number): string {
   const im = loadCanvasImage(img.png);
   if (!im || !im.width) return "";
-  // Half the usual resolution (1.5x the cell size instead of 3x): a screen of tiles stays well
-  // inside what Rex keeps, and they are still sharp at this size.
-  const pc = makePic(`t|${img.png}|${cols}x${rows}|${cellW}x${cellH}`, (cols * cellW) / 2, (rows * cellH) / 2, (g, W, H) => {
-    g.save(); g.beginPath(); g.roundRect(0, 0, W, H, 5); g.clip();
+  const pc = makePic(`t|${img.png}`, 128, 128, (g, W, H) => {
+    g.save(); g.beginPath(); g.roundRect(0, 0, W, H, 6); g.clip();
     const sc = Math.max(W / im.width, H / im.height);
     g.drawImage(im, (W - im.width * sc) / 2, (H - im.height * sc) / 2, im.width * sc, im.height * sc);
     g.restore();
   });
+  onScreen.add(pc.id); inTerminal.add(pc.id);
   return sendPic(pc) + `${E}${row};${col}H\x1b_Ga=p,i=${pc.id},p=1,c=${cols},r=${rows},C=1,z=-1,q=1\x1b\\`;
+}
+// Pictures that left the screen are deleted from the terminal, so what's shown always fits.
+function freeOffScreen(): string {
+  let out = "";
+  for (const id of inTerminal) if (!onScreen.has(id)) { out += `\x1b_Ga=d,d=I,i=${id},q=2\x1b\\`; inTerminal.delete(id); picSent.delete(id); }
+  return out;
 }
 
 export function drawStrip() {
-  const W = process.stdout.columns || 80, H = process.stdout.rows || 7;
+  // Read fresh: a resize signal can go missing when the pane moves between devices.
+  let W = process.stdout.columns || 80, H = process.stdout.rows || 7;
+  try { const ws = process.stdout.getWindowSize?.(); if (ws?.[0] && ws?.[1]) [W, H] = ws; } catch {}
+  if (`${W}x${H}` !== lastSize) { lastSize = `${W}x${H}`; lastFrame = ""; }
   const gfx = graphics() && cellsKnown;
   // Tall (a phone shows panes one at a time, so the strip gets the whole screen): a grid of square
   // tiles. Short (under the agent on a big screen): one row of them.
@@ -101,6 +110,7 @@ export function drawStrip() {
   const list = shown();
   let out = "", imgs = "";
   hits = [];
+  onScreen.clear();
   // The filters, as pills; a kind with nothing in it isn't offered.
   let pills = " ", pc = 2;
   for (const [f, name] of FILTERS) {
@@ -157,7 +167,7 @@ export function drawStrip() {
   const frame = out + imgs.replace(/\x1b_G(?:f=100|m=)[^\\]*\\/g, "").replace(/,p=\d+/g, "");
   if (frame === lastFrame) return;
   lastFrame = frame;
-  process.stdout.write(CLEAR_IMAGES + out + imgs + `${E}?25l`);
+  process.stdout.write(CLEAR_IMAGES + freeOffScreen() + out + imgs + `${E}?25l`);
 }
 // Words on up to `max` lines of `w` columns; the last line is cut with an ellipsis.
 function wrapWords(t: string, w: number, max: number): string[] {
@@ -195,19 +205,22 @@ function tap(x: number, y: number) {
 export function startStrip() {
   S.strip = true;
   cellsKnown = graphics(); // tests set the cell size up front
-  process.stdout.write(`${E}?1049h${E}2J${E}?1002h${E}?1006h${E}?25l${E}16t`);
+  process.stdout.write(`${E}?1049h${E}2J${E}?1002h${E}?1006h${E}?1004h${E}?25l${E}16t`);
   process.stdin.setRawMode?.(true);
   process.stdin.resume();
-  const leave = () => { process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + `${E}?1002l${E}?1006l${E}?1049l${E}?25h`); process.exit(0); };
+  const leave = () => { process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + `${E}?1002l${E}?1006l${E}?1004l${E}?1049l${E}?25h`); process.exit(0); };
   process.on("SIGTERM", leave); process.on("SIGHUP", leave);
   process.stdin.on("data", (d: Buffer) => {
     const s = d.toString("utf8");
+    // Back on this pane (switching to it on a phone, say): paint everything again, pictures too.
+    if (s.includes("\x1b[I")) resend();
     const cell = s.match(/\x1b\[6;(\d+);(\d+)t/);
     // Rex answers at start and after resizes; only a new cell size makes the tiles stale.
     if (cell) { if (+cell[2] !== cellW || +cell[1] !== cellH) { setCellSize(+cell[2], +cell[1]); resend(); } cellsKnown = true; lastFrame = ""; }
     for (const g of s.matchAll(/\x1b_G([^\x1b]*)\x1b\\/g)) {
       const id = g[1].match(/(?:^|,)i=(\d+)/);
-      if (id && /ENOENT/.test(g[1])) { picMissing(+id[1]); lastFrame = ""; }
+      // A picture Rex no longer has goes again, at most once a second each.
+      if (id && /ENOENT/.test(g[1]) && Date.now() - (retried.get(+id[1]) ?? 0) > 1000) { retried.set(+id[1], Date.now()); picSent.delete(+id[1]); lastFrame = ""; }
     }
     for (const m of s.matchAll(/\x1b\[<(\d+);(\d+);(\d+)([Mm])/g)) {
       const b = +m[1], x = +m[2], y = +m[3];
