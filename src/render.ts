@@ -612,6 +612,16 @@ export function drawThreadGfx(W: number, H: number): string {
   const maxScroll = Math.max(0, body.length - avail);
   if (first > 0 && S.scroll + avail * 2 > body.length) { tailN *= 2; return drawThreadGfx(W, H); }
   if (!S.scroll && !searchMode) tailN = TAIL;
+  // Hold your place: scrolled up, what you're reading stays put while lines arrive below. Only when
+  // the scroll is as this view left it: your own scrolling always wins.
+  if (S.scroll && anchor && S.scroll === anchor.scroll) {
+    const f = lineRef.findIndex((r) => r?.key === anchor!.key);
+    if (f >= 0) {
+      // Same last line as before: new lines below don't move it, and a taller panel still lifts it.
+      const top = f + anchor.dl - anchor.off;
+      S.scroll = Math.max(1, Math.min(maxScroll, body.length - (Math.max(0, top) + anchor.avail)));
+    }
+  }
   // Search: find matching lines (newest first) and scroll the current one into the middle.
   if (searchMode && search.q) {
     const q = search.q.toLowerCase();
@@ -627,6 +637,14 @@ export function drawThreadGfx(W: number, H: number): string {
   S.scroll = Math.min(S.scroll, maxScroll);
   threadRows = [top + 1, top + avail];
   const end = body.length - S.scroll, start = Math.max(0, end - avail);
+  anchor = null;
+  if (S.scroll) for (let k = start; k < end; k++) {
+    const r = lineRef[k];
+    if (!r) continue;
+    let f = k; while (f > 0 && lineRef[f - 1]?.key === r.key) f--;
+    anchor = { key: r.key, dl: k - f, off: k - start, scroll: S.scroll, avail: end - start };
+    break;
+  }
   const view = body.slice(start, end);
   const padTop = avail - view.length;
   while (view.length < avail) view.unshift("");
@@ -929,6 +947,9 @@ export function drawThread(W: number, H: number): string {
 }
 export let rowMsg = new Map<number, string>();
 export let rowRef = new Map<number, MsgRef>();
+// The line at the top of a scrolled-up thread (its message, line within it, row from the top) and
+// the scroll it was drawn at, so the next frame can keep it in place.
+let anchor: { key: string; dl: number; off: number; scroll: number; avail: number } | null = null;
 // Each screen row's message line, for tap-to-select, and the reverse.
 export let rowDl = new Map<number, { key: string; dl: number }>();
 export let lineRow: (key: string, dl: number) => number | null = () => null;
