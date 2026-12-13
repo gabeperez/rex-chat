@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { excerpt, msgKey, react, reactions, splitNotes, withNotes } from "../src/reactions.ts";
+import { excerpt, msgKey, react, reactions, splitNotes, withNotes, sheetExtra } from "../src/reactions.ts";
 import { S } from "../src/state.ts";
 import type { MsgRef } from "../src/state.ts";
 
@@ -65,5 +65,22 @@ describe("notes on your next message", () => {
     S.replyTo = m;
     const sent = withNotes("yes");
     expect(splitNotes(sent)).toEqual({ reply: "Round trip", rest: "yes" });
+  });
+});
+
+describe("sheet copy button", () => {
+  test("a table gets Copy Table, with its Markdown", () => {
+    const t = "Intro\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nAfter";
+    expect(sheetExtra(t)).toEqual({ label: "Copy Table", content: "| A | B |\n|---|---|\n| 1 | 2 |" });
+  });
+  test("two tables copy together", () => {
+    expect(sheetExtra("| a |\n|---|\n\ntext\n\n| b |\n|---|")?.label).toBe("Copy Tables");
+  });
+  test("code without fences, and tables win over code", () => {
+    expect(sheetExtra("x\n```ts\nconst a = 1;\n```\n")).toEqual({ label: "Copy Code", content: "const a = 1;" });
+    expect(sheetExtra("```\n| not | a table |\n```\n| t |\n|---|")?.label).toBe("Copy Table");
+  });
+  test("plain text gets nothing", () => {
+    expect(sheetExtra("just words | with a pipe")).toBeNull();
   });
 });

@@ -47,4 +47,22 @@ export function splitNotes(text: string): { reply: string; rest: string } {
   let reply = "", k = 0;
   for (; k < lines.length; k++) { const m = lines[k].match(NOTE_RE); if (!m) break; if (m[1].startsWith("Replying")) reply = m[2]; }
   return k ? { reply, rest: lines.slice(k).join("\n") } : { reply: "", rest: text };
+}// The tables (or failing those, the code blocks) in a message, for the sheet's extra copy button.
+// Tables copy as their Markdown; code without its fences.
+export function sheetExtra(text: string): { label: string; content: string } | null {
+  const lines = text.replace(/\r/g, "").split("\n");
+  const tables: string[] = [], code: string[] = [];
+  let cur: string[] = [], fence: string | null = null, block: string[] = [];
+  for (const l of lines) {
+    const f = l.match(/^\s*(```|~~~)/);
+    if (fence) { if (f && f[1] === fence) { code.push(block.join("\n")); fence = null; block = []; } else block.push(l); continue; }
+    if (f) { fence = f[1]; continue; }
+    if (/^\s*\|.*\|\s*$/.test(l)) { cur.push(l.trim()); continue; }
+    if (cur.length >= 2) tables.push(cur.join("\n"));
+    cur = [];
+  }
+  if (cur.length >= 2) tables.push(cur.join("\n"));
+  if (tables.length) return { label: tables.length > 1 ? "Copy Tables" : "Copy Table", content: tables.join("\n\n") };
+  if (code.length) return { label: "Copy Code", content: code.join("\n\n") };
+  return null;
 }
