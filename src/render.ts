@@ -13,6 +13,7 @@ import type { MsgRef, Role, Trail } from "./state.ts";
 import { C, E, ESC_RE, ICONS, IMAGE_EXT, PATH_RE, TABLE_MARK, attachLabel, charW, clip, fmtBytes, fmtElapsed, panelBg, prose, splitAttachments, stamp, tablePlain, vis, wrap } from "./text.ts";
 import type { Attach } from "./text.ts";
 import { BASE, DARK, T, bg, chatStyle, fg, showThinking, welcomed } from "./theme.ts";
+import { openPreview } from "./preview.ts";
 import { updateNote } from "./updates.ts";
 import { REACTIONS, excerpt, msgKey, react, reactions, sheetExtra, splitNotes } from "./reactions.ts";
 
@@ -485,18 +486,23 @@ export function drawThreadGfx(W: number, H: number): string {
   // The reaction sheet for a tapped message, or the reply you're writing.
   let sheetTop = -1, replyRow = -1;
   // The sheet's buttons, in order; a message with tables or code gets a button to copy just those.
-  const sheetBtns: { label: string; color: string; fn: () => void; c0: number; w: number }[] = [];
+  // They wrap onto a second row when they don't fit across (a phone held upright).
+  const sheetBtns: { label: string; color: string; fn: () => void; c0: number; w: number; row: number }[] = [];
   if (S.sheetFor) {
     const m = S.sheetFor, extra = sheetExtra(m.text);
     const add = (label: string, color: string, fn: () => void) => {
-      const last = sheetBtns[sheetBtns.length - 1];
-      sheetBtns.push({ label, color, fn, c0: last ? last.c0 + last.w + 2 : 2, w: label.length + 2 });
+      const last = sheetBtns[sheetBtns.length - 1], w = label.length + 2;
+      let row = last?.row ?? 0, c0 = last ? last.c0 + last.w + 2 : 2;
+      if (last && c0 + w > inner - 2) { row++; c0 = 2; }
+      sheetBtns.push({ label, color, fn, c0, w, row });
     };
     add("Reply", T.blue, () => { S.replyTo = m; S.sheetFor = null; });
     add("Copy", T.blue, () => { copyText(plainOf(m)); S.sheetFor = null; });
     if (extra) add(extra.label, T.blue, () => { copyText(extra.content); S.sheetFor = null; });
+    add("Select Text", T.blue, () => { S.sheetFor = null; selectText(m); });
     add("Cancel", T.text, () => { S.sheetFor = null; });
   }
+  const btnRows = sheetBtns.length ? sheetBtns[sheetBtns.length - 1].row + 1 : 0;
   if (S.sheetFor) {
     sheetTop = chipRows.length;
     chipRows.push("", "  " + fg(T.sub) + "“" + clip(excerpt(plainOf(S.sheetFor), inner), inner - 8) + "”" + C.reset);
@@ -504,7 +510,8 @@ export function drawThreadGfx(W: number, H: number): string {
       chipRows.push("  " + REACTIONS.map((e) => " " + e + " ").join("  "));
     } else chipRows.push("");
     chipRows.push("");
-    chipRows.push("  " + sheetBtns.map((b) => fg(b.color) + " " + b.label + " " + C.reset).join("  "), "");
+    for (let r = 0; r < btnRows; r++) chipRows.push("  " + sheetBtns.filter((b) => b.row === r).map((b) => fg(b.color) + " " + b.label + " " + C.reset).join("  "));
+    chipRows.push("");
   } else if (S.replyTo) {
     replyRow = chipRows.length;
     chipRows.push("  " + fg(T.sub) + "↩ Replying to “" + clip(excerpt(plainOf(S.replyTo), inner), inner - 26) + "”  " + C.reset + fg(T.blue) + "✕" + C.reset);
@@ -628,8 +635,7 @@ export function drawThreadGfx(W: number, H: number): string {
   if (sheetTop >= 0 && S.sheetFor) {
     const m = S.sheetFor;
     if (m.role === "agent") REACTIONS.forEach((e, k) => rowActs.push({ row: chipRow(sheetTop + 2), c0: margin + 2 + k * 6, c1: margin + 6 + k * 6, sheet: true, fn: () => react(m, e) }));
-    const r3 = chipRow(sheetTop + 4);
-    for (const b of sheetBtns) rowActs.push({ row: r3, c0: margin + 1 + b.c0, c1: margin + b.c0 + b.w, sheet: true, fn: b.fn });
+    for (const b of sheetBtns) rowActs.push({ row: chipRow(sheetTop + 4 + b.row), c0: margin + 1 + b.c0, c1: margin + b.c0 + b.w, sheet: true, fn: b.fn });
   }
   if (replyRow >= 0) rowActs.push({ row: chipRow(replyRow), c0: margin + 1, c1: margin + inner, fn: () => { S.replyTo = null; } });
   const menuRow0 = rows.length - barRows - chipRows.length + 1 + menuTop;
@@ -690,8 +696,10 @@ export function drawThreadGfx(W: number, H: number): string {
       const k = REACTIONS.indexOf(reactions[S.sheetFor.key] ?? "");
       if (k >= 0) out += putPic(pillPic(4, T.fill), chipRow(sheetTop + 2), c0 + 1 + k * 6, 4, 1, 0, 1, -1);
     }
-    const lb = sheetBtns[sheetBtns.length - 1], pw = lb.c0 + lb.w - 1;
-    out += putPic(pillPic(pw, T.chip), chipRow(sheetTop + 4), c0, pw, 1, 0, 1, -2);
+    for (let r = 0; r < btnRows; r++) {
+      const row = sheetBtns.filter((b) => b.row === r), lb = row[row.length - 1], pw = lb.c0 + lb.w - 1;
+      out += putPic(pillPic(pw, T.chip), chipRow(sheetTop + 4 + r), c0, pw, 1, 0, 1, -2);
+    }
   }
   if (trayImgs.length) {
     const trayTop = rows.length - barRows - chipRows.length + 2, c0 = margin + 1 + ind;
@@ -710,6 +718,16 @@ export function drawThreadGfx(W: number, H: number): string {
 
 export const PROF = process.env.REXCHAT_PROF;
 export let lastKind = "", lastOverlay = "", lastCursor = "", lastSize = "";
+// Select Text: the message as a page on the device showing this pane, where the system's own
+// selection follows the text rather than screen cells.
+function selectText(m: MsgRef) {
+  S.flash = "Opening the message…"; S.flashUntil = Date.now() + 5000;
+  const pics = m.role === "agent" ? agentPhotos(m.text).map((im) => (existsSync(im.src) ? im.src : im.png)) : [];
+  void openPreview(m.text, m.role === "agent" ? state.agent : "You", pics).then((ok) => {
+    S.flash = ok ? "" : "Couldn't open it: no device is showing this pane";
+    S.flashUntil = Date.now() + 4000; S.lastFrame = ""; draw();
+  });
+}
 export function draw() {
   const t0 = performance.now();
   // Read the size fresh every frame: a resize signal can go missing (the iPhone keyboard
