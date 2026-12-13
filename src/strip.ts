@@ -3,7 +3,7 @@
 // device you're using. It reads the same transcript as chat mode and never touches the agent.
 import { existsSync } from "fs";
 import { refreshSource, source } from "./app.ts";
-import { CLEAR_IMAGES, type Img, fit, graphics, place, setCellSize, transmit } from "./gfx.ts";
+import { CLEAR_IMAGES, type Img, fit, graphics, place, setCellSize, transmit, transmitted } from "./gfx.ts";
 import { agentFiles, agentPhotos } from "./render.ts";
 import { REX, S, type Msg } from "./state.ts";
 import { C, E, VIDEO_EXT, clip, fmtBytes, vis } from "./text.ts";
@@ -41,7 +41,7 @@ export function stripItems(msgs: Msg[]): Item[] {
   return out;
 }
 
-let items: Item[] = [], first = 0, hits: { c0: number; c1: number; it: Item }[] = [], lastFrame = "";
+let items: Item[] = [], first = 0, hits: { c0: number; c1: number; r0: number; r1: number; it: Item }[] = [], lastFrame = "";
 let cellsKnown = false;
 
 const card = (it: Item) =>
@@ -51,33 +51,60 @@ const card = (it: Item) =>
 
 export function drawStrip() {
   const W = process.stdout.columns || 80, H = process.stdout.rows || 7;
-  const rows = Math.max(1, H - 1), gfx = graphics() && cellsKnown;
+  const gfx = graphics() && cellsKnown;
+  // Short (under the agent on a big screen): one row, left to right. Tall (a phone shows panes one
+  // at a time, so the strip gets the whole screen): a list, newest at the top.
+  const list = H >= 14;
   const counts = (["photo", "video", "file", "link"] as const).map((k) => [k, items.filter((x) => x.kind === k).length] as const).filter(([, n]) => n);
   const flash = S.flash && Date.now() < S.flashUntil ? S.flash : "";
   const summary = counts.length ? counts.map(([k, n]) => `${n} ${k}${n === 1 ? "" : "s"}`).join(" · ") : "nothing yet";
   let out = "", imgs = "";
   hits = [];
   first = Math.max(0, Math.min(first, items.length - 1));
-  let col = 1;
-  for (let k = first; k < items.length && col < W; k++) {
-    const it = items[k];
-    let cols: number;
-    if (gfx && (it.kind === "photo" || it.kind === "video")) {
-      const box = fit(it.img, Math.floor(W * 0.6), rows);
-      cols = Math.min(box.cols, W - col + 1);
-      if (cols < 4) break;
-      imgs += transmit(it.img) + place(it.img, 2, col, cols, box.rows, 0);
-    } else {
-      const c = card(it);
-      cols = Math.min(Math.max(16, Math.min(30, vis(c.top) + 4)), W - col + 1);
-      if (cols < 8) break;
-      for (let r = 0; r < rows; r++) {
-        const t = r === 0 ? ` ${c.icon} ${clip(c.top, cols - 5)}` : r === 1 ? `   ${clip(c.sub, cols - 4)}` : "";
-        out += `${E}${2 + r};${col}H${bg(T.chip)}${r === 0 ? fg(T.text) + C.bold : fg(T.sub)}${t}${" ".repeat(Math.max(0, cols - vis(t)))}${C.reset}`;
+  const cardAt = (it: Item, row: number, col: number, cols: number, rows: number) => {
+    const c = card(it);
+    for (let r = 0; r < rows; r++) {
+      const t = r === 0 ? ` ${c.icon} ${clip(c.top, cols - 5)}` : r === 1 ? `   ${clip(c.sub, cols - 4)}` : "";
+      out += `${E}${row + r};${col}H${bg(T.chip)}${r === 0 ? fg(T.text) + C.bold : fg(T.sub)}${t}${" ".repeat(Math.max(0, cols - vis(t)))}${C.reset}`;
+    }
+  };
+  if (list) {
+    let row = 3;
+    for (let k = first; k < items.length && row < H; k++) {
+      const it = items[k];
+      if (gfx && (it.kind === "photo" || it.kind === "video")) {
+        const box = fit(it.img, W - 2, Math.min(16, H - 4));
+        if (row + box.rows - 1 > H && k > first) break;
+        const rows = Math.min(box.rows, H - row + 1);
+        imgs += transmit(it.img) + place(it.img, row, 2, box.cols, rows, 0);
+        hits.push({ c0: 2, c1: 1 + box.cols, r0: row, r1: row + rows - 1, it });
+        row += rows + 1;
+      } else {
+        const rows = Math.min(3, H - row + 1);
+        cardAt(it, row, 2, W - 2, rows);
+        hits.push({ c0: 2, c1: W - 1, r0: row, r1: row + rows - 1, it });
+        row += rows + 1;
       }
     }
-    hits.push({ c0: col, c1: col + cols - 1, it });
-    col += cols + 1;
+  } else {
+    const rows = Math.max(1, H - 1);
+    let col = 1;
+    for (let k = first; k < items.length && col < W; k++) {
+      const it = items[k];
+      let cols: number;
+      if (gfx && (it.kind === "photo" || it.kind === "video")) {
+        const box = fit(it.img, Math.floor(W * 0.6), rows);
+        cols = Math.min(box.cols, W - col + 1);
+        if (cols < 4) break;
+        imgs += transmit(it.img) + place(it.img, 2, col, cols, box.rows, 0);
+      } else {
+        cols = Math.min(Math.max(16, Math.min(30, vis(card(it).top) + 4)), W - col + 1);
+        if (cols < 8) break;
+        cardAt(it, 2, col, cols, rows);
+      }
+      hits.push({ c0: col, c1: col + cols - 1, r0: 2, r1: H, it });
+      col += cols + 1;
+    }
   }
   const more = first > 0 || hits.length < items.length;
   const nav = more ? `‹ ${first + 1}-${first + hits.length} of ${items.length} ›` : "";
@@ -89,6 +116,8 @@ export function drawStrip() {
   lastFrame = frame;
   process.stdout.write(CLEAR_IMAGES + out + imgs + `${E}?25l`);
 }
+// Pictures the terminal no longer has (a device attached after they were sent, say) go again.
+function resend() { for (const it of items) if (it.kind === "photo" || it.kind === "video") transmitted.delete(it.img.id); lastFrame = ""; }
 
 function open(args: string[], what: string) {
   S.flash = `Opening ${what}…`; S.flashUntil = Date.now() + 3000; drawStrip();
@@ -104,7 +133,7 @@ function tap(x: number, y: number) {
     if (x > W / 2) first = Math.min(items.length - 1, first + Math.max(1, hits.length)); else first = Math.max(0, first - Math.max(1, hits.length));
     lastFrame = ""; drawStrip(); return;
   }
-  const h = hits.find((h) => x >= h.c0 && x <= h.c1);
+  const h = hits.find((h) => x >= h.c0 && x <= h.c1 && y >= h.r0 && y <= h.r1);
   if (!h) return;
   const it = h.it;
   if (it.kind === "link") open([it.url], hostOf(it.url));
@@ -123,7 +152,11 @@ export function startStrip() {
   process.stdin.on("data", (d: Buffer) => {
     const s = d.toString("utf8");
     const cell = s.match(/\x1b\[6;(\d+);(\d+)t/);
-    if (cell) { setCellSize(+cell[2], +cell[1]); cellsKnown = true; lastFrame = ""; }
+    if (cell) { setCellSize(+cell[2], +cell[1]); cellsKnown = true; resend(); }
+    for (const g of s.matchAll(/\x1b_G([^\x1b]*)\x1b\\/g)) {
+      const id = g[1].match(/(?:^|,)i=(\d+)/);
+      if (id && /ENOENT/.test(g[1])) { transmitted.delete(+id[1]); lastFrame = ""; }
+    }
     for (const m of s.matchAll(/\x1b\[<(\d+);(\d+);(\d+)([Mm])/g)) {
       const b = +m[1], x = +m[2], y = +m[3];
       if (b === 64 || b === 66) first = Math.max(0, first - 1);
@@ -136,7 +169,7 @@ export function startStrip() {
     if (s === "\x1b[C") first = Math.min(Math.max(0, items.length - 1), first + 1);
     drawStrip();
   });
-  process.stdout.on("resize", () => { lastFrame = ""; process.stdout.write(`${E}16t`); drawStrip(); });
+  process.stdout.on("resize", () => { resend(); process.stdout.write(`${E}16t`); drawStrip(); });
   const tick = () => {
     try {
       refreshSource();
