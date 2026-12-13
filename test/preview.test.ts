@@ -7,8 +7,8 @@ describe("Select Text page", () => {
     expect(h).toContain("<h3>Plan</h3>");
     expect(h).toContain("<strong>Step one</strong>");
     expect(h).toContain('<a href="https://example.com/d">the docs</a>');
-    expect(h).toContain("<ul><li>a</li><li>b</li></ul>");
-    expect(h).toContain("<ol><li>first</li><li>second</li></ol>");
+    expect(h).toContain('<ul><li><span class="mk">• </span>a</li><li><span class="mk">• </span>b</li></ul>');
+    expect(h).toContain('<ol><li><span class="mk">1. </span>first</li><li><span class="mk">2. </span>second</li></ol>');
   });
   test("a table becomes a real table with a header", () => {
     const h = mdToHtml("| A | B |\n|---|---|\n| 1 | 2 |");

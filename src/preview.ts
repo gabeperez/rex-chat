@@ -33,7 +33,8 @@ export function mdToHtml(md: string, images: { alt: string; src: string }[] = []
   const out: string[] = [];
   let para: string[] = [], list: { tag: string; items: string[] } | null = null;
   const flushPara = () => { if (para.length) out.push(`<p>${para.map(inlineHtml).join("<br>")}</p>`); para = []; };
-  const flushList = () => { if (list) out.push(`<${list.tag}>${list.items.map((i) => `<li>${i}</li>`).join("")}</${list.tag}>`); list = null; };
+  // Numbers and bullets are written as text: a selection's copy leaves out list markers drawn by CSS.
+  const flushList = () => { if (list) out.push(`<${list.tag}>${list.items.map((i, k) => `<li><span class="mk">${list!.tag === "ol" ? `${k + 1}.` : "•"} </span>${i}</li>`).join("")}</${list.tag}>`); list = null; };
   const flush = () => { flushPara(); flushList(); };
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
@@ -87,7 +88,7 @@ export function mdToHtml(md: string, images: { alt: string; src: string }[] = []
 }
 
 const PAGE_CSS = `:root{color-scheme:light dark}body{overflow-wrap:anywhere;font:17px/1.55 -apple-system,system-ui,sans-serif;margin:20px auto;padding:0 20px;max-width:760px}
-h2,h3,h4,h5{line-height:1.3;margin:1.2em 0 .4em}p,ul,ol{margin:.5em 0}li{margin:.2em 0}a{color:#0a84ff}
+h2,h3,h4,h5{line-height:1.3;margin:1.2em 0 .4em}p,ul,ol{margin:.5em 0}ul,ol{list-style:none;padding-left:.3em}li{margin:.2em 0;padding-left:1.6em;text-indent:-1.6em}.mk{display:inline-block;width:1.6em;text-indent:0;white-space:pre;color:#8e8e93}a{color:#0a84ff}
 code{font:.9em ui-monospace,Menlo,monospace;background:#8882;padding:.1em .3em;border-radius:5px}
 pre{background:#8882;padding:12px 14px;border-radius:10px;overflow-x:auto}pre code{background:none;padding:0;font-size:14px;line-height:1.45}
 table{border-collapse:collapse;margin:.6em 0;display:block;overflow-x:auto}th,td{border-bottom:1px solid #8885;padding:6px 16px 6px 0;text-align:left;vertical-align:top}
