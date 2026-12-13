@@ -1,9 +1,9 @@
 // The media strip: a short pane under an agent (rexchat strip --target BLOCK) that shows the
 // photos, videos, files and links from its conversation, newest first. A tap opens one on the
 // device you're using. It reads the same transcript as chat mode and never touches the agent.
-import { existsSync } from "fs";
+import { existsSync, readFileSync, statSync } from "fs";
 import { refreshSource, source } from "./app.ts";
-import { CLEAR_IMAGES, type Img, fit, graphics, place, setCellSize, transmit, transmitted } from "./gfx.ts";
+import { CLEAR_IMAGES, type Img, cellH, cellW, graphics, setCellSize, transmit, transmitted } from "./gfx.ts";
 import { agentFiles, agentPhotos } from "./render.ts";
 import { REX, S, type Msg } from "./state.ts";
 import { C, E, VIDEO_EXT, clip, fmtBytes, vis } from "./text.ts";
@@ -41,80 +41,125 @@ export function stripItems(msgs: Msg[]): Item[] {
   return out;
 }
 
-let items: Item[] = [], first = 0, hits: { c0: number; c1: number; r0: number; r1: number; it: Item }[] = [], lastFrame = "";
-let cellsKnown = false;
+let items: Item[] = [], first = 0, hits: { c0: number; c1: number; r0: number; r1: number; it?: Item; filter?: Filter; page?: number }[] = [], lastFrame = "";
+let cellsKnown = false, step = 1; // step: one row of tiles, what a swipe moves
+type Filter = "all" | Item["kind"];
+let filter: Filter = "all";
+const FILTERS: [Filter, string][] = [["all", "All"], ["photo", "Photos"], ["video", "Videos"], ["file", "Files"], ["link", "Links"]];
+const shown = () => (filter === "all" ? items : items.filter((x) => x.kind === filter));
 
 const card = (it: Item) =>
   it.kind === "file" ? { icon: "📄", top: it.name, sub: fmtBytes(it.bytes) }
   : it.kind === "link" ? { icon: "🔗", top: it.label, sub: hostOf(it.url) }
   : { icon: it.kind === "video" ? "🎬" : "🖼", top: it.img.name, sub: it.kind };
 
+// A video's length, read from its mvhd box (MP4 and QuickTime files), so no tools are needed.
+const lengths = new Map<string, string>();
+export function videoLength(path: string): string {
+  if (lengths.has(path)) return lengths.get(path)!;
+  let out = "";
+  try {
+    const st = statSync(path);
+    if (st.size < 512e6) {
+      const b = readFileSync(path), i = b.indexOf("mvhd");
+      if (i > 4) {
+        const v1 = b[i + 4] === 1;
+        const scale = b.readUInt32BE(i + (v1 ? 24 : 16));
+        const dur = v1 ? Number(b.readBigUInt64BE(i + 28)) : b.readUInt32BE(i + 20);
+        if (scale) { const sec = Math.round(dur / scale); out = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; }
+      }
+    }
+  } catch {}
+  lengths.set(path, out);
+  return out;
+}
+
+// A picture cropped to fill a tile, the way a photo library shows them.
+function tile(img: Img, row: number, col: number, cols: number, rows: number): string {
+  const a = (cols * cellW) / (rows * cellH);
+  let x = 0, y = 0, w = img.w, h = img.h;
+  if (w / h > a) { w = Math.round(h * a); x = Math.round((img.w - w) / 2); } else { h = Math.round(w / a); y = Math.round((img.h - h) / 2); }
+  return transmit(img) + `${E}${row};${col}H\x1b_Ga=p,i=${img.id},p=1,x=${x},y=${y},w=${w},h=${h},c=${cols},r=${rows},C=1,z=-1,q=2\x1b\\`;
+}
+
 export function drawStrip() {
   const W = process.stdout.columns || 80, H = process.stdout.rows || 7;
   const gfx = graphics() && cellsKnown;
-  // Short (under the agent on a big screen): one row, left to right. Tall (a phone shows panes one
-  // at a time, so the strip gets the whole screen): a list, newest at the top.
-  const list = H >= 14;
-  const counts = (["photo", "video", "file", "link"] as const).map((k) => [k, items.filter((x) => x.kind === k).length] as const).filter(([, n]) => n);
+  // Tall (a phone shows panes one at a time, so the strip gets the whole screen): a grid of square
+  // tiles. Short (under the agent on a big screen): one row of them.
+  const grid = H >= 14;
   const flash = S.flash && Date.now() < S.flashUntil ? S.flash : "";
-  const summary = counts.length ? counts.map(([k, n]) => `${n} ${k}${n === 1 ? "" : "s"}`).join(" · ") : "nothing yet";
+  const list = shown();
   let out = "", imgs = "";
   hits = [];
-  first = Math.max(0, Math.min(first, items.length - 1));
-  const cardAt = (it: Item, row: number, col: number, cols: number, rows: number) => {
-    const c = card(it);
-    for (let r = 0; r < rows; r++) {
-      const t = r === 0 ? ` ${c.icon} ${clip(c.top, cols - 5)}` : r === 1 ? `   ${clip(c.sub, cols - 4)}` : "";
-      out += `${E}${row + r};${col}H${bg(T.chip)}${r === 0 ? fg(T.text) + C.bold : fg(T.sub)}${t}${" ".repeat(Math.max(0, cols - vis(t)))}${C.reset}`;
-    }
-  };
-  if (list) {
-    let row = 3;
-    for (let k = first; k < items.length && row < H; k++) {
-      const it = items[k];
-      if (gfx && (it.kind === "photo" || it.kind === "video")) {
-        const box = fit(it.img, W - 2, Math.min(16, H - 4));
-        if (row + box.rows - 1 > H && k > first) break;
-        const rows = Math.min(box.rows, H - row + 1);
-        imgs += transmit(it.img) + place(it.img, row, 2, box.cols, rows, 0);
-        hits.push({ c0: 2, c1: 1 + box.cols, r0: row, r1: row + rows - 1, it });
-        row += rows + 1;
-      } else {
-        const rows = Math.min(3, H - row + 1);
-        cardAt(it, row, 2, W - 2, rows);
-        hits.push({ c0: 2, c1: W - 1, r0: row, r1: row + rows - 1, it });
-        row += rows + 1;
-      }
-    }
-  } else {
-    const rows = Math.max(1, H - 1);
-    let col = 1;
-    for (let k = first; k < items.length && col < W; k++) {
-      const it = items[k];
-      let cols: number;
-      if (gfx && (it.kind === "photo" || it.kind === "video")) {
-        const box = fit(it.img, Math.floor(W * 0.6), rows);
-        cols = Math.min(box.cols, W - col + 1);
-        if (cols < 4) break;
-        imgs += transmit(it.img) + place(it.img, 2, col, cols, box.rows, 0);
-      } else {
-        cols = Math.min(Math.max(16, Math.min(30, vis(card(it).top) + 4)), W - col + 1);
-        if (cols < 8) break;
-        cardAt(it, 2, col, cols, rows);
-      }
-      hits.push({ c0: col, c1: col + cols - 1, r0: 2, r1: H, it });
-      col += cols + 1;
-    }
+  // The filters, as pills; a kind with nothing in it isn't offered.
+  let pills = " ", pc = 2;
+  for (const [f, name] of FILTERS) {
+    const n = f === "all" ? items.length : items.filter((x) => x.kind === f).length;
+    if (!n && f !== "all") continue;
+    const lab = ` ${name} ${n} `;
+    if (pc + vis(lab) > W - 1) break;
+    pills += (f === filter ? bg(T.blue) + fg("255;255;255") + C.bold : bg(T.chip) + fg(T.text)) + lab + C.reset + " ";
+    hits.push({ c0: pc, c1: pc + vis(lab) - 1, r0: grid ? 2 : 1, r1: grid ? 2 : 1, filter: f });
+    pc += vis(lab) + 1;
   }
-  const more = first > 0 || hits.length < items.length;
-  const nav = more ? `‹ ${first + 1}-${first + hits.length} of ${items.length} ›` : "";
-  const note = flash || summary + (items.length ? " · tap to open" : "");
-  const head = ` ${C.bold}Media${C.reset}${fg(T.sub)}  ${clip(note, Math.max(0, W - 10 - (nav ? vis(nav) + 1 : 0)))}`;
-  out = `${E}H${E}2J${head}${C.reset}${nav ? `${E}1;${Math.max(1, W - vis(nav))}H${fg(T.blue)}${nav}${C.reset}` : ""}` + out;
+  const top = grid ? 4 : 2;
+  const avail = Math.max(1, H - top + 1);
+  // Tiles: square on screen. Cells are about twice as tall as wide, so a tile has half as many rows.
+  const ratio = gfx ? cellW / cellH : 0.5;
+  const perRow = grid ? Math.max(2, Math.min(6, Math.floor((W - 1) / 17))) : Math.max(1, Math.floor((W - 1) / (Math.round(avail / ratio) + 1)));
+  const tc = grid ? Math.floor((W - 1 - perRow) / perRow) : Math.round(avail / ratio);
+  const tr = grid ? Math.max(3, Math.round(tc * ratio)) : avail;
+  const rowsFit = grid ? Math.max(1, Math.floor((avail + 1) / (tr + 1))) : 1;
+  const page = perRow * rowsFit;
+  first = Math.max(0, Math.min(first, Math.max(0, list.length - 1)));
+  first -= first % perRow;
+  step = perRow;
+  for (let k = first; k < list.length && k < first + page; k++) {
+    const it = list[k], n = k - first;
+    const row = top + Math.floor(n / perRow) * (tr + 1), col = 2 + (n % perRow) * (tc + 1);
+    if (gfx && (it.kind === "photo" || it.kind === "video")) {
+      imgs += tile(it.img, row, col, tc, tr);
+      if (it.kind === "video") {
+        const len = videoLength(it.img.src);
+        if (len) out += `${E}${row + tr - 1};${col + tc - vis(len) - 1}H${fg("255;255;255")}${C.bold}${len}${C.reset}`;
+      }
+    } else {
+      // A card: the icon, the name over as many lines as fit, then the size or site.
+      const c = card(it), words = wrapWords(c.top, tc - 2, Math.max(1, tr - 3));
+      for (let r = 0; r < tr; r++) {
+        const t = r === 0 ? ` ${c.icon}` : r - 1 < words.length ? ` ${words[r - 1]}` : r === tr - 1 ? ` ${clip(c.sub, tc - 2)}` : "";
+        const sty = r === 0 || r - 1 < words.length ? fg(T.text) + (r ? C.bold : "") : fg(T.sub);
+        // clip() ends a cut line with a reset; put the card's colours back after it.
+        out += `${E}${row + r};${col}H${bg(T.chip)}${sty}${t.split(C.reset).join(C.reset + bg(T.chip) + sty)}${" ".repeat(Math.max(0, tc - vis(t)))}${C.reset}`;
+      }
+    }
+    hits.push({ c0: col, c1: col + tc - 1, r0: row, r1: row + tr - 1, it });
+  }
+  const end = Math.min(list.length, first + page);
+  const nav = list.length > page ? `‹ ${first + 1}-${end} of ${list.length} ›` : "";
+  if (nav) { hits.push({ c0: W - vis(nav), c1: W - Math.ceil(vis(nav) / 2), r0: 1, r1: 1, page: -1 }, { c0: W - Math.ceil(vis(nav) / 2) + 1, c1: W, r0: 1, r1: 1, page: 1 }); }
+  const note = flash || (items.length ? "" : "nothing yet");
+  if (grid) out = `${E}1;1H ${C.bold}Media${C.reset}${fg(T.sub)}  ${clip(note, Math.max(0, W - 10 - vis(nav)))}${C.reset}${E}2;1H${pills}` + out;
+  else out = `${E}1;1H${note ? ` ${fg(T.sub)}${clip(note, W - vis(nav) - 3)}${C.reset}` : pills}` + out;
+  if (nav) out += `${E}1;${Math.max(1, W - vis(nav) + 1)}H${fg(T.blue)}${nav}${C.reset}`;
+  out = `${E}H${E}2J` + out;
   const frame = out + imgs.replace(/\x1b_Gf=100[^\\]*\\/g, "");
   if (frame === lastFrame) return;
   lastFrame = frame;
   process.stdout.write(CLEAR_IMAGES + out + imgs + `${E}?25l`);
+}
+// Words on up to `max` lines of `w` columns; the last line is cut with an ellipsis.
+function wrapWords(t: string, w: number, max: number): string[] {
+  const lines: string[] = [];
+  let cur = "";
+  for (const word of t.split(/(?<=[\s/_-])/)) {
+    if (vis(cur + word) > w && cur) { lines.push(cur.trimEnd()); cur = ""; if (lines.length === max) break; }
+    cur += word;
+  }
+  if (cur && lines.length < max) lines.push(cur.trimEnd());
+  if (lines.length === max && vis(lines.join("")) < vis(t.replace(/\s+/g, ""))) lines[max - 1] = clip(lines[max - 1] + "…", w);
+  return lines.map((l) => clip(l, w));
 }
 // Pictures the terminal no longer has (a device attached after they were sent, say) go again.
 function resend() { for (const it of items) if (it.kind === "photo" || it.kind === "video") transmitted.delete(it.img.id); lastFrame = ""; }
@@ -127,15 +172,11 @@ function open(args: string[], what: string) {
   });
 }
 function tap(x: number, y: number) {
-  const W = process.stdout.columns || 80;
-  if (y === 1) {
-    // The arrows: the left half of the header pages back, the right half forward.
-    if (x > W / 2) first = Math.min(items.length - 1, first + Math.max(1, hits.length)); else first = Math.max(0, first - Math.max(1, hits.length));
-    lastFrame = ""; drawStrip(); return;
-  }
   const h = hits.find((h) => x >= h.c0 && x <= h.c1 && y >= h.r0 && y <= h.r1);
   if (!h) return;
-  const it = h.it;
+  if (h.filter) { filter = h.filter; first = 0; lastFrame = ""; drawStrip(); return; }
+  if (h.page) { const n = hits.filter((x) => x.it).length || 1; first = Math.max(0, first + h.page * n); lastFrame = ""; drawStrip(); return; }
+  const it = h.it!;
   if (it.kind === "link") open([it.url], hostOf(it.url));
   else if (it.kind === "file") existsSync(it.path) ? open([it.path], it.name) : ((S.flash = "That file is gone"), (S.flashUntil = Date.now() + 3000), drawStrip());
   else open([existsSync(it.img.src) ? it.img.src : it.img.png], it.kind);
@@ -159,14 +200,14 @@ export function startStrip() {
     }
     for (const m of s.matchAll(/\x1b\[<(\d+);(\d+);(\d+)([Mm])/g)) {
       const b = +m[1], x = +m[2], y = +m[3];
-      if (b === 64 || b === 66) first = Math.max(0, first - 1);
-      else if (b === 65 || b === 67) first = Math.min(Math.max(0, items.length - 1), first + 1);
+      if (b === 64 || b === 66) first = Math.max(0, first - step);
+      else if (b === 65 || b === 67) first = Math.min(Math.max(0, shown().length - 1), first + step);
       else if (b === 0 && m[4] === "m") { tap(x, y); continue; }
       else continue;
       lastFrame = "";
     }
-    if (s === "\x1b[D") first = Math.max(0, first - 1);
-    if (s === "\x1b[C") first = Math.min(Math.max(0, items.length - 1), first + 1);
+    if (s === "\x1b[D" || s === "\x1b[A") first = Math.max(0, first - step);
+    if (s === "\x1b[C" || s === "\x1b[B") first = Math.min(Math.max(0, shown().length - 1), first + step);
     drawStrip();
   });
   process.stdout.on("resize", () => { resend(); process.stdout.write(`${E}16t`); drawStrip(); });
