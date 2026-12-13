@@ -3,7 +3,7 @@
 // device you're using. It reads the same transcript as chat mode and never touches the agent.
 import { existsSync, readFileSync, statSync } from "fs";
 import { refreshSource, source } from "./app.ts";
-import { CLEAR_IMAGES, type Img, cellH, cellW, graphics, setCellSize, transmit, transmitted } from "./gfx.ts";
+import { CLEAR_IMAGES, type Img, cellH, cellW, graphics, loadCanvasImage, makePic, picMissing, picSent, sendPic, setCellSize } from "./gfx.ts";
 import { agentFiles, agentPhotos } from "./render.ts";
 import { REX, S, type Msg } from "./state.ts";
 import { C, E, VIDEO_EXT, clip, fmtBytes, vis } from "./text.ts";
@@ -74,12 +74,21 @@ export function videoLength(path: string): string {
   return out;
 }
 
-// A picture cropped to fill a tile, the way a photo library shows them.
+// A picture cropped to fill a tile with rounded corners, the way a photo library shows them. It is
+// drawn at the tile's size, as chat mode draws its photos: a whole thumbnail can be megabytes, more
+// than a phone's Rex keeps, which left the tiles blank.
 function tile(img: Img, row: number, col: number, cols: number, rows: number): string {
-  const a = (cols * cellW) / (rows * cellH);
-  let x = 0, y = 0, w = img.w, h = img.h;
-  if (w / h > a) { w = Math.round(h * a); x = Math.round((img.w - w) / 2); } else { h = Math.round(w / a); y = Math.round((img.h - h) / 2); }
-  return transmit(img) + `${E}${row};${col}H\x1b_Ga=p,i=${img.id},p=1,x=${x},y=${y},w=${w},h=${h},c=${cols},r=${rows},C=1,z=-1,q=2\x1b\\`;
+  const im = loadCanvasImage(img.png);
+  if (!im || !im.width) return "";
+  // Half the usual resolution (1.5x the cell size instead of 3x): a screen of tiles stays well
+  // inside what Rex keeps, and they are still sharp at this size.
+  const pc = makePic(`t|${img.png}|${cols}x${rows}|${cellW}x${cellH}`, (cols * cellW) / 2, (rows * cellH) / 2, (g, W, H) => {
+    g.save(); g.beginPath(); g.roundRect(0, 0, W, H, 5); g.clip();
+    const sc = Math.max(W / im.width, H / im.height);
+    g.drawImage(im, (W - im.width * sc) / 2, (H - im.height * sc) / 2, im.width * sc, im.height * sc);
+    g.restore();
+  });
+  return sendPic(pc) + `${E}${row};${col}H\x1b_Ga=p,i=${pc.id},p=1,c=${cols},r=${rows},C=1,z=-1,q=1\x1b\\`;
 }
 
 export function drawStrip() {
@@ -144,7 +153,8 @@ export function drawStrip() {
   else out = `${E}1;1H${note ? ` ${fg(T.sub)}${clip(note, W - vis(nav) - 3)}${C.reset}` : pills}` + out;
   if (nav) out += `${E}1;${Math.max(1, W - vis(nav) + 1)}H${fg(T.blue)}${nav}${C.reset}`;
   out = `${E}H${E}2J` + out;
-  const frame = out + imgs.replace(/\x1b_Gf=100[^\\]*\\/g, "");
+  // Compared without picture data or placement numbers, which change on every draw.
+  const frame = out + imgs.replace(/\x1b_G(?:f=100|m=)[^\\]*\\/g, "").replace(/,p=\d+/g, "");
   if (frame === lastFrame) return;
   lastFrame = frame;
   process.stdout.write(CLEAR_IMAGES + out + imgs + `${E}?25l`);
@@ -162,7 +172,7 @@ function wrapWords(t: string, w: number, max: number): string[] {
   return lines.map((l) => clip(l, w));
 }
 // Pictures the terminal no longer has (a device attached after they were sent, say) go again.
-function resend() { for (const it of items) if (it.kind === "photo" || it.kind === "video") transmitted.delete(it.img.id); lastFrame = ""; }
+function resend() { picSent.clear(); lastFrame = ""; }
 
 function open(args: string[], what: string) {
   S.flash = `Opening ${what}…`; S.flashUntil = Date.now() + 3000; drawStrip();
@@ -193,10 +203,11 @@ export function startStrip() {
   process.stdin.on("data", (d: Buffer) => {
     const s = d.toString("utf8");
     const cell = s.match(/\x1b\[6;(\d+);(\d+)t/);
-    if (cell) { setCellSize(+cell[2], +cell[1]); cellsKnown = true; resend(); }
+    // Rex answers at start and after resizes; only a new cell size makes the tiles stale.
+    if (cell) { if (+cell[2] !== cellW || +cell[1] !== cellH) { setCellSize(+cell[2], +cell[1]); resend(); } cellsKnown = true; lastFrame = ""; }
     for (const g of s.matchAll(/\x1b_G([^\x1b]*)\x1b\\/g)) {
       const id = g[1].match(/(?:^|,)i=(\d+)/);
-      if (id && /ENOENT/.test(g[1])) { transmitted.delete(+id[1]); lastFrame = ""; }
+      if (id && /ENOENT/.test(g[1])) { picMissing(+id[1]); lastFrame = ""; }
     }
     for (const m of s.matchAll(/\x1b\[<(\d+);(\d+);(\d+)([Mm])/g)) {
       const b = +m[1], x = +m[2], y = +m[3];
