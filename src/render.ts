@@ -1,7 +1,7 @@
 // Drawing a frame: the thread in the plain or BlueBubbles look (with pictures behind the text), the
 // text-only renderer, and the full-screen photo viewer.
 import { existsSync, statSync } from "fs";
-import { agentError, agentTitle, attached, choosePrompt, panel, panelKey, panelOpen, copyPick, copyText, openFile, cycleMode, foot, pending, preview, prompt, prunePending, screenNotes, search, searchMode, selectionOverlay, send, spin, state, stopAgent, suggestion, tick } from "./app.ts";
+import { agentError, agentTitle, attached, choosePrompt, forwardKey, panel, panelKey, panelOpen, copyPick, copyText, openFile, cycleMode, foot, pending, preview, prompt, prunePending, screenNotes, search, searchMode, selectionOverlay, send, spin, state, stopAgent, suggestion, tick } from "./app.ts";
 import { slashMatches } from "./commands.ts";
 import { inputView } from "./editor.ts";
 import { CLEAR_IMAGES, FOUND, SELECT, badgePic, bubblePic, cellH, cellW, composePic, fillRect, fit, graphics, linkIcons, loadImg, pidCount, pillPic, place, placedLast, placedNow, putPic, stackFront, stackPic, swatch, transmit, trayPic, typingPic } from "./gfx.ts";
@@ -443,7 +443,10 @@ export function drawThreadGfx(W: number, H: number): string {
         const receipt = m.pending ? (state.working ? "Queued" : "Sending…") : state.working || reply ? "Read" : "Delivered";
         // "Read 20:01" like iMessage: the word in bold, then when the agent picked it up.
         const when = receipt === "Read" && reply?.at ? " " + readWhen(reply.at) : "";
-        close(); body.push(fg(T.sub) + rightAlign((sent && !m.pending && receipt !== "Read" ? sent + " · " : "") + C.bold + receipt + "\x1b[22m" + when + " ".repeat(padX + edge), inner) + C.reset);
+        // Claude holds a message sent mid-turn until its next step; Ctrl+Enter (or a tap) sends it now.
+        const now = receipt === "Queued" && state.agent === "Claude" ? " · send now" : "";
+        close(); body.push(fg(T.sub) + rightAlign((sent && !m.pending && receipt !== "Read" ? sent + " · " : "") + C.bold + receipt + "\x1b[22m" + (now ? fg(T.blue) + now + fg(T.sub) : "") + when + " ".repeat(padX + edge), inner) + C.reset);
+        if (now) lineActs.push({ line: body.length - 1, c0: inner - padX - edge - 8, c1: inner - padX - edge, fn: () => forwardKey("ctrl+enter") });
       } else if (runEnd && sent) body.push(fg(T.sub) + rightAlign(sent + " ".repeat(padX + edge), inner) + C.reset);
     } else {
       if (showThinking && m.trail?.length) {
@@ -952,7 +955,7 @@ export function drawThread(W: number, H: number): string {
       if (i === lastUser) {
         const agentAfter = items.slice(i + 1).some((x) => x.role === "agent");
         const receipt = m.pending ? (state.working ? "Queued" : "Sending…") : state.working || agentAfter ? "Read" : "Delivered";
-        body.push(fg(T.sub) + rightAlign(receipt + " ", inner) + C.reset);
+        body.push(fg(T.sub) + rightAlign(receipt + (receipt === "Queued" && state.agent === "Claude" ? " · Ctrl+Enter sends now" : "") + " ", inner) + C.reset);
       }
     } else {
       if (showThinking && m.trail?.length) for (const l of workLines(m.trail, m.trail.map((e) => e.k).lastIndexOf("note"), inner - 4)) body.push("  " + l);
