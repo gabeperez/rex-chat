@@ -78,7 +78,10 @@ export function stepLine(name: string, a: any = {}): string {
     case "Task": case "Agent": return `Started a ${a.run_in_background ? "background " : ""}helper: ${short(a.description || a.prompt || "", 40)}`;
     case "TodoWrite": case "TaskCreate": case "TaskUpdate": return "Updated the to-do list";
     case "ExitPlanMode": return "Proposed a plan";
-    case "AskUserQuestion": return "Asked you a question";
+    case "spawn_agent": return `Started a helper: ${short(String(a.task_name || "a task").replace(/[_-]+/g, " "), 40)}`;
+    case "wait_agent": return "Waited for a helper";
+    case "invoke_subagent": return `Started a helper: ${short(a.TaskName || a.Description || a.Name || a.Prompt || "a task", 40)}`;
+    case "AskUserQuestion": case "ask_question": case "request_user_input": case "request_user_input_async": return "Asked you a question";
     // Antigravity's tools.
     case "run_command": return a.toolSummary ? `Ran: ${short(a.toolSummary, 70)}` : `Ran ${short(a.CommandLine || "")}`;
     case "read_file": case "view_file": return `Read ${base(a.Path || a.AbsolutePath || "")}`;
@@ -87,6 +90,15 @@ export function stepLine(name: string, a: any = {}): string {
     case "search_web": return `Searched the web for ${short(a.query || "", 40)}`;
     case "grep_search": case "find_by_name": return `Searched ${short(a.Query || a.Pattern || "", 40)}`;
     case "call_mcp_tool": return `Used ${String(a.ToolName || "a tool").replace(/_/g, " ")}`;
+    // Newer Codex runs its tools from a short script: tools.exec_command({cmd: "ls -la"}) and the like.
+    case "exec": {
+      const src = String(a.input ?? a ?? "");
+      const cmds = [...src.matchAll(/tools\.exec_command\(\s*\{[^}]*?\bcmd\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`)/g)].map((m) => { try { return m[1].startsWith('"') ? JSON.parse(m[1]) : m[1].slice(1, -1); } catch { return m[1].slice(1, -1); } });
+      if (cmds.length) return `Ran ${short(cmds.join(" · "))}`;
+      if (/tools\.apply_patch/.test(src)) return stepLine("apply_patch", src);
+      const t = src.match(/tools\.(\w+)\(/);
+      return t ? stepLine(t[1], {}) : "Ran a script";
+    }
     case "apply_patch": {
       const files = [...String(a.input || a.patch || a || "").matchAll(/\*\*\* (?:Update|Add) File: (.+)/g)].map((m) => base(m[1]));
       return files.length ? `Edited ${files.join(", ")}` : "Edited files";
@@ -319,9 +331,12 @@ export function prettyModel(id: string): string {
   return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? "." + m[3] : ""}` : id;
 }
 
+// "gpt-6-luna" → "GPT-6 Luna", as Codex's menu names it.
+export const codexModel = (id: string) => id.replace(/^gpt-/i, "GPT-").replace(/-([a-z])([a-z]*)$/i, (_, a, b) => " " + a.toUpperCase() + b);
 // ---------- Codex ----------
 export class CodexSource {
-  name = "Codex"; file: Jsonl | null = null; msgs: Msg[] = []; working = false; since: number | null = null; steps = 0; lastFind = 0; turn: string[] = []; trail: Trail = [];
+  name = "Codex"; file: Jsonl | null = null; msgs: Msg[] = []; working = false; since: number | null = null; steps = 0; lastFind = 0; turn: string[] = []; trail: Trail = []; model = ""; effort = "";
+  helpers = new Map<string, Msg>(); // a helper's task path (/root/name) -> its card
   constructor(public pid: number, public cwd: string) {}
   finding = false; found: string | null = null;
   async find(): Promise<string | null> {
@@ -363,13 +378,25 @@ export class CodexSource {
     }
     for (const e of this.file?.read() || []) {
       const p = e.payload || {};
+      // Each turn notes the model and effort it ran with.
+      if (e.type === "turn_context") { if (p.model) this.model = String(p.model); if (p.effort || p.reasoning_effort) this.effort = String(p.effort || p.reasoning_effort); }
       const ts = e.timestamp ? Date.parse(e.timestamp) : Date.now();
       if (e.type === "event_msg" && p.type === "task_started") { this.working = true; this.since = ts; this.steps = 0; }
       else if (e.type === "event_msg" && (p.type === "task_complete" || p.type === "turn_aborted")) this.working = false;
       else if (e.type === "response_item" && p.type === "message") {
         const t = (p.content || []).filter((x: any) => /text/.test(x.type)).map((x: any) => x.text).join("\n");
-        if (p.role === "user" && !t.trimStart().startsWith("<") && !t.startsWith("# AGENTS.md")) { pushMsg(this.msgs, "user", t, ts); this.turn = []; this.trail = []; }
+        // A message sent while Codex works joins the running turn, so its steps so far stay with it.
+        if (p.role === "user" && !t.trimStart().startsWith("<") && !t.startsWith("# AGENTS.md")) { pushMsg(this.msgs, "user", t, ts); if (!this.working) { this.turn = []; this.trail = []; } }
         else if (p.role === "assistant") { if (t.trim()) this.trail.push({ k: "note", s: t.trim() }); const l = pushMsg(this.msgs, "agent", t, ts); if (l) { l.steps = this.turn; l.trail = ownTrail(this.trail); } }
+      } else if (e.type === "response_item" && p.type === "agent_message") {
+        // A helper's report: "Message Type: FINAL_ANSWER … Payload:\n<report>".
+        const h = this.helpers.get(String(p.author || ""));
+        const t = (p.content || []).map((x: any) => x.text || "").join("\n");
+        if (h?.helper) {
+          const body = t.split(/\nPayload:\n/)[1] ?? t;
+          h.helper.result = cleanResult(body.trim());
+          h.helper.status = /Message Type:\s*(ERROR|FAILED)/i.test(t) ? "failed" : /FINAL_ANSWER|Message Type:\s*(DONE|COMPLETE)/i.test(t) ? "done" : h.helper.status;
+        }
       } else if (e.type === "response_item" && p.type === "reasoning") {
         // Codex logs a short summary of its reasoning.
         const t = (p.summary || []).map((x: any) => x.text || "").join("\n").trim();
@@ -380,9 +407,20 @@ export class CodexSource {
         if (typeof a === "string") { try { a = JSON.parse(a); } catch { a = { input: a }; } }
         this.turn.push(stepLine(p.name || "tool", a));
         this.trail.push({ k: "step", s: this.turn[this.turn.length - 1] });
+        // A helper (spawn_agent) gets a card; its report comes later as a message from it.
+        if (p.name === "spawn_agent" && a.task_name) {
+          const m = pushMsg(this.msgs, "event", String(a.task_name), ts);
+          if (m) { m.helper = { desc: String(a.task_name).replace(/[_-]+/g, " "), bg: false, status: "working", result: "" }; this.helpers.set("/root/" + a.task_name, m); }
+        }
+        // Codex's asynchronous question ends the turn and waits for a typed answer; its options are
+        // only in the call, so they're shown here.
+        if (/^request_user_input/.test(p.name || "") && Array.isArray(a.questions)) {
+          const q = a.questions.map((x: any) => [x.title || x.question || "", ...(Array.isArray(x.options) ? x.options.map((o: any, k: number) => `${k + 1}. ${typeof o === "string" ? o : o.label || o.title || ""}`) : [])].filter(Boolean).join("\n")).join("\n\n");
+          if (q) { const l = pushMsg(this.msgs, "agent", q, ts); if (l) { l.steps = this.turn; l.trail = ownTrail(this.trail); } }
+        }
       }
     }
-    return { agent: this.name, msgs: this.msgs, working: this.working, since: this.since, steps: this.steps, note: this.file ? "" : "looking for the Codex transcript…", trail: this.trail };
+    return { agent: this.name, msgs: this.msgs, working: this.working, since: this.since, steps: this.steps, note: this.file ? "" : "looking for the Codex transcript…", trail: this.trail, model: codexModel(this.model), effort: this.effort };
   }
 }
 
@@ -455,6 +493,7 @@ export class AgySource {
     }
     const msgs: Msg[] = []; let working = false, since: number | null = null, steps = 0;
     let turn: string[] = [], trail: Trail = [];
+    const helpers = new Map<string, Msg>(); // a helper's role name -> its card
     // /chat and /media are stopped by the rex-chat hook before the model runs, but Antigravity
     // still records them: they aren't messages, and the turn they start never gets a reply.
     let ours = false;
@@ -473,6 +512,13 @@ export class AgySource {
           const s = pbGet(b, 5, 1, 1);
           since = typeof s === "number" ? s * 1000 : Date.now();
           steps = 0; turn = []; trail = [];
+        } else if (r.step_type === 101) {
+          // A message to the agent; one from a helper ("Message from ROLE (type)") is its report.
+          const txt = dec.decode(b);
+          const from = txt.match(/Message from (.+?) \(\w+\)/);
+          const h = from && helpers.get(from[1]);
+          const body = txt.match(/\] timestamp=\S+ sender=\S+ priority=\S+ content=([^\x00-\x08\x0b-\x1f]*)/);
+          if (h?.helper && body) { h.helper.result = cleanResult(body[1].trim()); h.helper.status = "done"; }
         } else if (r.step_type === 15) {
           ours = false;
           // A reply: its thinking (3), what it says (1) and its tool calls (7: name 2, JSON args 3).
@@ -490,6 +536,12 @@ export class AgySource {
             try { if (a instanceof Uint8Array) args = JSON.parse(dec.decode(a)); } catch {}
             const line = stepLine(n instanceof Uint8Array ? dec.decode(n) : "tool", args);
             turn.push(line); trail.push({ k: "step", s: line });
+            // A helper (invoke_subagent) gets a card; it reports back later in a message step (101).
+            if (n instanceof Uint8Array && dec.decode(n) === "invoke_subagent") {
+              const name = String(args.Role || args.TaskName || "a helper");
+              const m = pushMsg(msgs, "event", name, at);
+              if (m) { m.helper = { desc: name + (args.Prompt ? ": " + short(String(args.Prompt), 60) : ""), bg: false, status: "working", result: "" }; helpers.set(name, m); }
+            }
             steps++;
           }
           const l = t instanceof Uint8Array ? pushMsg(msgs, "agent", dec.decode(t), at) : null;
@@ -500,7 +552,8 @@ export class AgySource {
       if (last) {
         const lb = new Uint8Array(last.step_payload || []);
         const finalReply = last.step_type === 15 && !(pb((pbGet(lb, 20) as Uint8Array) || new Uint8Array()).get(7)?.length);
-        working = !ours && !(finalReply && last.status === 3);
+        // Status 3 is a finished step, 6 one that was stopped (Ctrl+C); a stopped step ends the turn.
+        working = !ours && !((finalReply && last.status === 3) || last.status === 6);
       }
     }
     this.cached = { agent: this.name, msgs, working, since, steps, note: this.db ? "" : "looking for the Antigravity conversation…", trail };

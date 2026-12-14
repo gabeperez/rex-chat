@@ -79,6 +79,8 @@ describe("the agent's attachments", () => {
     expect(withoutPhotoPaths(text)).toBe("- File: shot.png\n\n- Notes: notes.md\n- Site: [Example](https://example.com)");
     writeFileSync(join(d, "r.pdf"), "x");
     expect(agentFiles(`[r.pdf](file://${d}/r.pdf) and ${d}/r.pdf`).length).toBe(1);
+    // Code fences in the same reply survive; only the empty `` a removed path leaves goes.
+    expect(withoutPhotoPaths("```python\nprint(1)\n```\n\nSee `" + d + "/r.pdf`")).toBe("```python\nprint(1)\n```\n\nSee");
     rmSync(d, { recursive: true, force: true });
   });
 });

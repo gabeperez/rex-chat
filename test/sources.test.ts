@@ -226,3 +226,29 @@ describe("files the agent sends with a tool", () => {
     expect(s.msgs.at(-1)?.steps).toEqual([]);
   });
 });
+
+test("Codex's script steps read as the commands they run", async () => {
+  const { stepLine } = await import("../src/sources.ts");
+  expect(stepLine("exec", { input: 'const r = await tools.exec_command({cmd:"ls -la", max_output_tokens:1000});\ntext(r.output);' })).toBe("Ran ls -la");
+  expect(stepLine("exec", { input: 'await tools.exec_command({cmd:"git status"}); await tools.exec_command({cmd:"cat \\"a b\\""});' })).toBe('Ran git status · cat "a b"');
+  expect(stepLine("exec", { input: "await tools.apply_patch(`*** Begin Patch\n*** Update File: src/x.ts\n`)" })).toBe("Edited x.ts");
+});
+
+test("Codex: model and effort, helper cards, and the options of a typed-answer question", () => {
+  const file = join(tmp(), "rollout-2.jsonl");
+  writeFileSync(file, lines(
+    { type: "session_meta", payload: { cwd: "/work/demo" } },
+    { type: "turn_context", payload: { model: "gpt-6-luna", effort: "low" } },
+    { type: "event_msg", payload: { type: "task_started" } },
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "count it" }] } },
+    { type: "response_item", payload: { type: "function_call", name: "spawn_agent", arguments: JSON.stringify({ task_name: "line_count", message: "x" }) } },
+    { type: "response_item", payload: { type: "agent_message", author: "/root/line_count", content: [{ type: "input_text", text: "Message Type: FINAL_ANSWER\nTask name: /root\nPayload:\nIt has 1 line." }] } },
+    { type: "response_item", payload: { type: "function_call", name: "request_user_input_async", arguments: JSON.stringify({ questions: [{ title: "Which colour?", options: ["Red", "Blue"] }] }) } },
+  ));
+  const src = new CodexSource(1, "/work/demo");
+  src.finding = true; src.found = file;
+  const st = src.poll();
+  expect([st.model, st.effort]).toEqual(["GPT-6 Luna", "low"]);
+  expect(st.msgs.find((m) => m.helper)!.helper).toEqual({ desc: "line count", bg: false, status: "done", result: "It has 1 line." });
+  expect(st.msgs[st.msgs.length - 1].text).toBe("Which colour?\n1. Red\n2. Blue");
+});

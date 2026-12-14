@@ -227,7 +227,7 @@ export const withoutPhotoPaths = (text: string): string => memoize(`np|${text}`,
     const tail = String(g[0] ?? ""), p = whole.slice(0, whole.length - tail.length);
     const f = p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME);
     return (IMAGE_EXT.test(f) || VIDEO_EXT.test(f) || DOC_EXT.test(f) || p.startsWith("file://")) && existsSync(f) ? "\u0000" : whole;
-  }).replace(/ ?\u0000 ?/g, (m) => (m.length > 2 ? " " : "")).replace(/``|\*\*\*\*/g, "").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim());
+  }).replace(/ ?\u0000 ?/g, (m) => (m.length > 2 ? " " : "")).replace(/(?<!`)``(?!`)|\*\*\*\*/g, "").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim());
 // Where the field's text sits on screen, so a click can put the cursor there.
 export let fieldMap: { top: number; col: number; lines: { s: string; at: number }[] } | null = null;
 // Only the newest messages are laid out: TAIL to start with, doubling when you scroll near the top

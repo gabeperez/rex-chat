@@ -1,17 +1,17 @@
 // Calls to the rex CLI, and finding the agent's process.
-import { REX, TEST } from "./state.ts";
+import { REX, TEST, rs } from "./state.ts";
 
 // ---------- rex helpers ----------
 export let rexErr = "";
 export function rexJson(args: string[]): any {
-  const r = Bun.spawnSync([REX, ...args], { stdout: "pipe", stderr: "pipe" });
+  const r = Bun.spawnSync([REX, ...rs(), ...args], { stdout: "pipe", stderr: "pipe" });
   rexErr = r.exitCode === 0 ? "" : r.stderr.toString();
   if (r.exitCode !== 0) return null;
   try { return JSON.parse(r.stdout.toString()); } catch { return null; }
 }
 export function rexRun(args: string[]) {
   if (TEST) return true;
-  return Bun.spawnSync([REX, ...args], { stdout: "ignore", stderr: "pipe" }).exitCode === 0;
+  return Bun.spawnSync([REX, ...rs(), ...args], { stdout: "ignore", stderr: "pipe" }).exitCode === 0;
 }
 // Rex calls that type into the agent pane run in order, off the drawing path, so the screen never
 // waits on them. A step is a Rex command or a pause in ms; the run stops at the first failure.
@@ -21,7 +21,7 @@ export function rexSeq(steps: (string[] | number)[]): Promise<boolean> {
     if (TEST) return true;
     for (const st of steps) {
       if (typeof st === "number") { await Bun.sleep(st); continue; }
-      const pr = Bun.spawn([REX, ...st], { stdout: "ignore", stderr: "ignore" });
+      const pr = Bun.spawn([REX, ...rs(), ...st], { stdout: "ignore", stderr: "ignore" });
       if ((await pr.exited) !== 0) return false;
     }
     return true;

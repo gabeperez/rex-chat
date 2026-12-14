@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { createHash } from "crypto";
 import { join } from "path";
-import { HOME, REX } from "./state.ts";
+import { HOME, REX, rs } from "./state.ts";
 
 const DIR = join(HOME, ".cache", "rex-chat", "select");
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -142,6 +142,6 @@ export async function openPreview(text: string, who: string, imagePaths: string[
   const name = `${first.replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").slice(0, 32) || "message"}-${createHash("sha1").update(text).digest("hex").slice(0, 6)}.html`;
   const file = join(DIR, name);
   writeFileSync(file, previewPage(first, who, mdToHtml(text, embed(imagePaths))));
-  const pr = Bun.spawn([REX, "open", file], { stdout: "ignore", stderr: "ignore" });
+  const pr = Bun.spawn([REX, ...rs(), "open", file], { stdout: "ignore", stderr: "ignore" });
   return (await pr.exited) === 0;
 }

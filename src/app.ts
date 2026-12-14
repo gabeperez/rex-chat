@@ -14,7 +14,7 @@ import { sourceSpan, wordAt } from "./pick.ts";
 import { foreground, kindOf, outOf, rexErr, rexRun, rexSeq } from "./rex.ts";
 import type { Proc } from "./rex.ts";
 import { AgySource, ClaudeSource, CodexSource, keepCopy, short } from "./sources.ts";
-import { HOME, REX, S, TEST, target } from "./state.ts";
+import { HOME, REX, S, TEST, target, rs } from "./state.ts";
 import type { Msg, MsgRef, State } from "./state.ts";
 import { C, E, ESC_RE, IMAGE_EXT, PATH_RE, VIDEO_EXT, chips, links, prose, splitAttachments } from "./text.ts";
 import type { Attach } from "./text.ts";
@@ -28,7 +28,7 @@ export let pending: { text: string; at: number }[] = [];
 // so it's read from there and shown in the thread after the command. Claude writes it down itself.
 export let screenNotes: { cmd: string; text: string; at: number }[] = [];
 let capGen = 0;
-const capPlain = async () => dropPadding(plainText(await outOf([REX, "capture", "-b", target, "--trim"])));
+const capPlain = async () => dropPadding(plainText(await outOf([REX, ...rs(), "capture", "-b", target, "--trim"])));
 // A message sent while the agent works waits in its queue until the turn ends, so it stays here,
 // marked queued, until a message of yours with its text reaches the transcript. It's dropped if the
 // agent has sat idle for 15 s without it arriving, or after 10 minutes.
@@ -69,7 +69,7 @@ export function refreshSource() {
   }
   if (procBusy || Date.now() - lastProc < (busy() ? 3000 : 8000)) return;
   lastProc = Date.now(); procBusy = true;
-  outOf([REX, "block", "call", "-b", target, "process"]).then((t) => {
+  outOf([REX, ...rs(), "block", "call", "-b", target, "process"]).then((t) => {
     let f: any = null; try { f = JSON.parse(t).foreground; } catch {}
     applyProc(f?.pid ? { pid: f.pid, name: f.name || "", argv0: f.argv0 || "", path: f.path || "", script: f.script || "", cwd: f.cwd || "" } : null);
   }).finally(() => { procBusy = false; });
@@ -148,7 +148,10 @@ export function send(text: string, submit = "enter") {
   const agentCmd = /^\/[\w:.-]+(\s|$)/.test(full.trim()) && !paths.length;
   if (!agentCmd) pending.push(item);
   else { S.flash = `Sent ${short(full.trim(), 40)}`; S.flashUntil = Date.now() + 2000; }
-  const steps: any[] = [["send-key", "-b", target, "ctrl+u"], ["send", "-b", target, "--", full], 350, ["send-key", "-b", target, submit]];
+  // A command the agent doesn't list gets a space after it: otherwise Enter picks the agent's first
+  // suggestion (in Antigravity "/status" would run "/statusline"), not what was typed.
+  const typed = agentCmd && /^\/\S+$/.test(full.trim()) && !agentHas(full.trim()) ? full.trim() + " " : full;
+  const steps: any[] = [["send-key", "-b", target, "ctrl+u"], ["send", "-b", target, "--", typed], 350, ["send-key", "-b", target, submit]];
   if (agentCmd && state.agent !== "Claude" && !TEST) {
     const cmd = full.trim(), gen = ++capGen;
     void (async () => {
@@ -223,7 +226,7 @@ export function quit() {
 }
 export async function takeDraft() {
   if (TEST) return;
-  const d = agentDraft(dropPadding(await outOf([REX, "capture", "-b", target, "--format", "vt", "--trim"])));
+  const d = agentDraft(dropPadding(await outOf([REX, ...rs(), "capture", "-b", target, "--format", "vt", "--trim"])));
   if (!d.text || S.input) return;
   S.input = d.text; S.lastFrame = ""; draw();
   // A queued message brought back to edit is no longer queued.
@@ -491,7 +494,7 @@ export async function cycleMode(want = "") {
     for (let k = 0; k < 6; k++) {
       if (!(await rexSeq([["send-key", "-b", target, "shift+tab"]]))) break;
       await Bun.sleep(300);
-      const sc = dropPadding(plainText(await outOf([REX, "capture", "-b", target, "--trim"])));
+      const sc = dropPadding(plainText(await outOf([REX, ...rs(), "capture", "-b", target, "--trim"])));
       const f = agy ? readAgyFoot(sc) : readFoot(sc);
       if (f.mode) foot = { ...foot, mode: f.mode, extras: f.extras };
       if (prompt || !want || foot.mode.startsWith(want)) break;
@@ -505,7 +508,7 @@ export let agentError = "";
 export function pollPrompt() {
   if (capBusy || Date.now() - lastCap < (busy() || panel ? 900 : 2500) || !target) return;
   capBusy = true; lastCap = Date.now();
-  const pr = Bun.spawn([REX, "capture", "-b", target, "--format", "vt", "--trim"], { stdout: "pipe", stderr: "ignore" });
+  const pr = Bun.spawn([REX, ...rs(), "capture", "-b", target, "--format", "vt", "--trim"], { stdout: "pipe", stderr: "ignore" });
   new Response(pr.stdout).text().then((raw) => {
     const vt = dropPadding(raw);
     const t = plainText(vt);
@@ -785,14 +788,14 @@ export async function openPhotos(imgs: Img[]) {
   if (!files.length) return;
   S.flash = VIDEO_EXT.test(files[0]) ? "Opening video…" : "Opening photo…"; S.flashUntil = Date.now() + 3000;
   // One photo at a time: iOS shows only the last of several files, so the tapped one goes alone.
-  const pr = Bun.spawn([REX, "open", files[0]], { stdout: "ignore", stderr: "ignore" });
+  const pr = Bun.spawn([REX, ...rs(), "open", files[0]], { stdout: "ignore", stderr: "ignore" });
   if (await pr.exited) { preview = { imgs, idx: 0 }; S.flash = ""; S.lastFrame = ""; draw(); }
 }
 // Any other file opens the same way, in the device's default app for it.
 export async function openFile(path: string) {
   if (!existsSync(path)) { S.flash = "That file is gone"; S.flashUntil = Date.now() + 3000; draw(); return; }
   S.flash = "Opening " + (path.split("/").pop() || "file") + "…"; S.flashUntil = Date.now() + 3000; draw();
-  const pr = Bun.spawn([REX, "open", path], { stdout: "ignore", stderr: "ignore" });
+  const pr = Bun.spawn([REX, ...rs(), "open", path], { stdout: "ignore", stderr: "ignore" });
   if (await pr.exited) { S.flash = "Couldn't open it: no device is showing this pane"; S.flashUntil = Date.now() + 4000; }
   else S.flash = "";
   S.lastFrame = ""; draw();
@@ -814,7 +817,7 @@ export let agentTitle = "", titleAt = 0;
 export function refreshTitle() {
   if (Date.now() - titleAt < (busy() ? 2000 : 8000)) return;
   titleAt = Date.now();
-  const pr = Bun.spawn([REX, "block", "call", "-b", target, "title"], { stdout: "pipe", stderr: "ignore" });
+  const pr = Bun.spawn([REX, ...rs(), "block", "call", "-b", target, "title"], { stdout: "pipe", stderr: "ignore" });
   new Response(pr.stdout).text().then((o) => { const t = JSON.parse(o || "{}").title; if (typeof t === "string") agentTitle = t; }).catch(() => {});
 }
 // Mirror the agent pane's program status (OSC 7501: working, blocked, done...) onto this pane, so Rex
@@ -828,7 +831,7 @@ export function refreshStatus() {
   if (state.working !== statusWorking) { statusWorking = state.working; statusAt = 0; } // a turn starting or ending shows at once
   if (Date.now() - statusAt < (busy() ? 2000 : 8000)) return;
   statusAt = Date.now();
-  const pr = Bun.spawn([REX, "block", "call", "-b", target, "program_status"], { stdout: "pipe", stderr: "ignore" });
+  const pr = Bun.spawn([REX, ...rs(), "block", "call", "-b", target, "program_status"], { stdout: "pipe", stderr: "ignore" });
   new Response(pr.stdout).text().then((o) => {
     const recs: any[] = JSON.parse(o || "{}").records;
     if (!Array.isArray(recs)) return;

@@ -6,7 +6,7 @@ import { refreshSource, source } from "./app.ts";
 import { fileColour, preview, whenPreviewReady } from "./cards.ts";
 import { CLEAR_IMAGES, type Img, cellH, cellW, fav, graphics, loadCanvasImage, makePic, picSent, sendPic, setCellSize } from "./gfx.ts";
 import { DOC_EXT, agentFiles, agentPhotos } from "./render.ts";
-import { REX, S, type Msg } from "./state.ts";
+import { REX, S, type Msg, rs } from "./state.ts";
 import { C, E, VIDEO_EXT, clip, fmtBytes, vis } from "./text.ts";
 import { T, bg, fg } from "./theme.ts";
 
@@ -282,7 +282,7 @@ function resend() { repaintAll(); }
 
 function open(args: string[], what: string) {
   S.flash = `Opening ${what}…`; S.flashUntil = Date.now() + 3000; drawStrip();
-  Bun.spawn([REX, "open", ...args], { stdout: "ignore", stderr: "ignore" }).exited.then((code) => {
+  Bun.spawn([REX, ...rs(), "open", ...args], { stdout: "ignore", stderr: "ignore" }).exited.then((code) => {
     if (code) { S.flash = "Couldn't open it: no device is showing this pane"; S.flashUntil = Date.now() + 4000; }
     drawStrip();
   });

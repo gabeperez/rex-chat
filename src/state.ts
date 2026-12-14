@@ -26,6 +26,9 @@ export const TEST = !!process.env.REXCHAT_TEST;
 // The Rex block of the agent pane this view shows, from --target.
 export let target = "";
 export function setTarget(t: string) { target = t; }
+// Rex takes a pane id wherever a session goes, so every rex call is aimed at the agent pane's own
+// session ("-s", before the subcommand), even when this view runs somewhere else.
+export const rs = (): string[] => (target.startsWith("block:") ? ["-s", target] : []);
 
 // View state that more than one module changes.
 export const S = {

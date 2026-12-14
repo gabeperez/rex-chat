@@ -31,7 +31,8 @@ export async function checkUpdate(now = false) {
     if (Date.now() - statSync(CHECK_FILE).mtimeMs < 20 * 3600e3) {
       // Checked recently: keep showing what that check found, without asking GitHub again.
       const seen = readFileSync(CHECK_FILE, "utf8").trim(), me = installed();
-      if (/^v\d+(\.\d+)*$/.test(seen) && newer(seen, me.version)) { updateNote = `Update ${seen} available · /update`; S.lastFrame = ""; draw(); }
+      // A copy run straight from a checkout has no version to compare, so a saved answer means nothing.
+      if (/^v\d+(\.\d+)*$/.test(seen) && me.version && newer(seen, me.version)) { updateNote = `Update ${seen} available · /update`; S.lastFrame = ""; draw(); }
       return;
     }
   } catch {}
