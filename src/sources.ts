@@ -225,7 +225,15 @@ export class ClaudeSource {
         else if (typeof c === "string") {
           const cmd = c.match(/<command-name>([^<]+)<\/command-name>/);
           const ct = unwrapPastes(c);
-          if (cmd) { pushMsg(this.msgs, "user", cmd[1], at); this.mark(e); }
+          // A "!" shell command you ran, and what it printed.
+          const bash = c.match(/^<bash-input>([\s\S]*)<\/bash-input>\s*$/);
+          const bout = c.match(/^<bash-stdout>([\s\S]*?)<\/bash-stdout>\s*<bash-stderr>([\s\S]*?)<\/bash-stderr>\s*$/);
+          if (bash) { pushMsg(this.msgs, "user", "!" + bash[1], at); this.mark(e); }
+          else if (bout) {
+            const out = [bout[1], bout[2]].map((x) => x.replace(/\x1b\[[0-9;]*m/g, "").replace(/^\n+|\s+$/g, "")).filter(Boolean).join("\n");
+            pushMsg(this.msgs, "agent", out ? "```\n" + out + "\n```" : "(no output)", at);
+          }
+          else if (cmd) { pushMsg(this.msgs, "user", cmd[1], at); this.mark(e); }
           else if (!ct.startsWith("<")) { pushMsg(this.msgs, "user", ct, at); this.mark(e); }
         } else if (Array.isArray(c)) {
           // Photos Claude opened: their data is in the tool result, so a deleted upload can be rebuilt.

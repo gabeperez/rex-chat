@@ -73,6 +73,22 @@ describe("messages and steps", () => {
 });
 
 describe("ClaudeSource", () => {
+  test("a ! shell command and its output show in the thread", () => {
+    const pid = 4343, sid = "sess-bang", cwd = "/work/bang";
+    const proj = join(HOME, ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
+    mkdirSync(join(HOME, ".claude", "sessions"), { recursive: true });
+    mkdirSync(proj, { recursive: true });
+    writeFileSync(join(HOME, ".claude", "sessions", `${pid}.json`), JSON.stringify({ sessionId: sid, cwd, status: "idle" }));
+    writeFileSync(join(proj, `${sid}.jsonl`), lines(
+      { type: "user", uuid: "b1", timestamp: "2026-12-11T10:00:00Z", message: { content: "<bash-input>ls</bash-input>" } },
+      { type: "user", uuid: "b2", timestamp: "2026-12-11T10:00:00Z", message: { content: "<bash-stdout>a.txt\nb.txt</bash-stdout><bash-stderr></bash-stderr>" } },
+      { type: "user", uuid: "b3", timestamp: "2026-12-11T10:00:05Z", message: { content: "<bash-input>true</bash-input>" } },
+      { type: "user", uuid: "b4", timestamp: "2026-12-11T10:00:05Z", message: { content: "<bash-stdout></bash-stdout><bash-stderr></bash-stderr>" } },
+    ));
+    const st = new ClaudeSource(pid).poll();
+    expect(st.msgs.map((m) => [m.role, m.text])).toEqual([["user", "!ls"], ["agent", "```\na.txt\nb.txt\n```"], ["user", "!true"], ["agent", "(no output)"]]);
+  });
+
   test("reads a session's transcript, its model, tasks, and a rewind", () => {
     const pid = 4242, sid = "sess-1", cwd = "/work/demo";
     const proj = join(HOME, ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));

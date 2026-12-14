@@ -327,6 +327,7 @@ export function startView() {
     inputChunk++; // a phone sends a tap's press and release together; a mouse sends them apart
     lastInputAt = Date.now();
     let s = d.toString("utf8");
+    if (process.env.REXCHAT_DEBUG) try { require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `in ${JSON.stringify(s)}\n`); } catch {}
     // With the kitty keyboard protocol on, some keys arrive as CSI <code>;<mods> u. Turn them back
     // into the plain bytes the rest of this handler understands; Shift+Enter becomes Esc+Enter.
     s = s.replace(/\x1b\[(\d+)(?::\d+)*(?:;(\d+)(?::\d+)?)?u/g, (_m, c, m) => {
