@@ -81,21 +81,23 @@ export function applyProc(p: Proc | null) {
 export let preview: { imgs: Img[]; idx: number } | null = null;
 export function send(text: string, submit = "enter") {
   if (!text.trim() && !attached.length) return;
-  if (!attached.length && /^\/(code|terminal|exit-chat)$/.test(text.trim())) return quit();
+  // Chat mode's own commands run at once, even while the agent works or a photo is attached (it
+  // stays attached). /chat here leaves chat mode, the way it toggles it in the terminal.
+  if (/^\/(code|terminal|exit-chat|chat|chat-mode)$/.test(text.trim())) return quit();
   const th = text.trim().match(/^\/(light|dark|auto)$/);
-  if (!attached.length && th) { setTheme(th[1] as any); S.flash = `Appearance: ${th[1]}`; S.flashUntil = Date.now() + 2500; return; }
+  if (th) { setTheme(th[1] as any); S.flash = `Appearance: ${th[1]}`; S.flashUntil = Date.now() + 2500; return; }
   const thk = text.trim().match(/^\/thinking(?:\s+(on|off))?$/);
-  if (!attached.length && thk) { setThinking(thk[1] ? thk[1] === "on" : !showThinking); return; }
+  if (thk) { setThinking(thk[1] ? thk[1] === "on" : !showThinking); return; }
   const md = text.trim().match(/^\/mode(?:\s+(\S+))?$/);
-  if (!attached.length && md) { cycleMode((md[1] || "").toLowerCase()); return; }
-  if (!attached.length && text.trim() === "/welcome") { setWelcomed(!welcomed); return; }
+  if (md) { cycleMode((md[1] || "").toLowerCase()); return; }
+  if (text.trim() === "/welcome") { setWelcomed(!welcomed); return; }
   // The media pane belongs to the agent, so it stays when you leave chat mode. (/strip is its old name.)
-  if (!attached.length && /^\/(media|strip)$/.test(text.trim())) { if (!TEST) rexRun(["do", "chat_media", "-s", target, "-b", target]); S.flash = "Media toggled"; S.flashUntil = Date.now() + 2500; return; }
+  if (/^\/(media|strip)$/.test(text.trim())) { if (!TEST) rexRun(["do", "chat_media", "-s", target, "-b", target]); S.flash = "Media toggled"; S.flashUntil = Date.now() + 2500; return; }
   const up = text.trim().match(/^\/update(?:\s+(on|off))?$/);
-  if (!attached.length && up) { if (up[1]) setAutoUpdate(up[1] === "on"); else checkUpdate(true); return; }
-  if (!attached.length && text.trim() === "/tasks") { S.tasksOpen = !(S.tasksOpen ?? (process.stdout.columns || 80) >= 70); return; }
+  if (up) { if (up[1]) setAutoUpdate(up[1] === "on"); else checkUpdate(true); return; }
+  if (text.trim() === "/tasks") { S.tasksOpen = !(S.tasksOpen ?? (process.stdout.columns || 80) >= 70); return; }
   const sty = text.trim().match(/^\/(plain|bluebubbles|imessage)$/); // /imessage: the old name, still accepted
-  if (!attached.length && sty) { setStyle(sty[1] === "plain" ? "plain" : "imessage"); S.flash = sty[1] === "plain" ? "Plain look" : "BlueBubbles look"; S.flashUntil = Date.now() + 2500; return; }
+  if (sty) { setStyle(sty[1] === "plain" ? "plain" : "imessage"); S.flash = sty[1] === "plain" ? "Plain look" : "BlueBubbles look"; S.flashUntil = Date.now() + 2500; return; }
   if (!welcomed) setWelcomed(true);
   text = withNotes(text.trim());
   // Attachments go first as escaped paths, the way a terminal drop would type them.

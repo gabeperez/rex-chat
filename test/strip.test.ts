@@ -20,6 +20,16 @@ describe("the media pane", () => {
     ]);
     rmSync(d, { recursive: true, force: true });
   });
+
+  test("lists notes and data files too, which chat keeps as plain text", async () => {
+    const { agentFiles } = await import("../src/render.ts");
+    const d = mkdtempSync(join(tmpdir(), "rexchat-strip-"));
+    for (const f of ["notes.md", "plan.pdf", "data.json"]) writeFileSync(join(d, f), "x");
+    const text = `Wrote ${d}/notes.md, ${d}/plan.pdf and ${d}/data.json.`;
+    expect(stripItems([{ role: "agent", text }]).map((x) => (x.kind === "file" ? x.name : x.kind))).toEqual(["notes.md", "plan.pdf", "data.json"]);
+    expect(agentFiles(text).map((f) => f.name)).toEqual(["plan.pdf"]);
+    rmSync(d, { recursive: true, force: true });
+  });
 });
 
 test("a video's length comes from its mvhd box", async () => {

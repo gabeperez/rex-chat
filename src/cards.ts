@@ -113,5 +113,7 @@ export function fileColour(name: string): string {
   if (/^(docx?|pages|rtf|epub)$/.test(ext)) return "52;104;196";
   if (/^(pptx?|key)$/.test(ext)) return "222;120;40";
   if (/^(mp3|m4a|wav|aac|flac)$/.test(ext)) return "150;80;200";
+  if (/^(md|markdown|txt)$/.test(ext)) return "96;104;190";
+  if (/^(json|ya?ml|toml|xml|log)$/.test(ext)) return "170;140;40";
   return "110;118;130";
 }

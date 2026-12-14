@@ -195,9 +195,11 @@ export const agentPhotos = (text: string): Img[] => memoize(`ap|${text}`, () =>
 // Files the agent made or names that you'd want to open (documents, sheets, pages, audio, archives),
 // shown as chips under its reply. Source code it mentions stays text: it names those all the time.
 export const DOC_EXT = /\.(pdf|html?|csv|tsv|xlsx?|docx?|pptx?|key|pages|numbers|rtf|epub|zip|mp3|m4a|wav|aac|flac|ics|vcf)$/i;
-export const agentFiles = (text: string): { path: string; name: string; bytes: number }[] => memoize(`af|${text}`, () =>
+// The media pane passes a wider set (notes and data files too), so they show there without becoming
+// chips in the conversation.
+export const agentFiles = (text: string, ext: RegExp = DOC_EXT): { path: string; name: string; bytes: number }[] => memoize(`af|${ext.source}|${text}`, () =>
   [...new Set(text.match(PATH_RE) || [])].map((p) => ({ sent: p.startsWith("file://"), p: p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME).replace(/[.,;:)]+$/, "") }))
-    .filter(({ sent, p }) => (sent ? !IMAGE_EXT.test(p) && !VIDEO_EXT.test(p) : DOC_EXT.test(p)) && existsSync(p)).map(({ p }) => p)
+    .filter(({ sent, p }) => (sent ? !IMAGE_EXT.test(p) && !VIDEO_EXT.test(p) : ext.test(p)) && existsSync(p)).map(({ p }) => p)
     .flatMap((p) => { try { const st = statSync(p); return st.isFile() ? [{ path: p, name: p.split("/").pop() || p, bytes: st.size }] : []; } catch { return []; } }));
 // The reply's text without the paths of photos shown as thumbnails under it.
 export const withoutPhotoPaths = (text: string): string => memoize(`np|${text}`, () =>

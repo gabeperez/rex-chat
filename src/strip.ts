@@ -5,7 +5,7 @@ import { existsSync, readFileSync, statSync } from "fs";
 import { refreshSource, source } from "./app.ts";
 import { fileColour, preview, whenPreviewReady } from "./cards.ts";
 import { CLEAR_IMAGES, type Img, cellH, cellW, fav, graphics, loadCanvasImage, makePic, picSent, sendPic, setCellSize } from "./gfx.ts";
-import { agentFiles, agentPhotos } from "./render.ts";
+import { DOC_EXT, agentFiles, agentPhotos } from "./render.ts";
 import { REX, S, type Msg } from "./state.ts";
 import { C, E, VIDEO_EXT, clip, fmtBytes, vis } from "./text.ts";
 import { T, bg, fg } from "./theme.ts";
@@ -15,6 +15,8 @@ export type Item =
   | { kind: "file"; key: string; path: string; name: string; bytes: number }
   | { kind: "link"; key: string; url: string; label: string; named: boolean };
 
+// Files the pane lists: the documents chat shows as chips, plus notes and data files.
+const PANE_FILES = new RegExp(DOC_EXT.source.replace("pdf|", "pdf|md|markdown|txt|json|ya?ml|toml|xml|log|"), "i");
 const URL_RE = /\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]+)\)|https?:\/\/[^\s<>"'`)\]]+/g;
 export const hostOf = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
 
@@ -28,7 +30,7 @@ export function stripItems(msgs: Msg[]): Item[] {
     const text = m.text;
     const found: Item[] = [];
     for (const img of agentPhotos(text)) found.push({ kind: VIDEO_EXT.test(img.src) ? "video" : "photo", key: img.src, img });
-    for (const f of agentFiles(text)) found.push({ kind: "file", key: f.path, path: f.path, name: f.name, bytes: f.bytes });
+    for (const f of agentFiles(text, PANE_FILES)) found.push({ kind: "file", key: f.path, path: f.path, name: f.name, bytes: f.bytes });
     for (const mm of text.matchAll(URL_RE)) {
       const url = (mm[2] || mm[0]).replace(/[.,;:!?]+$/, "");
       const named = mm[1] && mm[1] !== url ? mm[1].replace(/[*_`]/g, "") : "";
