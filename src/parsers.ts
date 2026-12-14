@@ -134,15 +134,18 @@ export function parseArrowMenu(screen: string): Prompt | null {
 export type Panel = { lines: string[]; hint: string };
 const RULE = /^\s*[─━═▔▁]{20,}\s*$/;
 export const PANEL_HINT = /\b(esc|escape)\b[^·]*\b(close|cancel|exit|back|dismiss|done|clear|skip)\b|[←→↑↓]\s*(\/\s*[←→↑↓]\s*)?(to\b|navigate|switch)|\benter\b[^·]*\b(select|confirm|save|view|open|choose|toggle|continue)\b|\bspace\b[^·]*\b(select|toggle)\b/i;
-export function hasInput(lines: string[]): boolean {
-  for (let i = lines.length - 1; i >= 1 && i >= lines.length - 16; i--) if (/^[❯›>](\s|$)/.test(lines[i]) && RULE.test(lines[i - 1])) return true;
-  return false;
+// The agent's input box: a prompt row right under a rule. Searched over the whole screen, since a
+// long draft in the box can fill most of it.
+export function inputRow(lines: string[]): number {
+  for (let i = lines.length - 1; i >= 1; i--) if (/^[❯›>](\s|$)/.test(lines[i]) && RULE.test(lines[i - 1])) return i;
+  return -1;
 }
+export const hasInput = (lines: string[]) => inputRow(lines) >= 0;
 // The lines above the agent's input box: its conversation as the terminal shows it.
 export function aboveInput(screen: string): string[] {
   const lines = screen.split("\n").map((l) => l.replace(/\s+$/, ""));
-  for (let i = lines.length - 1; i >= 1 && i >= lines.length - 16; i--) if (/^[❯›>](\s|$)/.test(lines[i]) && RULE.test(lines[i - 1])) return lines.slice(0, i - 1);
-  return [];
+  const i = inputRow(lines);
+  return i < 0 ? [] : lines.slice(0, i - 1);
 }
 // What a command printed: the lines above the input that weren't there before it ran, without the
 // command's own echo. The tail of the old screen is found in the new one; everything after it is new.
@@ -172,8 +175,8 @@ export function parsePanel(screen: string): Panel | null {
   if (hasInput(lines)) {
     // Antigravity opens its panels under the input box instead: rows with a key hint below the
     // box's closing rule, above its status line.
-    let input = -1, close = -1;
-    for (let k = lines.length - 1; k >= 1 && k >= lines.length - 16; k--) if (/^[❯›>](\s|$)/.test(lines[k]) && RULE.test(lines[k - 1])) { input = k; break; }
+    const input = inputRow(lines);
+    let close = -1;
     for (let k = input + 1; k < lines.length; k++) if (RULE.test(lines[k])) { close = k; break; }
     if (close < 0) return null;
     const below = lines.slice(close + 1);

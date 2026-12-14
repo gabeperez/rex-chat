@@ -3,6 +3,7 @@ import {
   agentDraft,
   agyError,
   agyModel,
+  parsePanel,
   codexError,
   dropPadding,
   parseArrowMenu,
@@ -275,4 +276,10 @@ test("an output that fills the screen pushes the old lines off it: all of it is 
   const { printedSince } = await import("../src/parsers.ts");
   expect(printedSince(["• old line"], ["• a: connected", "• b: connected"], "/mcp")).toBe("• a: connected\n• b: connected");
   expect(printedSince(["• old line"], ["• old line"], "/mcp")).toBe("");
+});
+
+test("a tall draft in Claude's input box is not a panel", () => {
+  const rule = "─".repeat(60);
+  const screen = ["⏺ Done.", "", rule, "❯ first line of a long draft", ...Array(20).fill("  more of the draft"), rule, "", "  ⏵⏵ bypass permissions on (shift+tab to cycle)"].join("\n");
+  expect(parsePanel(screen)).toBeNull();
 });
