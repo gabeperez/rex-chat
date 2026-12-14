@@ -90,3 +90,14 @@ test("a helper's card: its state and task, then the start of its report", async 
   const done = plain(helperRows({ desc: "Read the docs", bg: false, status: "done", result: "One.\n\nTwo.\n\nThree.\n\nFour." }, 60));
   expect(done).toEqual(["✓ Helper finished: Read the docs", "  One.", "  Two.", "  Three.", "  Read all"]);
 });
+
+test("/tasks in chat mode: a page of the helpers, newest first, then the task list", async () => {
+  const { tasksPage } = await import("../src/app.ts");
+  const base = { agent: "Claude", working: false, since: null, steps: 0, note: "" };
+  expect(tasksPage({ ...base, msgs: [] })).toBe("");
+  const page = tasksPage({ ...base, msgs: [
+    { role: "event", text: "", at: 0, helper: { desc: "First", bg: false, status: "done", result: "It worked." } },
+    { role: "event", text: "", at: 0, helper: { desc: "Second", bg: true, status: "working", result: "" } },
+  ] as any, todos: [{ id: "1", text: "Ship it", status: "in_progress" }] });
+  expect(page).toBe("# Helpers\n\n## ◌ working: Second\n\nIn the background.\nNo report yet.\n\n## ✓ finished: First\n\nIt worked.\n\n# Task list\n\n- ▸ Ship it");
+});

@@ -155,6 +155,9 @@ describe("helpers", () => {
       { type: "user", uuid: "u3", message: { content: [{ type: "tool_result", tool_use_id: "h3", content: "Async agent launched successfully.\nagentId: def456 (internal ID)" }] } },
       { type: "attachment", uuid: "n3", attachment: { type: "queued_command", prompt: "<agent-message from=\"def456\">\n[Subagent hand-back] The report follows:\n  Line one.\n  Line two.\n</agent-message>" } },
       { type: "attachment", uuid: "n4", attachment: { type: "queued_command", prompt: "<task-notification>\n<task-id>def456</task-id>\n<tool-use-id>h3</tool-use-id>\n<status>completed</status>\n<result>This agent's report was delivered to you as a message from \"def456\".</result>\n</task-notification>" } },
+      { type: "assistant", uuid: "a4", message: { content: [{ type: "tool_use", id: "h4", name: "Agent", input: { description: "Check it", prompt: "...", run_in_background: true } }] } },
+      { type: "user", uuid: "u4", message: { content: [{ type: "tool_result", tool_use_id: "h4", content: "Async agent launched successfully.\nagentId: ghi789 (internal ID)" }] } },
+      { type: "user", uuid: "n5", isMeta: true, message: { content: "Another Claude session sent a message:\n<agent-message from=\"ghi789\">\n[Subagent hand-back] The report follows:\n  All good.\n</agent-message>" } },
       { type: "user", uuid: "n2", message: { content: "<task-notification>\n<task-id>shell9</task-id>\n<tool-use-id>x9</tool-use-id>\n<status>completed</status>\n<summary>Background command finished</summary>\n</task-notification>" } },
     ));
     const st = new ClaudeSource(pid).poll();
@@ -165,6 +168,7 @@ describe("helpers", () => {
       ["event", "done|true|Check the tests|All 12 tests pass."],
       ["agent", "Waiting on the tests."],
       ["event", "done|false|Sum it up|Line one.\nLine two."],
+      ["event", "done|true|Check it|All good."],
     ]);
   });
 });

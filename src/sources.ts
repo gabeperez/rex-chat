@@ -197,6 +197,8 @@ export class ClaudeSource {
         if (qt && !qt.startsWith("<")) { pushMsg(this.msgs, "user", qt, e.attachment.timestamp ? Date.parse(e.attachment.timestamp) : at); this.turn = []; this.trail = []; }
         continue;
       }
+      // A helper's report can also come as a hidden message.
+      if (e.type === "user" && e.isMeta && typeof c === "string" && c.includes("<agent-message from=")) { this.notice(c); continue; }
       if (e.type === "user" && !e.isMeta) {
         if (typeof c === "string" && (c.includes("<task-notification>") || c.includes("<agent-message from="))) this.notice(c);
         else if (typeof c === "string") {

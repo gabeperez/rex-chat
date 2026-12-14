@@ -79,6 +79,19 @@ export function applyProc(p: Proc | null) {
 }
 // Full-screen preview of a message's photos; ← → or a tap on either side pages through them.
 export let preview: { imgs: Img[]; idx: number } | null = null;
+const HELPER_WORD = { working: "◌ working", done: "✓ finished", failed: "✕ failed", stopped: "■ stopped" } as const;
+// The helpers this conversation sent off, newest first, then the task list; "" when there are no helpers.
+export function tasksPage(st: State): string {
+  const hs = st.msgs.flatMap((m) => (m.helper ? [m.helper] : [])).reverse();
+  if (!hs.length) return "";
+  const out = ["# Helpers", ""];
+  for (const h of hs) out.push(`## ${HELPER_WORD[h.status]}: ${h.desc}`, "", h.bg ? "In the background." : "", h.result || (h.status === "working" ? "No report yet." : "No report."), "");
+  if (st.todos?.length) {
+    out.push("# Task list", "");
+    for (const t of st.todos) out.push(`- ${t.status === "completed" ? "✓" : t.status === "in_progress" ? "▸" : "○"} ${t.text}`);
+  }
+  return out.filter((l, i, a) => !(l === "" && a[i - 1] === "")).join("\n").trim();
+}
 export function send(text: string, submit = "enter") {
   if (!text.trim() && !attached.length) return;
   // Chat mode's own commands run at once, even while the agent works or a photo is attached (it
@@ -95,7 +108,15 @@ export function send(text: string, submit = "enter") {
   if (/^\/(media|strip)$/.test(text.trim())) { if (!TEST) rexRun(["do", "chat_media", "-s", target, "-b", target]); S.flash = "Media toggled"; S.flashUntil = Date.now() + 2500; return; }
   const up = text.trim().match(/^\/update(?:\s+(on|off))?$/);
   if (up) { if (up[1]) setAutoUpdate(up[1] === "on"); else checkUpdate(true); return; }
-  if (text.trim() === "/tasks") { S.tasksOpen = !(S.tasksOpen ?? (process.stdout.columns || 80) >= 70); return; }
+  // Claude's /tasks opens in the terminal, which chat mode hides, so chat mode answers it: a page of
+  // the helpers and the task list. With only a task list, it shows or folds that list.
+  if (text.trim() === "/tasks") {
+    const page = tasksPage(state);
+    if (page) void import("./preview.ts").then((p) => p.openPreview(page, "Tasks", []));
+    else if (state.todos?.length) S.tasksOpen = !(S.tasksOpen ?? (process.stdout.columns || 80) >= 70);
+    else { S.flash = "No tasks or helpers yet"; S.flashUntil = Date.now() + 2500; }
+    return;
+  }
   const sty = text.trim().match(/^\/(plain|bluebubbles|imessage)$/); // /imessage: the old name, still accepted
   if (sty) { setStyle(sty[1] === "plain" ? "plain" : "imessage"); S.flash = sty[1] === "plain" ? "Plain look" : "BlueBubbles look"; S.flashUntil = Date.now() + 2500; return; }
   if (!welcomed) setWelcomed(true);
