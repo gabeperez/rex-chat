@@ -152,8 +152,12 @@ export function send(text: string, submit = "enter") {
   // suggestion (in Antigravity "/status" would run "/statusline"), not what was typed.
   const typed = agentCmd && /^\/\S+$/.test(full.trim()) && !agentHas(full.trim()) ? full.trim() + " " : full;
   const steps: any[] = [["send-key", "-b", target, "ctrl+u"], ["send", "-b", target, "--", typed], 350, ["send-key", "-b", target, submit]];
-  if (agentCmd && state.agent !== "Claude" && !TEST) {
-    const cmd = full.trim(), gen = ++capGen;
+  // Anything sent ends a capture still waiting for an earlier command's output.
+  const gen = ++capGen;
+  // Starting over (/new, /clear…) prints the agent's welcome, not output worth keeping.
+  const resets = /^\/(new|clear|reset|resume|fork|compact|exit|quit)\b/.test(full.trim());
+  if (agentCmd && state.agent !== "Claude" && !TEST && !resets) {
+    const cmd = full.trim(), sentAt = Date.now();
     void (async () => {
       const before = aboveInput(await capPlain());
       if (!(await rexSeq(steps))) { S.flash = "Couldn't send to the agent pane"; S.flashUntil = Date.now() + 4000; S.lastFrame = ""; draw(); return; }
@@ -161,12 +165,12 @@ export function send(text: string, submit = "enter") {
       let out = "", last = "";
       for (let t = 0; t < 8000; t += 700) {
         await Bun.sleep(700);
-        if (gen !== capGen) return; // a newer command took over the screen
+        if (gen !== capGen || state.working) return; // a newer message took over the screen
         out = printedSince(before, aboveInput(await capPlain()), cmd);
         if (out && out === last && !/…$|\.\.\.$/.test(out)) break;
         last = out;
       }
-      if (out && !prompt && !panel) { screenNotes = [...screenNotes, { cmd, text: out, at: Date.now() }].slice(-20); S.lastFrame = ""; draw(); }
+      if (out && !prompt && !panel) { screenNotes = [...screenNotes, { cmd, text: out, at: sentAt }].slice(-20); S.lastFrame = ""; draw(); }
     })();
     S.scroll = 0;
     return;
@@ -425,7 +429,8 @@ export function startView() {
         continue;
       }
       // A prompt is waiting and the field is empty: its number picks that option.
-      if (prompt && !S.input && /^[1-9]$/.test(ch) && +ch <= prompt.options.length) { choosePrompt(+ch - 1); continue; }
+      // With text in the field it still does, unless the question takes an answer in words.
+      if (prompt && (!S.input || !prompt.options.some((o) => WRITE_IN.test(o.label))) && /^[1-9]$/.test(ch) && +ch <= prompt.options.length) { choosePrompt(+ch - 1); continue; }
       const menu = slashMatches();
       if (menu.length && ch === "\t") { S.input = menu[S.menuSel].name + " "; S.menuSel = 0; continue; }
       if (ch === "\t" && !S.input && suggestion && !state.working) { S.input = suggestion; continue; }
@@ -434,6 +439,9 @@ export function startView() {
         // In the slash menu, Enter sends the highlighted command unless you already typed one exactly.
         if (menu.length && !menu.some((c) => c.name === S.input)) S.input = menu[S.menuSel].name;
         S.menuSel = 0;
+        // A question is open: Enter there picks the highlighted option, so typed text must not be sent
+        // as a message. It answers through the question's own write-in option, or waits in the field.
+        if (prompt && S.input.trim() && !/^\/\S/.test(S.input.trim())) { answerInWords(S.input); continue; }
         const t = S.input; S.input = ""; send(t);
       }
       else if (ch === "\x7f" || ch === "\b") { if (S.input) editKey("backspace"); else attached.pop(); }
@@ -538,6 +546,17 @@ export function pollPrompt() {
 // Move the agent's highlighted option to the chosen one with arrow keys, then press Enter:
 // that works the same in Claude Code and Codex menus.
 export let rewindPick = "";
+// "Type something else", "Write-in…", "Other", "No, and tell Claude what to do differently".
+export const WRITE_IN = /type something|something else|write-in|^other\b|tell \w+ what to do|in your own words/i;
+export function answerInWords(text: string) {
+  if (!prompt) return;
+  const k = prompt.options.findIndex((o) => WRITE_IN.test(o.label));
+  if (k < 0) { S.flash = "Pick an option first (tap it or press its number), or Esc to cancel"; S.flashUntil = Date.now() + 3500; S.lastFrame = ""; return; }
+  S.input = "";
+  choosePrompt(k);
+  // The write-in field opens a moment after the option is picked.
+  setTimeout(() => { rexSeq([["send", "-b", target, "--", text.trim()], 350, ["send-key", "-b", target, "enter"]]); }, 600);
+}
 export function choosePrompt(k: number) {
   if (!prompt) return;
   const o = prompt.options[k];
