@@ -9,7 +9,7 @@ import type { Img, Pic } from "./gfx.ts";
 import { agyModel, modeLabel } from "./parsers.ts";
 import { short, stepSummary, stepSummaryOf, tailTrail } from "./sources.ts";
 import { HOME, S, TEST } from "./state.ts";
-import type { MsgRef, Role, Trail } from "./state.ts";
+import type { Helper, MsgRef, Role, Trail } from "./state.ts";
 import { C, E, ESC_RE, ICONS, IMAGE_EXT, PATH_RE, TABLE_MARK, VIDEO_EXT, attachLabel, charW, clip, fmtBytes, fmtElapsed, panelBg, prose, splitAttachments, stamp, tablePlain, vis, wrap } from "./text.ts";
 import type { Attach } from "./text.ts";
 import { BASE, DARK, T, bg, chatStyle, fg, showThinking, welcomed } from "./theme.ts";
@@ -215,6 +215,20 @@ export let fieldMap: { top: number; col: number; lines: { s: string; at: number 
 // of what's laid out. Search lays out everything.
 export const TAIL = 12;
 export let tailN = TAIL;
+// A helper's card: its state and task on one row, then the start of what it found.
+const HELPER_ICON = { working: "◌", done: "✓", failed: "✕", stopped: "■" } as const;
+export function helperRows(h: Helper, width: number): string[] {
+  const colour = h.status === "done" ? "52;199;89" : h.status === "failed" ? T.red : T.sub;
+  const what = h.status === "working" ? "working" : h.status === "done" ? "finished" : h.status;
+  const who = h.bg ? "Background helper" : "Helper";
+  const rows = [fg(colour) + HELPER_ICON[h.status] + C.reset + " " + fg(T.sub) + clip(`${who} ${what}: `, width) + C.reset + fg(T.text) + clip(h.desc, Math.max(8, width - vis(`${who} ${what}: `) - 2)) + C.reset];
+  if (h.result) {
+    const lines = prose(h.result).flatMap((l) => wrap(l, width - 2)).map((l) => l.replace(ESC_RE, "")).filter((l) => l.trim());
+    for (const l of lines.slice(0, 3)) rows.push("  " + fg(T.sub) + l + C.reset);
+    if (lines.length > 3) rows.push("  " + fg(T.blue) + "Read all" + C.reset);
+  }
+  return rows;
+}
 export function drawThreadGfx(W: number, H: number): string {
   const plain = chatStyle === "plain";
   // The plain look keeps lines to a readable 110 columns, centred.
@@ -226,9 +240,9 @@ export function drawThreadGfx(W: number, H: number): string {
   const msgs = state.msgs;
   const live = state.working && msgs.length && msgs[msgs.length - 1].role === "agent" ? msgs[msgs.length - 1] : null;
   prunePending(msgs);
-  type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[]; trail?: Trail; live?: boolean };
+  type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[]; trail?: Trail; live?: boolean; helper?: Helper };
   // Claude logs a stop as a message from you; it isn't one, so it stays out of the thread.
-  const items: Item[] = msgs.filter((m) => !(m.role === "user" && /^\[Request interrupted by user/.test(m.text.trim()))).map((m) => ({ role: m.role, text: m.text, at: m.at, steps: m.steps, trail: m.trail }));
+  const items: Item[] = msgs.filter((m) => !(m.role === "user" && /^\[Request interrupted by user/.test(m.text.trim()))).map((m) => ({ role: m.role, text: m.text, at: m.at, steps: m.steps, trail: m.trail, helper: m.helper }));
   for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
   // With thinking shown, the turn in progress appears as it happens.
   // A turn that ended without a reply (stopped, or failed like a used-up quota) still shows its steps.
@@ -332,6 +346,15 @@ export function drawThreadGfx(W: number, H: number): string {
   prevAt = items[first - 1]?.at || 0;
   items.forEach((m, i) => {
     if (i < first) return;
+    if (m.role === "event" && m.helper) {
+      // Tap anywhere on the card to read the whole report as a page.
+      close(); body.push("");
+      const h = m.helper, from = body.length;
+      for (const r of helperRows(h, Math.min(inner - 4, maxText + 6))) body.push("  " + r);
+      if (h.result) lineActs.push(...Array.from({ length: body.length - from }, (_, k) => ({ line: from + k, c0: 1, c1: inner, fn: () => { void openPreview(`**${h.desc}**\n\n${h.result}`, h.bg ? "Background helper" : "Helper", []); } })));
+      body.push("");
+      return;
+    }
     if (m.role === "event") { close(); body.push("", fg(T.sub) + center(`── ${m.text} ──`, inner) + C.reset, ""); return; }
     const from = body.length;
     try { renderItem(m, i); } finally {
@@ -847,8 +870,8 @@ export function drawThread(W: number, H: number): string {
   // A send is confirmed once any user message at or after it reaches the transcript.
   prunePending(msgs);
 
-  type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[]; trail?: Trail };
-  const items: Item[] = msgs.map((m) => ({ role: m.role, text: m.text, at: m.at, trail: m.trail }));
+  type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[]; trail?: Trail; helper?: Helper };
+  const items: Item[] = msgs.map((m) => ({ role: m.role, text: m.text, at: m.at, trail: m.trail, helper: m.helper }));
   for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
   const lastUser = items.map((m) => m.role).lastIndexOf("user");
 
@@ -862,6 +885,7 @@ export function drawThread(W: number, H: number): string {
   prevAt = items[first - 1]?.at || 0;
   items.forEach((m, i) => {
     if (i < first) return;
+    if (m.role === "event" && m.helper) { body.push("", ...helperRows(m.helper, inner - 2).map((r) => "  " + r), ""); return; }
     if (m.role === "event") { body.push("", fg(T.sub) + center(`── ${m.text} ──`, inner) + C.reset, ""); return; }
     const next = items[i + 1], prev = items[i - 1];
     if (m.at && (!prevAt || m.at - prevAt > 15 * 60 * 1000)) { body.push(""); body.push(fg(T.sub) + center(dayStamp(m.at), inner) + C.reset); }

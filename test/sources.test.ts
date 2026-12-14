@@ -131,6 +131,44 @@ describe("CodexSource", () => {
   });
 });
 
+describe("helpers", () => {
+  test("a helper gets a card that follows it from start to finish, in front and in the background", () => {
+    const pid = 4343, sid = "sess-helpers", cwd = "/work/helpers";
+    const proj = join(HOME, ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
+    mkdirSync(join(HOME, ".claude", "sessions"), { recursive: true });
+    mkdirSync(proj, { recursive: true });
+    writeFileSync(join(HOME, ".claude", "sessions", `${pid}.json`), JSON.stringify({ sessionId: sid, cwd, status: "busy" }));
+    writeFileSync(join(proj, `${sid}.jsonl`), lines(
+      { type: "user", uuid: "u1", timestamp: "2026-12-11T10:00:00Z", message: { content: "Look into it" } },
+      { type: "assistant", uuid: "a1", parentUuid: "u1", timestamp: "2026-12-11T10:00:02Z", message: { content: [
+        { type: "text", text: "Sending two helpers." },
+        { type: "tool_use", id: "h1", name: "Agent", input: { description: "Read the docs", prompt: "..." } },
+        { type: "tool_use", id: "h2", name: "Agent", input: { description: "Check the tests", prompt: "...", run_in_background: true } },
+      ] } },
+      { type: "user", uuid: "u2", parentUuid: "a1", message: { content: [
+        { type: "tool_result", tool_use_id: "h1", content: [{ type: "text", text: "[Harness note, not part of the agent's report: nothing saved.]\nThe docs cover three things." }] },
+        { type: "tool_result", tool_use_id: "h2", content: "Async agent launched successfully.\nagentId: abc123 (internal ID)" },
+      ] } },
+      { type: "assistant", uuid: "a2", parentUuid: "u2", message: { content: [{ type: "text", text: "Waiting on the tests." }] } },
+      { type: "attachment", uuid: "n1", attachment: { type: "queued_command", prompt: "<task-notification>\n<task-id>abc123</task-id>\n<tool-use-id>h2</tool-use-id>\n<status>completed</status>\n<summary>Agent finished</summary>\n<result>All 12 tests pass.</result>\n</task-notification>" } },
+      { type: "assistant", uuid: "a3", message: { content: [{ type: "tool_use", id: "h3", name: "Agent", input: { description: "Sum it up", prompt: "..." } }] } },
+      { type: "user", uuid: "u3", message: { content: [{ type: "tool_result", tool_use_id: "h3", content: "Async agent launched successfully.\nagentId: def456 (internal ID)" }] } },
+      { type: "attachment", uuid: "n3", attachment: { type: "queued_command", prompt: "<agent-message from=\"def456\">\n[Subagent hand-back] The report follows:\n  Line one.\n  Line two.\n</agent-message>" } },
+      { type: "attachment", uuid: "n4", attachment: { type: "queued_command", prompt: "<task-notification>\n<task-id>def456</task-id>\n<tool-use-id>h3</tool-use-id>\n<status>completed</status>\n<result>This agent's report was delivered to you as a message from \"def456\".</result>\n</task-notification>" } },
+      { type: "user", uuid: "n2", message: { content: "<task-notification>\n<task-id>shell9</task-id>\n<tool-use-id>x9</tool-use-id>\n<status>completed</status>\n<summary>Background command finished</summary>\n</task-notification>" } },
+    ));
+    const st = new ClaudeSource(pid).poll();
+    expect(st.msgs.map((m) => [m.role, m.helper ? `${m.helper.status}|${m.helper.bg}|${m.helper.desc}|${m.helper.result}` : m.text])).toEqual([
+      ["user", "Look into it"],
+      ["agent", "Sending two helpers."],
+      ["event", "done|false|Read the docs|The docs cover three things."],
+      ["event", "done|true|Check the tests|All 12 tests pass."],
+      ["agent", "Waiting on the tests."],
+      ["event", "done|false|Sum it up|Line one.\nLine two."],
+    ]);
+  });
+});
+
 describe("AgySource", () => {
   test("reads the SQLite conversation of protobuf steps", () => {
     const file = join(tmp(), "conv-1.db");
@@ -155,6 +193,23 @@ describe("AgySource", () => {
     expect(st.working).toBe(false);
     // Nothing changed: the same state comes back without reading the steps again.
     expect(src.poll()).toBe(st);
+  });
+
+  test("/chat and /media, which the hook stops before the model runs, are not messages and leave it idle", () => {
+    const file = join(tmp(), "conv-2.db");
+    const db = new Database(file);
+    db.run("create table steps (idx integer, step_type integer, status integer, step_payload blob)");
+    const at = (secs: number) => field(5, msg(field(1, msg(field(1, secs)))));
+    const ins = db.prepare("insert into steps values (?, ?, ?, ?)");
+    ins.run(1, 14, 3, msg(at(1700000000), field(19, msg(field(2, "hello there")))));
+    ins.run(2, 15, 3, msg(at(1700000005), field(20, msg(field(1, "Hi!")))));
+    ins.run(3, 14, 3, msg(at(1700000010), field(19, msg(field(2, "/media")))));
+    db.close();
+    const src = new AgySource(1);
+    src.finding = true; src.found = file;
+    const st = src.poll();
+    expect(st.msgs.map((m) => m.text)).toEqual(["hello there", "Hi!"]);
+    expect(st.working).toBe(false);
   });
 });
 

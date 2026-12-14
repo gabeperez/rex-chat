@@ -28,8 +28,9 @@ export function stripItems(msgs: Msg[]): Item[] {
   const add = (it: Item) => { if (!seen.has(it.key)) { seen.add(it.key); out.push(it); } };
   for (let i = msgs.length - 1; i >= 0 && out.length < 80; i--) {
     const m = msgs[i];
-    if (m.role !== "agent") continue;
-    const text = m.text;
+    // The agent's replies, and what its helpers reported.
+    const text = m.role === "agent" ? m.text : m.helper?.result || "";
+    if (!text) continue;
     const found: Item[] = [];
     for (const img of agentPhotos(text)) found.push({ kind: VIDEO_EXT.test(img.src) ? "video" : "photo", key: img.src, img });
     for (const f of agentFiles(text, PANE_FILES())) found.push({ kind: "file", key: f.path, path: f.path, name: f.name, bytes: f.bytes });

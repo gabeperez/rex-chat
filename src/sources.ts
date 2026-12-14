@@ -32,6 +32,10 @@ export class Jsonl {
 // `at` is when the message was written (ms).
 // Every message of yours ever read, rewound ones included: Claude's rewind picker still lists those.
 export const everMine = new Set<string>();
+// A helper's report without the notes Claude Code adds around it for the agent.
+export function cleanResult(t: string): string {
+  return t.replace(/<tools-used-before-summary>[\s\S]*?<\/tools-used-before-summary>/g, "").replace(/\[Harness note[^\]]*\]/g, "").replace(/\n{3,}/g, "\n\n").trim();
+}
 export function pushMsg(msgs: Msg[], role: Role, text: string, at?: number): Msg | null {
   text = text.trim(); if (!text) return null;
   if (role === "user") everMine.add(text.replace(/\s+/g, " "));
@@ -139,6 +143,7 @@ export function saveB64(data: string, mediaType: string): string {
 export class ClaudeSource {
   name = "Claude"; file: Jsonl | null = null; sid = ""; msgs: Msg[] = []; lastPrompt: number | null = null; steps = 0;
   reads = new Map<string, string>(); // tool_use id -> file Claude opened with Read
+  helpers = new Map<string, Msg>(); // a helper's tool_use id, or its agent id once launched, -> its card
   turn: string[] = []; // steps since your last message, shared by that turn's replies
   trail: Trail = []; // this turn's narration, steps and thinking, in order
   todos: Todo[] = []; taskIds = new Map<string, number>(); model = ""; effort = "";
@@ -186,13 +191,15 @@ export class ClaudeSource {
       if (e.type === "assistant") { if (e.message?.model && !/synthetic/.test(e.message.model)) this.model = e.message.model; if (e.effort) this.effort = e.effort; }
       if (e.isCompactSummary || e.isVisibleInTranscriptOnly) continue; // Claude's own summary after compacting, not something you typed
       // A message you sent while Claude was working joins the running turn as a queued_command.
+      if (e.type === "attachment" && e.attachment?.type === "queued_command" && typeof e.attachment.prompt === "string" && (e.attachment.prompt.includes("<task-notification>") || e.attachment.prompt.includes("<agent-message from="))) { this.notice(e.attachment.prompt); continue; }
       if (e.type === "attachment" && e.attachment?.type === "queued_command" && e.attachment.origin?.kind === "human" && typeof e.attachment.prompt === "string") {
         const qt = unwrapPastes(e.attachment.prompt).trim();
         if (qt && !qt.startsWith("<")) { pushMsg(this.msgs, "user", qt, e.attachment.timestamp ? Date.parse(e.attachment.timestamp) : at); this.turn = []; this.trail = []; }
         continue;
       }
       if (e.type === "user" && !e.isMeta) {
-        if (typeof c === "string") {
+        if (typeof c === "string" && (c.includes("<task-notification>") || c.includes("<agent-message from="))) this.notice(c);
+        else if (typeof c === "string") {
           const cmd = c.match(/<command-name>([^<]+)<\/command-name>/);
           const ct = unwrapPastes(c);
           if (cmd) { pushMsg(this.msgs, "user", cmd[1], at); this.mark(e); }
@@ -200,6 +207,14 @@ export class ClaudeSource {
         } else if (Array.isArray(c)) {
           // Photos Claude opened: their data is in the tool result, so a deleted upload can be rebuilt.
           // A new task's number comes back in its tool result ("Task #3 created").
+          // A helper's result, or, for one running in the background, its id (its finish comes later).
+          for (const x of c) if (x.type === "tool_result" && this.helpers.has(x.tool_use_id)) {
+            const txt = typeof x.content === "string" ? x.content : Array.isArray(x.content) ? x.content.map((y: any) => y.text || "").join("\n") : "";
+            const h = this.helpers.get(x.tool_use_id)!;
+            const id = txt.match(/^Async agent launched[\s\S]*?agentId: (\w+)/);
+            if (id) this.helpers.set(id[1], h);
+            else if (h.helper) { h.helper.status = x.is_error ? "failed" : "done"; h.helper.result = cleanResult(txt); }
+          }
           for (const x of c) if (x.type === "tool_result" && this.taskIds.has(x.tool_use_id)) {
             const txt = typeof x.content === "string" ? x.content : Array.isArray(x.content) ? x.content.map((y: any) => y.text || "").join(" ") : "";
             const t = this.todos[this.taskIds.get(x.tool_use_id)!], m = txt.match(/#(\d+)/);
@@ -237,8 +252,33 @@ export class ClaudeSource {
     const note = /wait|permission|input|approv/i.test(st) ? "Waiting for you · Esc to answer in the terminal" : "";
     return { agent: this.name, msgs: this.msgs, working, since: this.lastPrompt, steps: this.steps, note, trail: this.trail, todos: this.todos, model: prettyModel(this.model), effort: this.effort };
   }
+  // A background helper finished (or failed, or was stopped). Notices for background shells are left out.
+  notice(t: string) {
+    // A helper's report can come on its own, as a message from the helper: the lines after "The
+    // report follows:", indented by two spaces.
+    const back = t.match(/<agent-message from="([^"]+)">([\s\S]*?)<\/agent-message>/);
+    if (back) {
+      const h = this.helpers.get(back[1]);
+      const body = back[2].split(/The report follows:\n/)[1] ?? back[2];
+      if (h?.helper) { h.helper.result = cleanResult(body.replace(/^  /gm, "")); if (h.helper.status === "working") h.helper.status = "done"; }
+    }
+    if (!t.includes("<task-notification>")) return;
+    const tag = (k: string) => t.match(new RegExp(`<${k}>([\\s\\S]*?)</${k}>`))?.[1]?.trim() || "";
+    const h = this.helpers.get(tag("tool-use-id")) || this.helpers.get(tag("task-id"));
+    if (!h?.helper) return;
+    const st = tag("status");
+    h.helper.status = st === "completed" ? "done" : st === "killed" ? "stopped" : st === "failed" ? "failed" : h.helper.status;
+    const r = tag("result");
+    // When the report came as a message, the notice only says so; the card keeps the report.
+    if (r && !/^This agent's report was delivered to you as a message/.test(r)) h.helper.result = cleanResult(r);
+  }
   tool(x: any, at?: number) {
     const a = x.input || {};
+    // A helper (subagent) gets a card in the thread where it started, kept up to date as it runs.
+    if ((x.name === "Agent" || x.name === "Task") && x.id) {
+      const m = pushMsg(this.msgs, "event", a.description || "a task", at);
+      if (m) { m.helper = { desc: a.description || short(a.prompt || "a task", 60), bg: !!a.run_in_background, status: "working", result: "" }; this.helpers.set(x.id, m); }
+    }
     if (x.name === "TodoWrite" && Array.isArray(a.todos)) this.todos = a.todos.map((t: any, k: number) => ({ id: String(t.id ?? k + 1), text: t.content || t.subject || "", active: t.activeForm, status: t.status || "pending" }));
     else if (x.name === "TaskCreate") { this.todos = [...this.todos, { id: String(this.todos.length + 1), text: a.subject || a.description || "", active: a.activeForm, status: "pending" }]; this.taskIds.set(x.id, this.todos.length - 1); }
     else if (x.name === "TaskUpdate") {
@@ -404,6 +444,9 @@ export class AgySource {
     }
     const msgs: Msg[] = []; let working = false, since: number | null = null, steps = 0;
     let turn: string[] = [], trail: Trail = [];
+    // /chat and /media are stopped by the rex-chat hook before the model runs, but Antigravity
+    // still records them: they aren't messages, and the turn they start never gets a reply.
+    let ours = false;
     if (this.db) {
       let rows: any[] = [];
       try { rows = this.db.query("select idx, step_type, status, step_payload from steps order by idx").all(); } catch {}
@@ -413,11 +456,14 @@ export class AgySource {
         const at = typeof secs === "number" ? secs * 1000 : undefined;
         if (r.step_type === 14) {
           const t = pbGet(b, 19, 2);
+          ours = t instanceof Uint8Array && /^\/(chat|chat-mode|media|strip)$/.test(dec.decode(t).trim());
+          if (ours) continue;
           if (t instanceof Uint8Array) pushMsg(msgs, "user", dec.decode(t), at);
           const s = pbGet(b, 5, 1, 1);
           since = typeof s === "number" ? s * 1000 : Date.now();
           steps = 0; turn = []; trail = [];
         } else if (r.step_type === 15) {
+          ours = false;
           // A reply: its thinking (3), what it says (1) and its tool calls (7: name 2, JSON args 3).
           const body = (pbGet(b, 20) as Uint8Array) || new Uint8Array();
           const f = pb(body);
@@ -443,7 +489,7 @@ export class AgySource {
       if (last) {
         const lb = new Uint8Array(last.step_payload || []);
         const finalReply = last.step_type === 15 && !(pb((pbGet(lb, 20) as Uint8Array) || new Uint8Array()).get(7)?.length);
-        working = !(finalReply && last.status === 3);
+        working = !ours && !(finalReply && last.status === 3);
       }
     }
     this.cached = { agent: this.name, msgs, working, since, steps, note: this.db ? "" : "looking for the Antigravity conversation…", trail };

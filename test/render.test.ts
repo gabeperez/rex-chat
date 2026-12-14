@@ -68,3 +68,11 @@ describe("the agent's attachments", () => {
     rmSync(d, { recursive: true, force: true });
   });
 });
+
+test("a helper's card: its state and task, then the start of its report", async () => {
+  const { helperRows } = await import("../src/render.ts");
+  const plain = (r: string[]) => r.map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+  expect(plain(helperRows({ desc: "Check the tests", bg: true, status: "working", result: "" }, 60))).toEqual(["◌ Background helper working: Check the tests"]);
+  const done = plain(helperRows({ desc: "Read the docs", bg: false, status: "done", result: "One.\n\nTwo.\n\nThree.\n\nFour." }, 60));
+  expect(done).toEqual(["✓ Helper finished: Read the docs", "  One.", "  Two.", "  Three.", "  Read all"]);
+});

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install rex-chat: a chat-only view for Claude Code, Codex and Antigravity panes in Rex.
 #   ./install.sh            install the viewer, the Rex action and Ctrl+A then C
-#   ./install.sh --hooks    also add the /chat hook to Claude Code and Codex
+#   ./install.sh --hooks    also add /chat and /media to Claude Code, Codex and Antigravity
 #   ./install.sh --update   install the newest version from GitHub (chat mode runs this daily)
 #   ./install.sh --uninstall
 set -eu
@@ -34,6 +34,26 @@ add_hook() {
   tmp=$(mktemp)
   jq --arg cmd "$HOOK" '.hooks.UserPromptSubmit += [{"hooks":[{"type":"command","command":$cmd,"timeout":5}]}]' "$file" > "$tmp" && mv "$tmp" "$file"
   say "  /chat hook added to $file (backup: $file.bak-rex-chat-$STAMP)"
+}
+# Antigravity: its global hooks file holds named hooks; ours is "rex-chat", run before each model
+# call. /chat and /media are skills there, since it turns away slash commands it doesn't know.
+AGY="$HOME/.gemini/config"
+add_agy() {
+  [ -d "$HOME/.gemini" ] || return 0
+  mkdir -p "$AGY/skills"
+  file="$AGY/hooks.json"
+  [ -f "$file" ] || printf '{}\n' > "$file"
+  cp "$file" "$file.bak-rex-chat-$STAMP"
+  tmp=$(mktemp)
+  jq --arg cmd "$HOOK" '.["rex-chat"] = {"PreInvocation": [{"type": "command", "command": $cmd, "timeout": 5}]}' "$file" > "$tmp" && mv "$tmp" "$file"
+  cp -R "$SRC/agy-skills/chat" "$SRC/agy-skills/media" "$AGY/skills/"
+  say "  /chat and /media added to Antigravity: $file (backup: $file.bak-rex-chat-$STAMP) and $AGY/skills"
+}
+strip_agy() {
+  rm -rf "$AGY/skills/chat" "$AGY/skills/media"
+  [ -f "$AGY/hooks.json" ] || return 0
+  tmp=$(mktemp)
+  jq 'del(.["rex-chat"])' "$AGY/hooks.json" > "$tmp" && mv "$tmp" "$AGY/hooks.json"
 }
 remove_require() {
   [ -f "$REXCONF/init.lua" ] || return 0
@@ -77,6 +97,7 @@ if [ "${1:-}" = "--uninstall" ]; then
   strip_hook "$HOME/.claude/settings.json"
   strip_hook "$HOME/.codex/hooks.json"
   rm -f "$HOME/.claude/commands/chat.md" "$HOME/.claude/commands/media.md" "$HOME/.claude/commands/strip.md"
+  strip_agy
   command -v rex >/dev/null 2>&1 && rex config reload >/dev/null 2>&1 || true
   say "rex-chat removed."
   exit 0
@@ -93,6 +114,7 @@ NEW="$SHARE.new"
 rm -rf "$NEW"
 mkdir -p "$NEW"
 cp "$SRC/rexchat.ts" "$SRC/chat-hook.sh" "$SRC/package.json" "$SRC/install.sh" "$NEW/"
+cp -R "$SRC/agy-skills" "$NEW/agy-skills"
 if [ -f "$SRC/bun.lock" ]; then cp "$SRC/bun.lock" "$NEW/"; fi
 cp -R "$SRC/src" "$NEW/src"
 # Start from the packages already installed, so an update offline keeps them.
@@ -148,6 +170,7 @@ if [ "${1:-}" = "--updated" ]; then
   # files are rex-chat's own: if /chat is set up, keep its siblings (like /media) current too.
   # /strip was /media's old name.
   if [ -f "$HOME/.claude/commands/chat.md" ]; then cp "$SRC/commands/chat.md" "$SRC/commands/media.md" "$HOME/.claude/commands/"; rm -f "$HOME/.claude/commands/strip.md"; fi
+  if [ -f "$AGY/skills/chat/SKILL.md" ]; then cp -R "$SRC/agy-skills/chat" "$SRC/agy-skills/media" "$AGY/skills/"; fi
   say "Updated to $VER."
 elif [ "${1:-}" = "--hooks" ]; then
   add_hook "$HOME/.claude/settings.json"
@@ -155,7 +178,8 @@ elif [ "${1:-}" = "--hooks" ]; then
   mkdir -p "$HOME/.claude/commands"
   cp "$SRC/commands/chat.md" "$SRC/commands/media.md" "$HOME/.claude/commands/"
   rm -f "$HOME/.claude/commands/strip.md"
+  add_agy
   say "  Codex asks you to review new hooks the next time it starts; trust this one for /chat to work there."
 else
-  say "Add /chat for Claude Code and Codex with: ./install.sh --hooks"
+  say "Add /chat and /media for Claude Code, Codex and Antigravity with: ./install.sh --hooks"
 fi

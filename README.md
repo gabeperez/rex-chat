@@ -72,7 +72,7 @@ cd rex-chat
 ./install.sh --hooks
 ```
 
-`--hooks` adds the `/chat` command to Claude Code and Codex. Leave it out to use only the shortcut and palette. Every config file the installer edits gets a timestamped backup first. `./install.sh --uninstall` removes everything it added.
+`--hooks` adds `/chat` and `/media` to Claude Code, Codex and Antigravity. In Antigravity they are skills, since it turns away slash commands it doesn't know, plus a hook that runs them before the model is called. Leave it out to use only the shortcut and palette. Every config file the installer edits gets a timestamped backup first. `./install.sh --uninstall` removes everything it added.
 
 ### Updates
 
@@ -91,7 +91,7 @@ To ship an update, run the **Release** workflow (Actions tab, or `gh workflow ru
 | --- | --- | --- |
 | Any agent pane | Ctrl+A then C | Ctrl+A then C |
 | Command palette | Chat mode: toggle | Chat mode: toggle |
-| Claude Code, Codex | `/chat` | |
+| Claude Code, Codex, Antigravity | `/chat` | |
 | Inside the chat view | | Esc or `/code` |
 
 Type in the chat view and press Enter to send to the agent. PgUp and PgDn scroll.
@@ -141,7 +141,8 @@ These are internal formats, so an agent update can break a reader. If a chat vie
   - `commands.ts`, `updates.ts`, `rex.ts`, `state.ts`: the slash menu, updates, calls to `rex`, shared state
 - `test/`: unit tests (`bun test`), with captured agent screens in `test/fixtures`
 - `chatmode.lua`: the Rex actions and key binding
-- `chat-hook.sh`: the `/chat` and `/media` prompt hook for Claude Code and Codex
+- `chat-hook.sh`: the `/chat` and `/media` prompt hook for Claude Code, Codex and Antigravity
+- `agy-skills/`: the `/chat` and `/media` skills for Antigravity
 - `install.sh`: install, `--hooks`, `--uninstall`
 
 ## Contributing
@@ -174,6 +175,7 @@ The images are drawn with [@napi-rs/canvas](https://github.com/Brooooooklyn/canv
 - **Drafts carry over.** Text half-typed in the agent's input moves into the chat field when you switch to chat mode, and back when you leave.
 - **Plans.** In plan mode, the plan Claude asks you to approve shows in the thread, with the approval options under it. Pick "Tell Claude what to change" and type your changes as a normal message.
 - **Modes.** The row under the field shows the agent's mode (Claude's bypass, auto, manual, accept edits or plan; Antigravity's accept-edits, auto and the rest), the model and effort, and anything running in the background (shells, agents). Shift+Tab, a tap on the mode, or `/mode` switches to the next mode, as in the terminal; `/mode plan` keeps switching until plan mode is on.
+- **Helpers.** When Claude sends off a helper (a subagent), a card marks the spot in the thread: what it was asked to do and whether it's working, finished, failed or stopped, kept up to date as it runs, background helpers included. Once it's done, the start of its report shows under the card; tap the card to read the whole report as a page. Files and links in a report show in the media pane too.
 - **Task list.** When Claude keeps a task list, it shows above the field: the done count and the current task, or every task. Tap its first row, or type `/tasks`, to fold or open it. It's folded on phones to start with.
 - **Context.** When the conversation is running out of room, the status shows how much is left. While Claude compacts, the status says so, and a "Conversation compacted" line marks the spot in the thread afterwards.
 - **Rewind.** `/rewind` opens Claude's rewind list in the chat: tap the message to go back to, then pick what to restore. The thread drops that message and everything after it, and the message comes back into the field to edit and resend. Messages you sent while Claude was working, and messages from before an earlier rewind, are handled the way Claude handles them.

@@ -13,7 +13,9 @@ export type MsgRef = { key: string; role: Role; text: string; at?: number };
 // One end of a tap-to-select selection: the message, the line within it, the column, and that
 // row's text when it was tapped (so the copy still finds it after scrolling).
 export type PickEnd = { key: string; dl: number; x: number; cells: string[] };
-export type Msg = { role: Role; text: string; parts?: string[]; at?: number; steps?: string[]; trail?: Trail };
+// A helper the agent started (a subagent): what it was asked to do, how it is doing, what it found.
+export type Helper = { desc: string; bg: boolean; status: "working" | "done" | "failed" | "stopped"; result: string };
+export type Msg = { role: Role; text: string; parts?: string[]; at?: number; steps?: string[]; trail?: Trail; helper?: Helper };
 // Claude's task list (TodoWrite, or TaskCreate/TaskUpdate in newer versions).
 export type Todo = { id: string; text: string; active?: string; status: string };
 export type State = { agent: string; msgs: Msg[]; working: boolean; since: number | null; steps: number; note: string; trail?: Trail; todos?: Todo[]; model?: string; effort?: string };
