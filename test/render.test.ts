@@ -67,6 +67,20 @@ describe("the agent's attachments", () => {
     expect(withoutPhotoPaths(text)).toBe(`The report: The code: ${d}/main.ts`);
     rmSync(d, { recursive: true, force: true });
   });
+
+  test("a Markdown link to a shown file keeps its words, an inline picture goes, and one file shows once", async () => {
+    const { agentFiles, withoutPhotoPaths } = await import("../src/render.ts");
+    const { mkdtempSync, writeFileSync } = await import("fs");
+    const { tmpdir } = await import("os");
+    const d = mkdtempSync(join(tmpdir(), "rexchat-md-"));
+    writeFileSync(join(d, "shot.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64"));
+    writeFileSync(join(d, "notes.md"), "x");
+    const text = `- File: [shot.png](file://${d}/shot.png)\n\n![Desktop](${d}/shot.png)\n\n- Notes: [notes.md](file://${d}/notes.md)\n- Site: [Example](https://example.com)`;
+    expect(withoutPhotoPaths(text)).toBe("- File: shot.png\n\n- Notes: notes.md\n- Site: [Example](https://example.com)");
+    writeFileSync(join(d, "r.pdf"), "x");
+    expect(agentFiles(`[r.pdf](file://${d}/r.pdf) and ${d}/r.pdf`).length).toBe(1);
+    rmSync(d, { recursive: true, force: true });
+  });
 });
 
 test("a helper's card: its state and task, then the start of its report", async () => {

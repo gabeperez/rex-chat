@@ -190,7 +190,8 @@ export const splitMemo = (text: string) => memoize(`s|${text}`, () => splitAttac
 export const widest = (lines: string[]) => memoize(`w|${lines.join("\u0000")}`, () => Math.max(1, ...lines.map(vis)));
 // Photos the agent names by path in a reply (a screenshot it took, images it made) show under it.
 export const agentPhotos = (text: string): Img[] => memoize(`ap|${text}`, () =>
-  [...new Set(text.match(PATH_RE) || [])].map((p) => p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME))
+  // The same file written two ways (with file:// and without, say) shows once.
+  [...new Set((text.match(PATH_RE) || []).map((p) => p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME)))]
     .filter((p) => (IMAGE_EXT.test(p) || VIDEO_EXT.test(p)) && existsSync(p)).map((p) => loadImg(p)).filter(Boolean) as Img[]);
 // Files the agent made or names that you'd want to open (documents, sheets, pages, audio, archives),
 // shown as chips under its reply. Source code it mentions stays text: it names those all the time.
@@ -200,11 +201,19 @@ export const DOC_EXT = /\.(pdf|html?|csv|tsv|xlsx?|docx?|pptx?|key|pages|numbers
 export const agentFiles = (text: string, ext: RegExp = DOC_EXT): { path: string; name: string; bytes: number }[] => memoize(`af|${ext.source}|${text}`, () =>
   [...new Set(text.match(PATH_RE) || [])].map((p) => ({ sent: p.startsWith("file://"), p: p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME).replace(/[.,;:)]+$/, "") }))
     .filter(({ sent, p }) => (sent ? !IMAGE_EXT.test(p) && !VIDEO_EXT.test(p) : ext.test(p)) && existsSync(p)).map(({ p }) => p)
+    .filter((p, i, all) => all.indexOf(p) === i)
     .flatMap((p) => { try { const st = statSync(p); return st.isFile() ? [{ path: p, name: p.split("/").pop() || p, bytes: st.size }] : []; } catch { return []; } }));
 // The reply's text without the paths of photos shown as thumbnails under it.
+const shownPath = (p: string) => {
+  const f = p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME);
+  return (IMAGE_EXT.test(f) || VIDEO_EXT.test(f) || DOC_EXT.test(f) || p.startsWith("file://")) && existsSync(f);
+};
 export const withoutPhotoPaths = (text: string): string => memoize(`np|${text}`, () =>
+  // A Markdown link to a file shown under the message keeps its words; an inline image goes, since
+  // the picture is right below. (Taking out only the path left "[name]()" behind.)
+  text.replace(/(!?)\[([^\]\n]*)\]\(<?([^)\s>]+)>?\)/g, (whole, bang, label, p) => (shownPath(p) ? (bang ? "\u0000" : label) : whole))
   // A removed path takes the sentence's period or comma with it, so no stray ". " is left behind.
-  text.replace(new RegExp(PATH_RE.source + "([.,;]?)", "g"), (whole, ...g) => {
+  .replace(new RegExp(PATH_RE.source + "([.,;]?)", "g"), (whole, ...g) => {
     const tail = String(g[0] ?? ""), p = whole.slice(0, whole.length - tail.length);
     const f = p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME);
     return (IMAGE_EXT.test(f) || VIDEO_EXT.test(f) || DOC_EXT.test(f) || p.startsWith("file://")) && existsSync(f) ? "\u0000" : whole;
