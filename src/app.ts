@@ -2,13 +2,13 @@
 // questions and modes read off its screen, and the main loop. rexchat.ts runs dump() or startView().
 import { existsSync, readFileSync, statSync, mkdirSync, watch } from "fs";
 import { join } from "path";
-import { slashMatches } from "./commands.ts";
+import { agentHas, slashMatches } from "./commands.ts";
 import { anchor, clickField, cur, editKey, fieldSel, insertText, lineMove, setAnchor, syncCur } from "./editor.ts";
 import { CLEAR_IMAGES, FOUND, SELECT, cellH, cellW, fillRect, freeIdlePics, picMissing, picSent, picUsed, pics, setCellSize, stackFront } from "./gfx.ts";
 import type { Img } from "./gfx.ts";
 import { FWD, KEY_END, SUBMIT, csiKey, csiName, keyName } from "./keys.ts";
-import { agentDraft, agyError, agyModel, codexError, dropPadding, modeLabel, parseArrowMenu, parsePrompt, parseRewind, plainText, readAgyFoot, readFoot, readSuggestion } from "./parsers.ts";
-import type { Foot, Prompt } from "./parsers.ts";
+import { agentDraft, agyError, agyModel, codexError, dropPadding, modeLabel, aboveInput, parseArrowMenu, parsePanel, parsePrompt, printedSince, parseRewind, plainText, readAgyFoot, readFoot, readSuggestion } from "./parsers.ts";
+import type { Foot, Panel, Prompt } from "./parsers.ts";
 import { draw, hits, lastPhotos, lineRow, plainOf, rowActs, rowDl, rowMsg, rowRef, screenCells, splitMemo, stackHits, threadRows } from "./render.ts";
 import { sourceSpan, wordAt } from "./pick.ts";
 import { foreground, kindOf, outOf, rexErr, rexRun, rexSeq } from "./rex.ts";
@@ -24,6 +24,11 @@ import { withNotes } from "./reactions.ts";
 
 export let source: ClaudeSource | CodexSource | AgySource | null = null;
 export let pending: { text: string; at: number }[] = [];
+// What a Codex or Antigravity command printed (/pwd, /ps, /mcp): those agents keep it on screen only,
+// so it's read from there and shown in the thread after the command. Claude writes it down itself.
+export let screenNotes: { cmd: string; text: string; at: number }[] = [];
+let capGen = 0;
+const capPlain = async () => dropPadding(plainText(await outOf([REX, "capture", "-b", target, "--trim"])));
 // A message sent while the agent works waits in its queue until the turn ends, so it stays here,
 // marked queued, until a message of yours with its text reaches the transcript. It's dropped if the
 // agent has sat idle for 15 s without it arriving, or after 10 minutes.
@@ -92,33 +97,39 @@ export function tasksPage(st: State): string {
   }
   return out.filter((l, i, a) => !(l === "" && a[i - 1] === "")).join("\n").trim();
 }
-export function send(text: string, submit = "enter") {
-  if (!text.trim() && !attached.length) return;
-  // Chat mode's own commands run at once, even while the agent works or a photo is attached (it
-  // stays attached). /chat here leaves chat mode, the way it toggles it in the terminal.
-  if (/^\/(code|terminal|exit-chat|chat|chat-mode)$/.test(text.trim())) return quit();
+// Chat mode's own commands; true when the text was one and has been handled.
+function chatCommand(text: string): boolean {
+  if (/^\/(code|terminal|exit-chat|chat|chat-mode)$/.test(text.trim())) { quit(); return true; }
   const th = text.trim().match(/^\/(light|dark|auto)$/);
-  if (th) { setTheme(th[1] as any); S.flash = `Appearance: ${th[1]}`; S.flashUntil = Date.now() + 2500; return; }
+  if (th) { setTheme(th[1] as any); S.flash = `Appearance: ${th[1]}`; S.flashUntil = Date.now() + 2500; return true; }
   const thk = text.trim().match(/^\/thinking(?:\s+(on|off))?$/);
-  if (thk) { setThinking(thk[1] ? thk[1] === "on" : !showThinking); return; }
+  if (thk) { setThinking(thk[1] ? thk[1] === "on" : !showThinking); return true; }
   const md = text.trim().match(/^\/mode(?:\s+(\S+))?$/);
-  if (md) { cycleMode((md[1] || "").toLowerCase()); return; }
-  if (text.trim() === "/welcome") { setWelcomed(!welcomed); return; }
+  if (md) { cycleMode((md[1] || "").toLowerCase()); return true; }
+  if (text.trim() === "/welcome") { setWelcomed(!welcomed); return true; }
   // The media pane belongs to the agent, so it stays when you leave chat mode. (/strip is its old name.)
-  if (/^\/(media|strip)$/.test(text.trim())) { if (!TEST) rexRun(["do", "chat_media", "-s", target, "-b", target]); S.flash = "Media toggled"; S.flashUntil = Date.now() + 2500; return; }
+  if (/^\/(media|strip)$/.test(text.trim())) { if (!TEST) rexRun(["do", "chat_media", "-s", target, "-b", target]); S.flash = "Media toggled"; S.flashUntil = Date.now() + 2500; return true; }
   const up = text.trim().match(/^\/update(?:\s+(on|off))?$/);
-  if (up) { if (up[1]) setAutoUpdate(up[1] === "on"); else checkUpdate(true); return; }
-  // Claude's /tasks opens in the terminal, which chat mode hides, so chat mode answers it: a page of
-  // the helpers and the task list. With only a task list, it shows or folds that list.
-  if (text.trim() === "/tasks") {
+  if (up) { if (up[1]) setAutoUpdate(up[1] === "on"); else checkUpdate(true); return true; }
+  // A page of the helpers and the task list. With only a task list, it shows or folds that list.
+  // (/tasks was its name, kept for agents that have no /tasks of their own.)
+  if (text.trim() === "/helpers" || text.trim() === "/tasks") {
     const page = tasksPage(state);
     if (page) void import("./preview.ts").then((p) => p.openPreview(page, "Tasks", []));
     else if (state.todos?.length) S.tasksOpen = !(S.tasksOpen ?? (process.stdout.columns || 80) >= 70);
     else { S.flash = "No tasks or helpers yet"; S.flashUntil = Date.now() + 2500; }
-    return;
+    return true;
   }
   const sty = text.trim().match(/^\/(plain|bluebubbles|imessage)$/); // /imessage: the old name, still accepted
-  if (sty) { setStyle(sty[1] === "plain" ? "plain" : "imessage"); S.flash = sty[1] === "plain" ? "Plain look" : "BlueBubbles look"; S.flashUntil = Date.now() + 2500; return; }
+  if (sty) { setStyle(sty[1] === "plain" ? "plain" : "imessage"); S.flash = sty[1] === "plain" ? "Plain look" : "BlueBubbles look"; S.flashUntil = Date.now() + 2500; return true; }
+  return false;
+}
+export function send(text: string, submit = "enter") {
+  if (!text.trim() && !attached.length) return;
+  // Chat mode's own commands run at once, even while the agent works or a photo is attached (it
+  // stays attached). /chat here leaves chat mode, the way it toggles it in the terminal.
+  // A command the agent has under the same name goes to the agent: chat mode never hides one.
+  if (!(/^\/\S/.test(text.trim()) && agentHas(text.trim().split(/\s/)[0])) && chatCommand(text)) return;
   if (!welcomed) setWelcomed(true);
   text = withNotes(text.trim());
   // Attachments go first as escaped paths, the way a terminal drop would type them.
@@ -131,9 +142,33 @@ export function send(text: string, submit = "enter") {
   // The message shows at once; typing it into the agent happens in the background.
   // Codex treats an Enter that lands right after pasted text as part of the paste; give it a beat.
   const item = { text: full.replace(/\x1b\[20[01]~/g, ""), at: Date.now() };
-  // /rewind only opens Claude's picker; it never becomes a message.
-  if (full.trim() !== "/rewind") pending.push(item);
-  rexSeq([["send-key", "-b", target, "ctrl+u"], ["send", "-b", target, "--", full], 350, ["send-key", "-b", target, submit]]).then((ok) => {
+  // An agent's own command isn't a message: what it prints comes back from the transcript, and a
+  // panel it opens shows as one. Panels are never written down, so a "Sending…" would never clear.
+  // (Chat mode's own commands never get this far.)
+  const agentCmd = /^\/[\w:.-]+(\s|$)/.test(full.trim()) && !paths.length;
+  if (!agentCmd) pending.push(item);
+  else { S.flash = `Sent ${short(full.trim(), 40)}`; S.flashUntil = Date.now() + 2000; }
+  const steps: any[] = [["send-key", "-b", target, "ctrl+u"], ["send", "-b", target, "--", full], 350, ["send-key", "-b", target, submit]];
+  if (agentCmd && state.agent !== "Claude" && !TEST) {
+    const cmd = full.trim(), gen = ++capGen;
+    void (async () => {
+      const before = aboveInput(await capPlain());
+      if (!(await rexSeq(steps))) { S.flash = "Couldn't send to the agent pane"; S.flashUntil = Date.now() + 4000; S.lastFrame = ""; draw(); return; }
+      // Some take a moment (/mcp loads its list first): wait until the screen stops changing.
+      let out = "", last = "";
+      for (let t = 0; t < 8000; t += 700) {
+        await Bun.sleep(700);
+        if (gen !== capGen) return; // a newer command took over the screen
+        out = printedSince(before, aboveInput(await capPlain()), cmd);
+        if (out && out === last && !/…$|\.\.\.$/.test(out)) break;
+        last = out;
+      }
+      if (out && !prompt && !panel) { screenNotes = [...screenNotes, { cmd, text: out, at: Date.now() }].slice(-20); S.lastFrame = ""; draw(); }
+    })();
+    S.scroll = 0;
+    return;
+  }
+  rexSeq(steps).then((ok) => {
     if (ok) return;
     pending = pending.filter((x) => x !== item);
     if (!S.input) S.input = text;
@@ -302,7 +337,16 @@ export function startView() {
       if (/^\/\S*$/.test(S.input)) { S.input = ""; return true; }
       return false;
     };
-    if (s === "\x1b" || s === "\x1b\x1b") { if (escape()) { draw(); return; } return quit(); }
+    // While an agent panel is open, keys go to it (Esc closes it there instead of leaving chat mode).
+    // Mouse taps, focus and terminal replies still come here.
+    if (panelOpen() && !searchMode && !/^\x1b(\[<|\[I|\[O|_G|\]|\[6;|\[200~)/.test(s)) {
+      const keys: Record<string, string> = { "\x1b": "escape", "\x1b\x1b": "escape", "\r": "enter", "\t": "tab", "\x1b[Z": "shift+tab", "\x1b[A": "up", "\x1b[B": "down", "\x1b[C": "right", "\x1b[D": "left", "\x7f": "backspace", "\b": "backspace", " ": "space", "\x1b[5~": "pageup", "\x1b[6~": "pagedown", "\x03": "ctrl+c" };
+      if (keys[s]) panelKey(keys[s]);
+      else if (/^[^\x00-\x1f\x7f]+$/.test(s)) panelKey(s);
+      draw(); return;
+    }
+    // Esc on an agent's question cancels it there, as in the terminal.
+    if (s === "\x1b" || s === "\x1b\x1b") { if (escape()) { draw(); return; } if (prompt) { panelKey("escape"); draw(); return; } return quit(); }
     while (s.length) {
       const fk = s.match(/^([\uE000\uE002])([^\uE001]*)\uE001/);
       if (fk) {
@@ -365,7 +409,7 @@ export function startView() {
       const ch = [...s][0]; s = s.slice(ch.length);
       // A lone Esc leaves; an escape sequence we don't know is dropped rather than read as Esc.
       if (ch === "\x1b" && /^[^\[O\x1b]/.test(s)) { const c2 = [...s][0]; s = s.slice(c2.length); const n = keyName(2, c2 === "\x7f" || c2 === "\b" ? "backspace" : c2 < " " ? String.fromCharCode(c2.charCodeAt(0) + 96) : c2.toLowerCase()); if (!editKey(n)) forwardKey(n); continue; }
-      if (ch === "\x1b") { if (s.length) { s = s.replace(/^[[O]?[^A-Za-z~]*[A-Za-z~]?/, ""); continue; } if (escape()) continue; return quit(); }
+      if (ch === "\x1b") { if (s.length) { s = s.replace(/^[[O]?[^A-Za-z~]*[A-Za-z~]?/, ""); continue; } if (escape()) continue; if (prompt) { panelKey("escape"); continue; } return quit(); }
       if (preview) { if (ch === "\r" || ch === "q" || ch === " ") preview = null; continue; }
       if (ch === "\x0f") { if (lastPhotos.length) preview = { imgs: lastPhotos, idx: 0 }; continue; }
       if (ch === "\x06") { searchMode = !searchMode; search.q = ""; search.idx = 0; continue; }
@@ -425,6 +469,16 @@ export function swipePage(fwd: boolean, vertical: boolean) {
   preview.idx = (preview.idx + (fwd ? 1 : n - 1)) % n;
 }
 export let prompt: Prompt | null = null, promptHold = 0, capBusy = false, lastCap = 0;
+// A panel an agent command opened that isn't a question (settings, status, lists): chat mode mirrors
+// it and passes keys through, so no command leaves you stuck behind the hidden terminal.
+export let panel: Panel | null = null;
+export const panelOpen = () => !!panel && !prompt && !preview;
+// Keys for the panel: named keys go as keys; letters, digits and punctuation are typed.
+export function panelKey(k: string) {
+  if (!target || TEST) return;
+  const named = /^(up|down|left|right|enter|escape|tab|shift\+tab|backspace|space|pageup|pagedown|home|end|ctrl\+[a-z])$/.test(k);
+  rexSeq([named ? ["send-key", "-b", target, k] : ["send", "-b", target, k]]).then(() => setTimeout(() => { lastCap = 0; pollPrompt(); }, 150));
+}
 export let foot: Foot = { mode: "", extras: [], ctx: "", compacting: false };
 // Shift+Tab, as in Claude Code: the next mode. "/mode plan" presses it until that mode is on.
 export let cycling = false;
@@ -449,7 +503,7 @@ export async function cycleMode(want = "") {
 export let suggestion = "";
 export let agentError = "";
 export function pollPrompt() {
-  if (capBusy || Date.now() - lastCap < (busy() ? 900 : 2500) || !target) return;
+  if (capBusy || Date.now() - lastCap < (busy() || panel ? 900 : 2500) || !target) return;
   capBusy = true; lastCap = Date.now();
   const pr = Bun.spawn([REX, "capture", "-b", target, "--format", "vt", "--trim"], { stdout: "pipe", stderr: "ignore" });
   new Response(pr.stdout).text().then((raw) => {
@@ -474,6 +528,8 @@ export function pollPrompt() {
       if (np && !prompt) notify(`${state.agent} needs you`, np.question[0] || np.options.map((o) => o.label).join(" / "));
       prompt = np; S.lastFrame = ""; draw();
     }
+    const pn = np ? null : parsePanel(t);
+    if (JSON.stringify(pn) !== JSON.stringify(panel)) { panel = pn; S.lastFrame = ""; draw(); }
   }).catch(() => {}).finally(() => { capBusy = false; });
 }
 // Move the agent's highlighted option to the chosen one with arrow keys, then press Enter:

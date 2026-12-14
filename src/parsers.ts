@@ -127,6 +127,82 @@ export function parseArrowMenu(screen: string): Prompt | null {
   }
   return { question, options: opts.map((o, k) => ({ n: k + 1, label: o.label, desc: "" })), cur: opts.findIndex((o) => o.marked) };
 }
+// A panel an agent command opened (settings, status, a list, a scrolling report) that isn't a
+// question chat mode can show as options. Every agent's normal screen ends with its input line, at
+// the left edge right under a rule ("❯" Claude, "›" Codex, ">" Antigravity); when that's gone, what
+// shows instead is a panel. Its key hint ("esc to close", "↑/↓ to navigate"...) goes under it.
+export type Panel = { lines: string[]; hint: string };
+const RULE = /^\s*[─━═▔▁]{20,}\s*$/;
+export const PANEL_HINT = /\b(esc|escape)\b[^·]*\b(close|cancel|exit|back|dismiss|done|clear|skip)\b|[←→↑↓]\s*(\/\s*[←→↑↓]\s*)?(to\b|navigate|switch)|\benter\b[^·]*\b(select|confirm|save|view|open|choose|toggle|continue)\b|\bspace\b[^·]*\b(select|toggle)\b/i;
+export function hasInput(lines: string[]): boolean {
+  for (let i = lines.length - 1; i >= 1 && i >= lines.length - 16; i--) if (/^[❯›>](\s|$)/.test(lines[i]) && RULE.test(lines[i - 1])) return true;
+  return false;
+}
+// The lines above the agent's input box: its conversation as the terminal shows it.
+export function aboveInput(screen: string): string[] {
+  const lines = screen.split("\n").map((l) => l.replace(/\s+$/, ""));
+  for (let i = lines.length - 1; i >= 1 && i >= lines.length - 16; i--) if (/^[❯›>](\s|$)/.test(lines[i]) && RULE.test(lines[i - 1])) return lines.slice(0, i - 1);
+  return [];
+}
+// What a command printed: the lines above the input that weren't there before it ran, without the
+// command's own echo. The tail of the old screen is found in the new one; everything after it is new.
+export function printedSince(before: string[], after: string[], cmd: string): string {
+  const b = before.filter((l) => l.trim()), a = after.filter((l) => l.trim());
+  // The longest stretch of the old screen's end that shows in the new one marks where the new lines
+  // start. A long stretch matters: run a command twice and its two outputs look the same, but the
+  // lines before each differ. Older lines scroll off the top, so the stretch can sit anywhere.
+  let from = -1;
+  for (let k = Math.min(40, b.length); k >= 1 && from < 0; k--) {
+    const tail = b.slice(-k).join("\n");
+    // The first place it shows: the same lines further down are what the command printed.
+    for (let i = 0; i + k <= a.length; i++) if (a.slice(i, i + k).join("\n") === tail) { from = i + k; break; }
+  }
+  // Nothing of the old screen is left: the output filled it (agents like Codex keep no scrollback in
+  // the pane), so all of it is new, unless the screen didn't change at all.
+  if (from < 0) from = a.join("\n") === b.join("\n") ? a.length : 0;
+  // Start after the command's own echo when it shows.
+  const echo = new RegExp(`^[›>❯]?\\s*${cmd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`);
+  for (let i = a.length - 1; i >= from; i--) if (echo.test(a[i])) { from = i + 1; break; }
+  return a.slice(from).join("\n").trim();
+}
+export function parsePanel(screen: string): Panel | null {
+  const lines = screen.split("\n").map((l) => l.replace(/\s+$/, ""));
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  if (!lines.length) return null;
+  if (hasInput(lines)) {
+    // Antigravity opens its panels under the input box instead: rows with a key hint below the
+    // box's closing rule, above its status line.
+    let input = -1, close = -1;
+    for (let k = lines.length - 1; k >= 1 && k >= lines.length - 16; k--) if (/^[❯›>](\s|$)/.test(lines[k]) && RULE.test(lines[k - 1])) { input = k; break; }
+    for (let k = input + 1; k < lines.length; k++) if (RULE.test(lines[k])) { close = k; break; }
+    if (close < 0) return null;
+    const below = lines.slice(close + 1);
+    const h = below.findIndex((l) => PANEL_HINT.test(l) && !/tab Complete/i.test(l));
+    if (h < 0) return null;
+    const body = below.slice(0, h).filter((l, i, a) => l.trim() || (i > 0 && i < a.length - 1));
+    while (body.length && !body[0].trim()) body.shift();
+    return body.length ? { lines: body.map((l) => l.replace(/^\s{0,2}/, "")), hint: below[h].trim() } : null;
+  }
+  // The agent quit and its shell is back: that's not a panel.
+  if (/[%$#]$/.test(lines[lines.length - 1])) return null;
+  let hint = -1;
+  for (let i = lines.length - 1, seen = 0; i >= 0 && seen < 4; i--) {
+    if (!lines[i].trim()) continue;
+    seen++;
+    if (PANEL_HINT.test(lines[i]) && !/tab Complete/i.test(lines[i])) { hint = i; break; }
+  }
+  const end = hint >= 0 ? hint : lines.length;
+  // The panel starts after the last rule above it, at most 30 rows up.
+  let top = Math.max(0, end - 30);
+  for (let i = end - 1; i >= top; i--) if (RULE.test(lines[i])) { top = i + 1; break; }
+  const body = lines.slice(top, end);
+  while (body.length && !body[0].trim()) body.shift();
+  while (body.length && !body[body.length - 1].trim()) body.pop();
+  if (!body.length) return null;
+  // Trim the indent all rows share, so the panel sits flush in the card.
+  const ind = Math.min(...body.filter((l) => l.trim()).map((l) => l.match(/^\s*/)![0].length));
+  return { lines: body.map((l) => l.slice(Math.min(ind, l.match(/^\s*/)![0].length))), hint: hint >= 0 ? lines[hint].trim() : "" };
+}
 // Claude's rewind picker (double Esc or /rewind): your earlier messages, unnumbered, with what each
 // would undo on the line under it. Entries are told from those lines by matching your messages.
 export function parseRewind(screen: string): Prompt | null {

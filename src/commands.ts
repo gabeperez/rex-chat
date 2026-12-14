@@ -15,12 +15,20 @@ export const CLAUDE_CMDS: [string, string][] = [
   ["/review", "review a pull request"], ["/init", "write a CLAUDE.md for this project"], ["/memory", "edit memory files"], ["/mcp", "manage MCP servers"],
   ["/agents", "manage subagents"], ["/permissions", "view tool permissions"], ["/status", "show account and model status"], ["/usage", "show plan usage"],
   ["/todos", "show the to-do list"], ["/export", "export the conversation"], ["/help", "list commands"],
+  ["/tasks", "background tasks and helpers"], ["/config", "open settings"], ["/hooks", "manage hooks"], ["/plugin", "manage plugins"],
+  ["/add-dir", "add a working directory"], ["/doctor", "check the installation"], ["/theme", "change the colour theme"], ["/ide", "connect to an editor"],
 ];
 export const CODEX_CMDS: [string, string][] = [
-  ["/model", "pick the model"], ["/approvals", "change approval mode"], ["/new", "start a new conversation"], ["/compact", "summarize the conversation"],
-  ["/diff", "show the git diff"], ["/review", "review changes"], ["/status", "show session status"], ["/init", "write an AGENTS.md"], ["/mention", "mention a file"],
+  ["/model", "pick the model and effort"], ["/permissions", "choose what Codex may do"], ["/approve", "review auto-review denials"], ["/status", "session settings and usage"],
+  ["/new", "start a new conversation"], ["/resume", "resume an earlier conversation"], ["/fork", "branch the conversation"], ["/rename", "rename the conversation"],
+  ["/compact", "summarize the conversation"], ["/review", "review changes"], ["/diff", "show the git diff"], ["/init", "write an AGENTS.md"],
+  ["/mention", "mention a file"], ["/plan", "plan before acting"], ["/config", "open settings"], ["/hooks", "manage hooks"], ["/mcp", "list MCP servers"],
+  ["/plugins", "manage plugins"], ["/skills", "list skills"], ["/memories", "manage memories"], ["/presets", "saved prompts and commands"],
+  ["/usage", "view usage"], ["/theme", "change the theme"], ["/keymap", "remap shortcuts"], ["/statusline", "set the status line"], ["/title", "set the title"],
+  ["/experimental", "experimental features"], ["/ps", "background terminals"], ["/pwd", "show the working directory"], ["/cd", "change directory"],
+  ["/vim", "toggle Vim mode"], ["/ide", "include context from your editor"], ["/feedback", "send feedback"], ["/logout", "sign out"], ["/exit", "quit Codex"],
 ];
-export const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/bluebubbles", "chat mode: message bubbles"], ["/thinking", "chat mode: show or hide thinking and steps (Ctrl+T)"], ["/mode", "switch the agent's mode (Shift+Tab); /mode plan picks one"], ["/tasks", "chat mode: the helpers and the task list"], ["/welcome", "chat mode: show or hide the quick tips"], ["/media", "show or hide the photos, videos, files and links (Ctrl+A then M)"], ["/update", "chat mode: install the newest version; /update off stops automatic updates"], ["/code", "leave chat mode"]];
+export const CHAT_CMDS: [string, string][] = [["/light", "chat mode: light look"], ["/dark", "chat mode: dark look"], ["/auto", "chat mode: match the terminal"], ["/plain", "chat mode: names, times and text"], ["/bluebubbles", "chat mode: message bubbles"], ["/thinking", "chat mode: show or hide thinking and steps (Ctrl+T)"], ["/mode", "switch the agent's mode (Shift+Tab); /mode plan picks one"], ["/helpers", "chat mode: the helpers and the task list"], ["/welcome", "chat mode: show or hide the quick tips"], ["/media", "show or hide the photos, videos, files and links (Ctrl+A then M)"], ["/update", "chat mode: install the newest version; /update off stops automatic updates"], ["/code", "leave chat mode"]];
 export function frontDesc(file: string): string {
   try {
     const lines = readFileSync(file, "utf8").split("\n");
@@ -43,6 +51,10 @@ export const AGY_CMDS: [string, string][] = [
   ["/resume", "resume an earlier conversation"], ["/rewind", "rewind the conversation"], ["/schedule", "run an instruction on a schedule"],
   ["/skills", "list skills"], ["/tasks", "view background tasks"], ["/usage", "view model quota"],
 ];
+const OURS = new Set(["/chat", "/media"]);
+let agentNames = new Set<string>();
+// True when the agent has a command by this name (built in, or a custom command or skill of yours).
+export function agentHas(name: string): boolean { commands ??= loadCommands(); return agentNames.has(name) && !OURS.has(name); }
 export function loadCommands(): Cmd[] {
   const out = new Map<string, string>();
   const kind = state.agent;
@@ -55,7 +67,10 @@ export function loadCommands(): Cmd[] {
     try { for (const f of readdirSync(join(d, kind === "Codex" ? "prompts" : "commands"))) if (f.endsWith(".md")) out.set("/" + f.slice(0, -3), frontDesc(join(d, kind === "Codex" ? "prompts" : "commands", f))); } catch {}
     if (kind === "Claude") try { for (const f of readdirSync(join(d, "skills"))) if (existsSync(join(d, "skills", f, "SKILL.md"))) out.set("/" + f, frontDesc(join(d, "skills", f, "SKILL.md"))); } catch {}
   }
-  for (const [n, d] of CHAT_CMDS) out.set(n, d);
+  // The agent's own command (or one of yours) wins a clash: chat mode never hides one. /chat and
+  // /media are chat mode's, installed into each agent by the hooks setup.
+  agentNames = new Set(out.keys());
+  for (const [n, d] of CHAT_CMDS) if (!out.has(n) || OURS.has(n)) out.set(n, d);
   return [...out].map(([name, desc]) => ({ name, desc }));
 }
 export function slashMatches(): Cmd[] {

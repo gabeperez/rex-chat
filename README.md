@@ -35,7 +35,7 @@ Questions and permission prompts show as cards. Tap an option or press its numbe
    ```
 3. In Rex, open a pane running Claude Code, Codex or Antigravity (`claude`, `codex` or `agy`).
 4. Press **Ctrl+A then C**, or type `/chat`. The pane turns into a chat.
-5. Type a message and press Enter. Press **Esc** to get the terminal back.
+5. Type a message and press Enter. Press **Esc** to get the terminal back (when the agent is asking something or has a panel open, Esc goes to the agent first).
 
 The first time you open chat mode, a card at the bottom lists the basics. It goes away after your first message; type `/welcome` to see it again.
 
@@ -157,11 +157,13 @@ The images are drawn with [@napi-rs/canvas](https://github.com/Brooooooklyn/canv
 
 ### Everything the terminal pane could do
 
-- **Questions and permission prompts.** When the agent asks you something, the options show as a card in the chat. Tap one, or press its number. Chat mode reads the menu off the hidden agent pane and moves the agent's own selection for you.
+- **Questions and permission prompts.** When the agent asks you something, the options show as a card in the chat. Tap one, or press its number; Esc cancels it, as in the terminal. Chat mode reads the menu off the hidden agent pane and moves the agent's own selection for you.
+- **Panels the agent's commands open.** Settings, status, model and permission pickers, task lists, scrolling reports: anything an agent command shows in place of its input, chat mode mirrors as a card, and your keys go to the agent while it's open. Arrow keys, Tab, Enter, letters and Esc work as in the terminal, and buttons under the card do the same on a phone. Esc closes the panel, not chat mode.
+- **What a command prints.** Output from a command like `/context`, `/cost`, `/pwd` or `/mcp` shows in the thread after the command. Claude writes it to its transcript; for Codex and Antigravity it's read off the screen.
 - **Errors.** When a turn fails with an error the agent shows only on its own screen, such as a used-up quota, the error shows in the chat status and the turn ends there, with its steps still listed.
 - **Stopping.** While the agent works, the button in the field turns into a stop button, and Ctrl+C does the same. The message you stopped comes back into the field so you can edit and resend it.
 - **What the agent did.** Under each reply, a line like "Edited 2 files · ran 4 commands". Click it to list each step.
-- **Slash commands.** Type `/` for a menu of the agent's commands, your own commands and skills, and chat mode's own (`/light`, `/dark`, `/auto`, `/code`). Arrow keys pick, Tab completes, Enter sends.
+- **Slash commands.** Type `/` for a menu of the agent's commands, your own commands and skills, and chat mode's own (`/light`, `/dark`, `/auto`, `/code`). Arrow keys pick, Tab completes, Enter sends. Every agent command works from chat mode. When one of chat mode's names is also the agent's, or one of your commands or skills, the agent's wins; only `/chat` and `/media` are always chat mode's.
 - **Search.** Ctrl+F searches the whole conversation; Enter jumps to older matches, Esc closes it.
 - **Copying.** Drag over text to copy it: the copy comes from the message itself, so it has no line breaks where the screen wrapped. Double-click a bubble to copy the whole message. Code blocks show as one-line cards and tables end with one; click it to copy the contents. Links open on the device you're using.
 - **Photos, videos and files the agent sends.** A photo or video it names by path shows under its reply (a video as its first frame with a play button), and a document, spreadsheet, web page, audio file or archive shows as a chip with its name and size. Tap any of them to open it on the device you're using. Paths to source code stay as text.
@@ -177,7 +179,7 @@ The images are drawn with [@napi-rs/canvas](https://github.com/Brooooooklyn/canv
 - **Modes.** The row under the field shows the agent's mode (Claude's bypass, auto, manual, accept edits or plan; Antigravity's accept-edits, auto and the rest), the model and effort, and anything running in the background (shells, agents). Shift+Tab, a tap on the mode, or `/mode` switches to the next mode, as in the terminal; `/mode plan` keeps switching until plan mode is on.
 - **Helpers.** When Claude sends off a helper (a subagent), a card marks the spot in the thread: what it was asked to do and whether it's working, finished, failed or stopped, kept up to date as it runs, background helpers included. Once it's done, the start of its report shows under the card; tap the card to read the whole report as a page. Files and links in a report show in the media pane too.
 - **Task list.** When Claude keeps a task list, it shows above the field: the done count and the current task, or every task. Tap its first row to fold or open it. It's folded on phones to start with.
-- **`/tasks`.** Claude's own `/tasks` opens in the terminal, which chat mode hides, so chat mode answers it: a page of the helpers, newest first, each with its state and whole report, then the task list. With no helpers yet, it folds or opens the task list.
+- **`/helpers`.** A page of the helpers, newest first, each with its state and whole report, then the task list. With no helpers yet, it folds or opens the task list. (`/tasks` goes to the agent's own task panel.)
 - **Context.** When the conversation is running out of room, the status shows how much is left. While Claude compacts, the status says so, and a "Conversation compacted" line marks the spot in the thread afterwards.
 - **Rewind.** `/rewind` opens Claude's rewind list in the chat: tap the message to go back to, then pick what to restore. The thread drops that message and everything after it, and the message comes back into the field to edit and resend. Messages you sent while Claude was working, and messages from before an earlier rewind, are handled the way Claude handles them.
 - **Edits.** Steps show the size of each change, such as "Edited rexchat.ts (+12 −3)", as Claude Code does.

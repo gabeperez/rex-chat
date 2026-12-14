@@ -1,7 +1,7 @@
 // Drawing a frame: the thread in the plain or BlueBubbles look (with pictures behind the text), the
 // text-only renderer, and the full-screen photo viewer.
 import { existsSync, statSync } from "fs";
-import { agentError, agentTitle, attached, choosePrompt, copyPick, copyText, openFile, cycleMode, foot, pending, preview, prompt, prunePending, search, searchMode, selectionOverlay, send, spin, state, stopAgent, suggestion, tick } from "./app.ts";
+import { agentError, agentTitle, attached, choosePrompt, panel, panelKey, panelOpen, copyPick, copyText, openFile, cycleMode, foot, pending, preview, prompt, prunePending, screenNotes, search, searchMode, selectionOverlay, send, spin, state, stopAgent, suggestion, tick } from "./app.ts";
 import { slashMatches } from "./commands.ts";
 import { inputView } from "./editor.ts";
 import { CLEAR_IMAGES, FOUND, SELECT, badgePic, bubblePic, cellH, cellW, composePic, fillRect, fit, graphics, linkIcons, loadImg, pidCount, pillPic, place, placedLast, placedNow, putPic, stackFront, stackPic, swatch, transmit, trayPic, typingPic } from "./gfx.ts";
@@ -121,6 +121,16 @@ export function toCells(s: string): string[] {
 }
 // What each screen row holds now, so a frame only rewrites the rows that changed.
 export let painted: string[] = [], paintedTitle = "", lastImg = "";
+// The agent's "waiting for you" note says to answer in the terminal; with its panel mirrored here, it isn't needed.
+const noteNow = () => (panelOpen() ? "" : state.note);
+// A command's printed output read off the screen goes in at its time: your command, then what it printed.
+function addScreenNotes(items: { role: Role; text: string; at?: number }[]) {
+  for (const n of screenNotes) {
+    let i = items.findIndex((m) => (m.at ?? 0) > n.at);
+    if (i < 0) i = items.length;
+    items.splice(i, 0, { role: "user", text: n.cmd, at: n.at }, { role: "agent", text: n.text.includes("\n") ? "```\n" + n.text + "\n```" : n.text, at: n.at });
+  }
+}
 export function paintFrame(rows: string[], margin: number, title: string, H: number) {
   const pad = " ".repeat(margin);
   screenCells = rows.map((r) => toCells(pad + r));
@@ -253,6 +263,7 @@ export function drawThreadGfx(W: number, H: number): string {
   // Claude logs a stop as a message from you; it isn't one, so it stays out of the thread.
   const items: Item[] = msgs.filter((m) => !(m.role === "user" && /^\[Request interrupted by user/.test(m.text.trim()))).map((m) => ({ role: m.role, text: m.text, at: m.at, steps: m.steps, trail: m.trail, helper: m.helper }));
   for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
+  addScreenNotes(items);
   // With thinking shown, the turn in progress appears as it happens.
   // A turn that ended without a reply (stopped, or failed like a used-up quota) still shows its steps.
   const unanswered = !state.working && state.msgs[state.msgs.length - 1]?.role === "user";
@@ -485,6 +496,23 @@ export function drawThreadGfx(W: number, H: number): string {
     });
     if (plain) body.push(""); else close();
     body.push("  " + fg(T.sub) + `Tap an option or press its number` + C.reset, "");
+  } else if (panelOpen() && panel) {
+    // The agent's panel as it shows in the terminal, then keys to steer it: on a phone there's no
+    // keyboard for arrows or Esc.
+    const lines = panel.lines.map((l) => fg(T.text) + clip(l, maxText) + C.reset);
+    if (body.length && body[body.length - 1] !== "") body.push("");
+    if (plain) body.push(label(state.agent, T.orange, undefined, "panel"));
+    close();
+    if (plain) pushPlain(lines, "left"); else pushBubble(lines, "left", T.gray, T.text, true);
+    if (plain) body.push(""); else close();
+    const keys: [string, string][] = [["↑", "up"], ["↓", "down"], ["←", "left"], ["→", "right"], ["Tab", "tab"], ["Enter", "enter"], ["Esc", "escape"]];
+    let row = "  ", at = 2;
+    for (const [lab, k] of keys) {
+      const w = vis(lab) + 2;
+      lineActs.push({ line: body.length, c0: at, c1: at + w, fn: () => panelKey(k) });
+      row += fg(T.blue) + " " + lab + " " + C.reset + "  "; at += w + 2;
+    }
+    body.push(row, "  " + fg(T.sub) + clip(`${panel.hint ? panel.hint + " · " : ""}keys go to ${state.agent}`, maxText) + C.reset, "");
   } else if (state.working && !plain) {
     layers.push({ line: body.length, rows: 3, col: 0, cols: 9, pc: typingPic(tick % 3) });
     const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
@@ -495,19 +523,19 @@ export function drawThreadGfx(W: number, H: number): string {
   }
 
   // Navigation bar: avatar (picture), name and status (text), back chevron.
-  const errShown = !prompt && !state.note && !state.working && !!agentError;
-  const status = prompt ? "needs you" : state.note || (state.working ? "typing…" : errShown ? short(agentError, Math.max(20, inner - 20)) : "");
+  const errShown = !prompt && !noteNow() && !state.working && !!agentError;
+  const status = prompt || panelOpen() ? "needs you" : noteNow() || (state.working ? "typing…" : errShown ? short(agentError, Math.max(20, inner - 20)) : "");
   const nameTxt = `${state.agent} ›`;
   if (PROF) require("fs").appendFileSync(PROF, `  items ${(performance.now() - T0).toFixed(1)}ms n=${items.length}\n`);
   const nav = [
     fg(T.blue) + " ‹" + C.reset,
     "",
-    center(fg(T.text) + nameTxt + C.reset + (status ? fg(errShown ? T.red : state.note ? T.orange : T.sub) + "  " + status + C.reset : ""), inner + (status ? vis(status) + 2 : 0) - (status ? vis(status) + 2 : 0)),
+    center(fg(T.text) + nameTxt + C.reset + (status ? fg(errShown ? T.red : noteNow() ? T.orange : T.sub) + "  " + status + C.reset : ""), inner + (status ? vis(status) + 2 : 0) - (status ? vis(status) + 2 : 0)),
   ];
   if (S.flash && Date.now() < S.flashUntil) nav[2] = fg(T.red) + center(S.flash, inner) + C.reset;
   {
     // One header row: name and status on the left, keys on the right.
-    const left = `${C.bold}${state.agent}${C.reset}${fg(T.sub)} · chat${C.reset}` + (prompt || state.note ? `  ${fg(T.orange)}${prompt ? "needs you" : state.note}${C.reset}` : "");
+    const left = `${C.bold}${state.agent}${C.reset}${fg(T.sub)} · chat${C.reset}` + (prompt || noteNow() ? `  ${fg(T.orange)}${prompt ? "needs you" : noteNow()}${C.reset}` : "");
     const keys = "";
     nav.length = 0;
     // On a phone, Rex's own title bar already names the agent; the thread gets the row.
@@ -612,7 +640,7 @@ export function drawThreadGfx(W: number, H: number): string {
     chipRows.push(" ".repeat(ind) + (k === S.menuSel ? `\x1b[${T === DARK ? "48;2;44;44;46" : "48;2;229;229;234"}m` : "") + fg(T.text) + " " + row + " " + C.reset);
   });
   const ph = plain ? "Message" : "rexMessage";
-  const hintIdle = plain ? ph : W < 60 ? ph : state.working ? `${ph}  ·  Ctrl+C stops  ·  Ctrl+F search` : `${ph}  ·  / commands  ·  Ctrl+F search  ·  Esc terminal`;
+  const hintIdle = plain ? ph : W < 60 ? ph : panelOpen() ? `${ph}  ·  Esc closes the panel` : prompt ? `${ph}  ·  Esc cancels` : state.working ? `${ph}  ·  Ctrl+C stops  ·  Ctrl+F search` : `${ph}  ·  / commands  ·  Ctrl+F search  ·  Esc terminal`;
   shown.forEach((l, i) => {
     const content = searchMode
       ? fg(T.text) + "Search: " + search.q + C.reset + fg(T.sub) + (search.q ? `   ${search.count ? `${(search.idx % search.count) + 1} of ${search.count}` : "no matches"}  ·  Enter older  ·  Esc done` : "   type to find in this chat  ·  Esc done") + C.reset
@@ -632,10 +660,10 @@ export function drawThreadGfx(W: number, H: number): string {
       // Phones get the short form; the latest step only fits on a wider screen.
       const note = W < 70 ? "" : lastStep || (live ? (live.text.split("\n").find((l) => l.trim()) || "") : "");
       st = fg(T.blue) + `${spin[tick % spin.length]} Working${el ? " · " + el : ""}${state.steps ? ` · ${state.steps} step${state.steps === 1 ? "" : "s"}` : ""}` + C.reset + (note ? "  " + fg(T.sub) + note + C.reset : "");
-    } else st = prompt ? fg(T.orange) + "● Waiting for your answer" + C.reset : agentError ? fg(T.red) + "● " + clip(`${state.agent}: ${agentError}`, inner - 4) + C.reset : fg(T.sub) + "● Ready" + C.reset;
+    } else st = prompt ? fg(T.orange) + "● Waiting for your answer" + C.reset : panelOpen() ? fg(T.orange) + `● ${state.agent} panel open · keys go to it` + C.reset : agentError ? fg(T.red) + "● " + clip(`${state.agent}: ${agentError}`, inner - 4) + C.reset : fg(T.sub) + "● Ready" + C.reset;
     if (foot.compacting) st = fg(T.orange) + "● Compacting the conversation…" + C.reset;
     if (foot.ctx) st += "  " + fg(T.orange) + `${foot.ctx} context left` + C.reset;
-    if (W < 70 && (prompt || state.note)) st += "  " + fg(T.orange) + (prompt ? "needs you" : state.note) + C.reset;
+    if (W < 70 && (prompt || noteNow())) st += "  " + fg(T.orange) + (prompt ? "needs you" : noteNow()) + C.reset;
     if (S.flash && Date.now() < S.flashUntil) st += "  " + fg(T.orange) + S.flash + C.reset;
     // A tappable stop at the right end while the agent works (phones have no Ctrl+C).
     const stopLab = state.working ? "■ Stop" : "";
@@ -643,7 +671,7 @@ export function drawThreadGfx(W: number, H: number): string {
     if (stopLab) st += " ".repeat(Math.max(2, inner - vis(st) - stopLab.length)) + fg(T.red) + stopLab + C.reset;
     // Laid out like Claude Code's own: status, the input between two lines, then key hints.
     const rule = fg(T.hair) + "─".repeat(inner) + C.reset;
-    const keys = state.working ? (W < 60 ? "Ctrl+C stops · Esc terminal" : "Ctrl+C stops · / commands · Esc terminal") : W < 60 ? "/ commands · Esc terminal" : W < 90 ? "/ commands · Ctrl+F search · Esc terminal" : `/ commands · Ctrl+T ${showThinking ? "hide" : "show"} thinking · Ctrl+F search · Esc terminal`;
+    const keys = panelOpen() ? "Esc closes the panel" : prompt ? "Esc cancels" : state.working ? (W < 60 ? "Ctrl+C stops · Esc terminal" : "Ctrl+C stops · / commands · Esc terminal") : W < 60 ? "/ commands · Esc terminal" : W < 90 ? "/ commands · Ctrl+F search · Esc terminal" : `/ commands · Ctrl+T ${showThinking ? "hide" : "show"} thinking · Ctrl+F search · Esc terminal`;
     bar.unshift("", st, rule);
     // Mode, model and background work on the left (tap the mode to switch), key hints on the right.
     const inf = infoText();
@@ -659,7 +687,7 @@ export function drawThreadGfx(W: number, H: number): string {
   const top = nav.length;
   // iMessage has no status line: anything you need to see gets a row above the field while it lasts.
   if (!plain) {
-    const n = S.flash && Date.now() < S.flashUntil ? fg(T.orange) + S.flash : prompt ? fg(T.orange) + "● Waiting for your answer" : foot.compacting ? fg(T.orange) + "● Compacting the conversation…" : state.note ? fg(T.orange) + "● " + state.note : errShown ? fg(T.red) + `● ${state.agent}: ${agentError}` : foot.ctx ? fg(T.orange) + `● ${foot.ctx} context left` : "";
+    const n = S.flash && Date.now() < S.flashUntil ? fg(T.orange) + S.flash : prompt ? fg(T.orange) + "● Waiting for your answer" : panelOpen() ? fg(T.orange) + `● ${state.agent} panel open · keys go to it` : foot.compacting ? fg(T.orange) + "● Compacting the conversation…" : noteNow() ? fg(T.orange) + "● " + noteNow() : errShown ? fg(T.red) + `● ${state.agent}: ${agentError}` : foot.ctx ? fg(T.orange) + `● ${foot.ctx} context left` : "";
     if (n) chipRows.push("  " + clip(n, inner - 4) + C.reset);
     // Mode, model and background work, dim, under everything else; tap the mode to switch it.
     const inf = infoText();
@@ -882,6 +910,7 @@ export function drawThread(W: number, H: number): string {
   type Item = { role: Role; text: string; at?: number; pending?: boolean; steps?: string[]; trail?: Trail; helper?: Helper };
   const items: Item[] = msgs.map((m) => ({ role: m.role, text: m.text, at: m.at, trail: m.trail, helper: m.helper }));
   for (const p of pending) items.push({ role: "user", text: p.text, at: p.at, pending: true });
+  addScreenNotes(items);
   const lastUser = items.map((m) => m.role).lastIndexOf("user");
 
   const body: string[] = [];
@@ -948,8 +977,8 @@ export function drawThread(W: number, H: number): string {
   // Navigation bar: "‹ Terminal", centred name and status, hairline.
   const back = fg(T.blue) + "‹ Terminal" + C.reset;
   const titleRow = back + " ".repeat(Math.max(1, Math.floor((inner - vis(state.agent)) / 2) - vis("‹ Terminal"))) + C.bold + state.agent + C.reset;
-  const subText = [foot.compacting ? "compacting…" : state.note || (state.working ? "typing…" : "Active"), infoText().text].filter(Boolean).join(" · ");
-  const nav = [titleRow, center(fg(state.note ? T.orange : T.sub) + subText + C.reset, inner), fg(T.hair) + "─".repeat(inner) + C.reset];
+  const subText = [foot.compacting ? "compacting…" : noteNow() || (state.working ? "typing…" : "Active"), infoText().text].filter(Boolean).join(" · ");
+  const nav = [titleRow, center(fg(noteNow() ? T.orange : T.sub) + subText + C.reset, inner), fg(T.hair) + "─".repeat(inner) + C.reset];
 
   // Input bar: attachment chips, a rounded field, placeholder, and a send button.
   const fw = inner, iw = fw - 7;

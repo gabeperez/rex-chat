@@ -187,6 +187,15 @@ export class ClaudeSource {
         }
       }
       if (e.uuid) this.lastUuid = e.uuid;
+      // A built-in command you ran (/context, /cost, /model...) and what it printed, kept as system lines.
+      if (e.type === "system" && e.subtype === "local_command" && typeof e.content === "string") {
+        const cmd = e.content.match(/<command-name>([^<]+)<\/command-name>/);
+        const args = e.content.match(/<command-args>([^<]*)<\/command-args>/)?.[1].trim();
+        const out = e.content.match(/<local-command-std(?:out|err)>([\s\S]*?)<\/local-command-std(?:out|err)>/)?.[1].replace(/\x1b\[[0-9;]*m/g, "").replace(/\s+$/, "");
+        if (cmd) { pushMsg(this.msgs, "user", cmd[1] + (args ? " " + args : ""), at); this.mark(e); }
+        else if (out?.trim()) pushMsg(this.msgs, "agent", out.includes("\n") ? "```\n" + out.replace(/^\n+/, "") + "\n```" : out.trim(), at);
+        continue;
+      }
       if (e.type === "system" && e.subtype === "compact_boundary") { pushMsg(this.msgs, "event", e.compactMetadata?.trigger === "manual" ? "Conversation compacted" : "Conversation compacted automatically", at); continue; }
       if (e.type === "assistant") { if (e.message?.model && !/synthetic/.test(e.message.model)) this.model = e.message.model; if (e.effort) this.effort = e.effort; }
       if (e.isCompactSummary || e.isVisibleInTranscriptOnly) continue; // Claude's own summary after compacting, not something you typed

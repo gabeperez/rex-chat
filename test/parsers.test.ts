@@ -224,3 +224,55 @@ describe("errors shown only on screen", () => {
     expect(agyError("⚠ Quota reached\n> try again\n──────────────────────\n> \n──────────────────────")).toBe("");
   });
 });
+
+describe("agent panels", () => {
+  const rule = "─".repeat(60);
+  test("each agent's normal screen, with its input line under a rule, is not a panel", async () => {
+    const { parsePanel } = await import("../src/parsers.ts");
+    expect(parsePanel(["Some reply text.", "", rule, "❯ ", rule, "", "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 4 agents"].join("\n"))).toBeNull();
+    expect(parsePanel([">_ OpenAI Codex", rule, "› Ask Codex to do anything", rule, "  gpt low · /work", "  ← for agents · ? for shortcuts"].join("\n"))).toBeNull();
+    expect(parsePanel([rule, ">", rule, "? for shortcuts                        accept-edits · Gemini · medium"].join("\n"))).toBeNull();
+    // An agent that quit leaves its shell, which isn't a panel either.
+    expect(parsePanel("Bye!\nuser@host proj %")).toBeNull();
+  });
+  test("a settings panel with its key hint, started after the last rule", async () => {
+    const { parsePanel } = await import("../src/parsers.ts");
+    const p = parsePanel(["old reply", "▔".repeat(60), "  Status   Config   Usage", "", "  Model:   Opus", "  Email:   someone", "", "  ←/→ to switch · esc to close"].join("\n"));
+    expect(p).toEqual({ lines: ["Status   Config   Usage", "", "Model:   Opus", "Email:   someone"], hint: "←/→ to switch · esc to close" });
+  });
+  test("a scrolling report with no hint is still a panel", async () => {
+    const { parsePanel } = await import("../src/parsers.ts");
+    expect(parsePanel(["  Total      ~329 tok/turn", "", "  Current session        ↓"].join("\n"))).toEqual({ lines: ["Total      ~329 tok/turn", "", "Current session        ↓"], hint: "" });
+  });
+});
+
+test("what a command printed: the new lines above the input, without its echo", async () => {
+  const { aboveInput, printedSince } = await import("../src/parsers.ts");
+  const rule = "─".repeat(60);
+  const before = aboveInput(["• Earlier reply.", rule, "› Ask Codex", rule, "  footer"].join("\n"));
+  const after = aboveInput(["• Earlier reply.", "/pwd", "• Current working directory: /work/proj", rule, "› Ask Codex", rule, "  footer"].join("\n"));
+  expect(before).toEqual(["• Earlier reply."]);
+  expect(printedSince(before, after, "/pwd")).toBe("• Current working directory: /work/proj");
+  expect(printedSince(before, before, "/pwd")).toBe("");
+});
+
+test("Antigravity's panels open under its input box", async () => {
+  const { parsePanel } = await import("../src/parsers.ts");
+  const rule = "─".repeat(60);
+  const p = parsePanel([rule, ">", rule, "Tasks", "  No background tasks.", "Keyboard: ↑/↓ Navigate  ←/→ Page  enter View output  k Kill Task", "                     accept-edits · Gemini · medium"].join("\n"));
+  expect(p).toEqual({ lines: ["Tasks", "No background tasks."], hint: "Keyboard: ↑/↓ Navigate  ←/→ Page  enter View output  k Kill Task" });
+  // Claude's footer under its box is not a panel.
+  expect(parsePanel([rule, "❯\u00a0", rule, "", "  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt"].join("\n"))).toBeNull();
+});
+
+test("a command run twice: its second output is found, not mistaken for the first", async () => {
+  const { printedSince } = await import("../src/parsers.ts");
+  const before = ["/mcp", "• a: connected", "Use /mcp verbose."];
+  expect(printedSince(before, [...before, "/mcp", "• a: connected", "Use /mcp verbose."], "/mcp")).toBe("• a: connected\nUse /mcp verbose.");
+});
+
+test("an output that fills the screen pushes the old lines off it: all of it is new", async () => {
+  const { printedSince } = await import("../src/parsers.ts");
+  expect(printedSince(["• old line"], ["• a: connected", "• b: connected"], "/mcp")).toBe("• a: connected\n• b: connected");
+  expect(printedSince(["• old line"], ["• old line"], "/mcp")).toBe("");
+});
