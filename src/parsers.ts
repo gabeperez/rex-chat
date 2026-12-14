@@ -28,7 +28,7 @@ export function agentDraft(vt: string): { text: string; lines: number } {
     // when the next row's first word couldn't have fit after it; a word longer than a row is cut
     // mid-word with no space. Pane width comes from the input box's rule, else the longest row.
     const all = vt.replace(/\r/g, "").split("\n").map(plain), cols = (r: string) => [...r].length;
-    const rules = all.filter((r) => /^[─━]{4,}$/.test(r.trim())).map((r) => cols(r.trim()));
+    const rules = all.filter((r) => RULE.test(r)).map((r) => cols(r.trim()));
     const width = rules.length ? Math.max(...rules) : Math.max(0, ...all.map(cols));
     let text = plain(m[1]), prev = plain(rows[i]), lines = 1;
     for (let k = i + 1; k < rows.length; k++) {
@@ -132,7 +132,8 @@ export function parseArrowMenu(screen: string): Prompt | null {
 // the left edge right under a rule ("❯" Claude, "›" Codex, ">" Antigravity); when that's gone, what
 // shows instead is a panel. Its key hint ("esc to close", "↑/↓ to navigate"...) goes under it.
 export type Panel = { lines: string[]; hint: string };
-const RULE = /^\s*[─━═▔▁]{20,}\s*$/;
+// A rule may carry a label: Claude prints a named session's name in it ("──── PH Mod ─").
+const RULE = /^\s*[─━═▔▁]{20,}(\s[^─━═▔▁]{1,60}\s[─━═▔▁]*)?\s*$/;
 export const PANEL_HINT = /\b(esc|escape)\b[^·]*\b(close|cancel|exit|back|dismiss|done|clear|skip)\b|[←→↑↓]\s*(\/\s*[←→↑↓]\s*)?(to\b|navigate|switch)|\benter\b[^·]*\b(select|confirm|save|view|open|choose|toggle|continue)\b|\bspace\b[^·]*\b(select|toggle)\b/i;
 // The agent's input box: a prompt row right under a rule. Searched over the whole screen, since a
 // long draft in the box can fill most of it.

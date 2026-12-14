@@ -283,3 +283,8 @@ test("a tall draft in Claude's input box is not a panel", () => {
   const screen = ["⏺ Done.", "", rule, "❯ first line of a long draft", ...Array(20).fill("  more of the draft"), rule, "", "  ⏵⏵ bypass permissions on (shift+tab to cycle)"].join("\n");
   expect(parsePanel(screen)).toBeNull();
 });
+
+test("a named session's labeled rule still marks Claude's input box", () => {
+  const screen = ["⏺ Working on it.", "", "─".repeat(50) + " PH Mod ─", "❯ ", "─".repeat(60), "", "  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt"].join("\n");
+  expect(parsePanel(screen)).toBeNull();
+});
