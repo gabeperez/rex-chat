@@ -124,7 +124,10 @@ function band(c: string) {
 // every frame dropped the pictures, so each scroll step sent them all again.)
 let painted: string[] = [];
 const placedAt = new Map<string, string>();
-function repaintAll() { painted = []; placedAt.clear(); }
+// A full repaint first takes every picture off the screen (keeping their data), so nothing from
+// the old layout is left behind when the pane changes size or comes back into view.
+let wipe = false;
+function repaintAll() { painted = []; placedAt.clear(); wipe = true; }
 
 export function drawStrip() {
   // Read fresh: a resize signal can go missing when the pane moves between devices.
@@ -159,8 +162,10 @@ export function drawStrip() {
   const avail = Math.max(1, H - top + 1);
   // Tiles: square on screen. Cells are about twice as tall as wide, so a tile has half as many rows.
   const ratio = gfx ? cellW / cellH : 0.5;
-  const perRow = grid ? Math.max(2, Math.min(6, Math.floor((W - 1) / 17))) : Math.max(1, Math.floor((W - 1) / (Math.round(avail / ratio) + 1)));
-  const tc = grid ? Math.floor((W - 1 - perRow) / perRow) : Math.round(avail / ratio);
+  // Two columns between cards: about as wide as the one row between rows of them is tall.
+  const GAP = 2;
+  const perRow = grid ? Math.max(2, Math.min(6, Math.floor((W - 2 + GAP) / (16 + GAP)))) : Math.max(1, Math.floor((W - 2 + GAP) / (Math.round(avail / ratio) + GAP)));
+  const tc = grid ? Math.floor((W - 2 - (perRow - 1) * GAP) / perRow) : Math.round(avail / ratio);
   const tr = grid ? Math.max(3, Math.round(tc * ratio)) : avail;
   const rowsFit = grid ? Math.max(1, Math.floor((avail + 1) / (tr + 1))) : 1;
   const page = perRow * rowsFit;
@@ -170,7 +175,7 @@ export function drawStrip() {
   // Item k always has the same place in the grid; scrolling only changes which rows are shown.
   for (let k = first; k < list.length && k < first + page; k++) {
     const it = list[k], n = k - first;
-    const row = top + Math.floor(n / perRow) * (tr + 1), col = 2 + (n % perRow) * (tc + 1);
+    const row = top + Math.floor(n / perRow) * (tr + 1), col = 2 + (n % perRow) * (tc + GAP);
     const pic = gfx && (it.kind === "photo" || it.kind === "video") ? tilePic(it.img) : null;
     if (pic) {
       want.set(`${pic.id}:${n + 1}`, { pc: pic, at: `${row};${col};${tc};${tr}` });
@@ -223,7 +228,8 @@ export function drawStrip() {
   if (grid) put(1, 1, ` ${C.bold}Media${C.reset}${fg(T.sub)}  ${clip(note, Math.max(0, W - 10 - vis(nav)))}${C.reset}`);
   else if (note) { segs[1] = segs[1].filter((x) => !hits.some((h) => h.filter && h.c0 === x.col)); put(1, 1, ` ${fg(T.sub)}${clip(note, W - vis(nav) - 3)}${C.reset}`); }
 
-  let out = "";
+  let out = wipe ? CLEAR_IMAGES : "";
+  wipe = false;
   // Text: each row built from its pieces, written only when it changed (erased just before).
   for (let r = 1; r <= H; r++) {
     let line = "", cur = 1;
