@@ -128,7 +128,7 @@ function addScreenNotes(items: { role: Role; text: string; at?: number }[]) {
   for (const n of screenNotes) {
     let i = items.findIndex((m) => (m.at ?? 0) > n.at);
     if (i < 0) i = items.length;
-    items.splice(i, 0, { role: "user", text: n.cmd, at: n.at }, { role: "agent", text: n.text.includes("\n") ? "```\n" + n.text + "\n```" : n.text, at: n.at });
+    items.splice(i, 0, { role: "user", text: n.cmd, at: n.at }, { role: "agent", text: n.text.includes("\n") && !n.text.startsWith("```") ? "```\n" + n.text + "\n```" : n.text, at: n.at });
   }
 }
 export function paintFrame(rows: string[], margin: number, title: string, H: number) {

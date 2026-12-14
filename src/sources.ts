@@ -394,7 +394,13 @@ export class CodexSource {
       else if (e.type === "response_item" && p.type === "message") {
         const t = (p.content || []).filter((x: any) => /text/.test(x.type)).map((x: any) => x.text).join("\n");
         // A message sent while Codex works joins the running turn, so its steps so far stay with it.
-        if (p.role === "user" && !t.trimStart().startsWith("<") && !t.startsWith("# AGENTS.md")) { pushMsg(this.msgs, "user", t, ts); if (!this.working) { this.turn = []; this.trail = []; } }
+        // A "!" shell command you ran: its command and what it printed come back as one record.
+        const sh = p.role === "user" && t.match(/^\s*<user_shell_command>\s*<command>\s*([\s\S]*?)\s*<\/command>[\s\S]*?(?:Output:\n([\s\S]*?))?\s*<\/result>/);
+        if (sh) {
+          pushMsg(this.msgs, "user", "!" + sh[1], ts);
+          const out = (sh[2] || "").replace(/\x1b\[[0-9;]*m/g, "").replace(/^\n+|\s+$/g, "");
+          pushMsg(this.msgs, "agent", out ? "```\n" + out + "\n```" : "(no output)", ts);
+        } else if (p.role === "user" && !t.trimStart().startsWith("<") && !t.startsWith("# AGENTS.md")) { pushMsg(this.msgs, "user", t, ts); if (!this.working) { this.turn = []; this.trail = []; } }
         else if (p.role === "assistant") { if (t.trim()) this.trail.push({ k: "note", s: t.trim() }); const l = pushMsg(this.msgs, "agent", t, ts); if (l) { l.steps = this.turn; l.trail = ownTrail(this.trail); } }
       } else if (e.type === "response_item" && p.type === "agent_message") {
         // A helper's report: "Message Type: FINAL_ANSWER … Payload:\n<report>".

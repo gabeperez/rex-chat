@@ -123,6 +123,15 @@ describe("ClaudeSource", () => {
 });
 
 describe("CodexSource", () => {
+  test("a ! shell command and its output show in the thread", () => {
+    const file = join(tmp(), "rollout-bang.jsonl");
+    const sh = (cmd: string, out: string) => ({ type: "response_item", timestamp: "2026-12-11T10:00:00Z", payload: { type: "message", role: "user", content: [{ type: "input_text", text: `<user_shell_command>\n<command>\n${cmd}\n</command>\n<result>\nExit code: 0\nDuration: 0.02 seconds\nOutput:\n${out}\n</result>\n</user_shell_command>` }] } });
+    writeFileSync(file, lines({ type: "session_meta", payload: { cwd: "/work/demo" } }, sh("ls", "a.txt\nb.txt\n"), sh("true", "")));
+    const src = new CodexSource(1, "/work/demo");
+    src.finding = true; src.found = file;
+    expect(src.poll().msgs.map((m) => [m.role, m.text])).toEqual([["user", "!ls"], ["agent", "```\na.txt\nb.txt\n```"], ["user", "!true"], ["agent", "(no output)"]]);
+  });
+
   test("reads a rollout: messages, reasoning, tool calls and the turn's state", () => {
     const file = join(tmp(), "rollout-1.jsonl");
     writeFileSync(file, lines(

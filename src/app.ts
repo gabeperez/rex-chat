@@ -146,7 +146,9 @@ export function send(text: string, submit = "enter") {
   // panel it opens shows as one. Panels are never written down, so a "Sending…" would never clear.
   // (Chat mode's own commands never get this far.)
   const agentCmd = /^\/[\w:.-]+(\s|$)/.test(full.trim()) && !paths.length;
-  if (!agentCmd) pending.push(item);
+  // Antigravity never writes a "!" shell command down, so its output is read off the screen too.
+  const bang = state.agent === "Antigravity" && /^!\S/.test(full.trim()) && !paths.length;
+  if (!agentCmd && !bang) pending.push(item);
   else { S.flash = `Sent ${short(full.trim(), 40)}`; S.flashUntil = Date.now() + 2000; }
   // A command the agent doesn't list gets a space after it: otherwise Enter picks the agent's first
   // suggestion (in Antigravity "/status" would run "/statusline"), not what was typed.
@@ -156,7 +158,7 @@ export function send(text: string, submit = "enter") {
   const gen = ++capGen;
   // Starting over (/new, /clear…) prints the agent's welcome, not output worth keeping.
   const resets = /^\/(new|clear|reset|resume|fork|compact|exit|quit)\b/.test(full.trim());
-  if (agentCmd && state.agent !== "Claude" && !TEST && !resets) {
+  if (((agentCmd && state.agent !== "Claude") || bang) && !TEST && !resets) {
     const cmd = full.trim(), sentAt = Date.now();
     void (async () => {
       const before = aboveInput(await capPlain());
@@ -170,6 +172,8 @@ export function send(text: string, submit = "enter") {
         if (out && out === last && !/…$|\.\.\.$/.test(out)) break;
         last = out;
       }
+      // Antigravity echoes it as "● ! cmd" and indents the output five columns ("  ⎿  one").
+      if (bang) { const o = out.split("\n").filter((l) => !/^\s*●\s*!/.test(l)).map((l) => (/^\s*⎿/.test(l) ? l.replace(/^\s*⎿ {0,2}/, "") : l.replace(/^ {1,5}/, ""))).join("\n").replace(/^\n+|\s+$/g, ""); out = o ? "```\n" + o + "\n```" : "(no output)"; }
       if (out && !prompt && !panel) { screenNotes = [...screenNotes, { cmd, text: out, at: sentAt }].slice(-20); S.lastFrame = ""; draw(); }
     })();
     S.scroll = 0;
