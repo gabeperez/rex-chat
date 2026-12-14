@@ -352,6 +352,15 @@ export function startView() {
     // Mouse taps, focus and terminal replies still come here.
     if (panelOpen() && !searchMode && !/^\x1b(\[<|\[I|\[O|_G|\]|\[6;|\[200~)/.test(s)) {
       const keys: Record<string, string> = { "\x1b": "escape", "\x1b\x1b": "escape", "\r": "enter", "\t": "tab", "\x1b[Z": "shift+tab", "\x1b[A": "up", "\x1b[B": "down", "\x1b[C": "right", "\x1b[D": "left", "\x7f": "backspace", "\b": "backspace", " ": "space", "\x1b[5~": "pageup", "\x1b[6~": "pagedown", "\x03": "ctrl+c" };
+      // A second Esc while the same panel is still up leaves chat mode, so a panel the agent won't
+      // close (or one misread from the screen) can never trap you.
+      // It only counts when the panel didn't change since the first Esc: going back a level in a
+      // nested panel changes it.
+      if (keys[s] === "escape") {
+        const same = JSON.stringify(panel) === panelEscWas, ago = Date.now() - panelEscAt;
+        if (same && ago > 600 && ago < 6000) { panelEscAt = 0; return quit(); }
+        panelEscAt = Date.now(); panelEscWas = JSON.stringify(panel);
+      }
       if (keys[s]) panelKey(keys[s]);
       else if (/^[^\x00-\x1f\x7f]+$/.test(s)) panelKey(s);
       draw(); return;
@@ -487,6 +496,7 @@ export let prompt: Prompt | null = null, promptHold = 0, capBusy = false, lastCa
 // A panel an agent command opened that isn't a question (settings, status, lists): chat mode mirrors
 // it and passes keys through, so no command leaves you stuck behind the hidden terminal.
 export let panel: Panel | null = null;
+let panelEscAt = 0, panelEscWas = "";
 export const panelOpen = () => !!panel && !prompt && !preview;
 // Keys for the panel: named keys go as keys; letters, digits and punctuation are typed.
 export function panelKey(k: string) {

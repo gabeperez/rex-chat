@@ -674,7 +674,7 @@ export function drawThreadGfx(W: number, H: number): string {
     if (stopLab) st += " ".repeat(Math.max(2, inner - vis(st) - stopLab.length)) + fg(T.red) + stopLab + C.reset;
     // Laid out like Claude Code's own: status, the input between two lines, then key hints.
     const rule = fg(T.hair) + "─".repeat(inner) + C.reset;
-    const keys = panelOpen() ? "Esc closes the panel" : prompt ? "Esc cancels" : state.working ? (W < 60 ? "Ctrl+C stops · Esc terminal" : "Ctrl+C stops · / commands · Esc terminal") : W < 60 ? "/ commands · Esc terminal" : W < 90 ? "/ commands · Ctrl+F search · Esc terminal" : `/ commands · Ctrl+T ${showThinking ? "hide" : "show"} thinking · Ctrl+F search · Esc terminal`;
+    const keys = panelOpen() ? "Esc closes the panel, twice leaves" : prompt ? "Esc cancels" : state.working ? (W < 60 ? "Ctrl+C stops · Esc terminal" : "Ctrl+C stops · / commands · Esc terminal") : W < 60 ? "/ commands · Esc terminal" : W < 90 ? "/ commands · Ctrl+F search · Esc terminal" : `/ commands · Ctrl+T ${showThinking ? "hide" : "show"} thinking · Ctrl+F search · Esc terminal`;
     bar.unshift("", st, rule);
     // Mode, model and background work on the left (tap the mode to switch), key hints on the right.
     const inf = infoText();
