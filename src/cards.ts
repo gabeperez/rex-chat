@@ -12,9 +12,11 @@ const previews = new Map<string, Preview | "loading">();
 let onReady = () => {};
 export function whenPreviewReady(f: () => void) { onReady = f; }
 
-const DIR = join(THUMBS, "cards");
+// A function, not a constant: gfx.ts and the files that use this module import each other, so
+// THUMBS may not exist yet when this file loads.
+const dir = () => join(THUMBS, "cards");
 const DAY = 864e5;
-const keyFile = (k: string, ext: string) => join(DIR, createHash("sha1").update(k).digest("hex").slice(0, 20) + ext);
+const keyFile = (k: string, ext: string) => join(dir(), createHash("sha1").update(k).digest("hex").slice(0, 20) + ext);
 
 // The preview for a file or link, or null while it's still being made (onReady fires when it is).
 export function preview(kind: "file" | "link", target: string): Preview | null {
@@ -40,7 +42,7 @@ async function filePreview(path: string): Promise<Preview> {
   try { mtime = statSync(path).mtimeMs; } catch { return { png: null, title }; }
   const png = keyFile(`${path}|${mtime}`, ".png");
   if (existsSync(png)) return { png, title };
-  mkdirSync(DIR, { recursive: true });
+  mkdirSync(dir(), { recursive: true });
   const tmp = png.replace(/\.png$/, ".d");
   mkdirSync(tmp, { recursive: true });
   try {
@@ -88,7 +90,7 @@ async function linkPreview(url: string): Promise<Preview> {
             const sc = Math.min(1, 800 / im.width);
             const c = canvasMod.createCanvas(Math.max(1, Math.round(im.width * sc)), Math.max(1, Math.round(im.height * sc)));
             c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
-            mkdirSync(DIR, { recursive: true });
+            mkdirSync(dir(), { recursive: true });
             writeFileSync(png, c.toBuffer("image/png"));
             saved = true;
           }
@@ -96,7 +98,7 @@ async function linkPreview(url: string): Promise<Preview> {
       }
     }
   } catch {}
-  try { mkdirSync(DIR, { recursive: true }); writeFileSync(meta, JSON.stringify({ title, png: saved })); } catch {}
+  try { mkdirSync(dir(), { recursive: true }); writeFileSync(meta, JSON.stringify({ title, png: saved })); } catch {}
   return { png: saved ? png : null, title };
 }
 

@@ -16,7 +16,9 @@ export type Item =
   | { kind: "link"; key: string; url: string; label: string; named: boolean };
 
 // Files the pane lists: the documents chat shows as chips, plus notes and data files.
-const PANE_FILES = new RegExp(DOC_EXT.source.replace("pdf|", "pdf|md|markdown|txt|json|ya?ml|toml|xml|log|"), "i");
+// Built on first use: render.ts and this file import each other, so DOC_EXT may not exist yet at load.
+let paneFiles: RegExp | null = null;
+const PANE_FILES = () => (paneFiles ??= new RegExp(DOC_EXT.source.replace("pdf|", "pdf|md|markdown|txt|json|ya?ml|toml|xml|log|"), "i"));
 const URL_RE = /\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]+)\)|https?:\/\/[^\s<>"'`)\]]+/g;
 export const hostOf = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
 
@@ -30,7 +32,7 @@ export function stripItems(msgs: Msg[]): Item[] {
     const text = m.text;
     const found: Item[] = [];
     for (const img of agentPhotos(text)) found.push({ kind: VIDEO_EXT.test(img.src) ? "video" : "photo", key: img.src, img });
-    for (const f of agentFiles(text, PANE_FILES)) found.push({ kind: "file", key: f.path, path: f.path, name: f.name, bytes: f.bytes });
+    for (const f of agentFiles(text, PANE_FILES())) found.push({ kind: "file", key: f.path, path: f.path, name: f.name, bytes: f.bytes });
     for (const mm of text.matchAll(URL_RE)) {
       const url = (mm[2] || mm[0]).replace(/[.,;:!?]+$/, "");
       const named = mm[1] && mm[1] !== url ? mm[1].replace(/[*_`]/g, "") : "";
