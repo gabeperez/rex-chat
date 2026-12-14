@@ -416,7 +416,8 @@ export class CodexSource {
         // only in the call, so they're shown here.
         if (/^request_user_input/.test(p.name || "") && Array.isArray(a.questions)) {
           const q = a.questions.map((x: any) => [x.title || x.question || "", ...(Array.isArray(x.options) ? x.options.map((o: any, k: number) => `${k + 1}. ${typeof o === "string" ? o : o.label || o.title || ""}`) : [])].filter(Boolean).join("\n")).join("\n\n");
-          if (q) { const l = pushMsg(this.msgs, "agent", q, ts); if (l) { l.steps = this.turn; l.trail = ownTrail(this.trail); } }
+          // It counts as a reply in the trail, so the next reply doesn't list the question again.
+          if (q) { this.trail.push({ k: "note", s: q }); const l = pushMsg(this.msgs, "agent", q, ts); if (l) { l.steps = this.turn; l.trail = ownTrail(this.trail); } }
         }
       }
     }

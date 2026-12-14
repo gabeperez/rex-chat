@@ -1,5 +1,7 @@
 import { afterAll, describe, expect, setSystemTime, test } from "bun:test";
-import { clickText } from "../src/app.ts";
+import { clickText, takePaste } from "../src/app.ts";
+import { S } from "../src/state.ts";
+import { setText } from "../src/editor.ts";
 import { dayStamps, paintFrame, readWhen, rowMsg, shortWhen } from "../src/render.ts";
 import { rexQ } from "../src/rex.ts";
 import { HOME } from "../src/state.ts";
@@ -102,4 +104,14 @@ test("/tasks in chat mode: a page of the helpers, newest first, then the task li
     { role: "event", text: "", at: 0, helper: { desc: "Second", bg: true, status: "working", result: "" } },
   ] as any, todos: [{ id: "1", text: "Ship it", status: "in_progress" }] });
   expect(page).toBe("# Helpers\n\n## ◌ working: Second\n\nIn the background.\nNo report yet.\n\n## ✓ finished: First\n\nIt worked.\n\n# Task list\n\n- ▸ Ship it");
+});
+
+test("pasted text keeps its spacing and line breaks after typed text", () => {
+  setText("typed first", 11);
+  takePaste("\n\n  then   composer\n\nline three\n\n");
+  expect(S.input).toBe("typed first\n\n  then   composer\n\nline three\n\n");
+  setText("", 0);
+  takePaste("\n\nhello  there /no/such/file");
+  expect(S.input).toBe("hello  there /no/such/file");
+  setText("", 0);
 });

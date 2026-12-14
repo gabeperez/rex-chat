@@ -23,16 +23,18 @@ export const VIDEO_EXT = /\.(mov|mp4|m4v|webm|avi|mkv)$/i;
 export type Attach = { kind: "image" | "video" | "file"; name: string; bytes?: number; path?: string };
 export function splitAttachments(text: string): { text: string; files: Attach[] } {
   const files: Attach[] = [];
-  let t = text.replace(/\[Image #\d+\]/g, () => { files.push({ kind: "image", name: "" }); return " "; });
+  // A removed image or path leaves a \u0001 so only the space around it closes up; spaces the
+  // person typed stay as they are.
+  let t = text.replace(/\[Image #\d+\]/g, () => { files.push({ kind: "image", name: "" }); return "\u0001"; });
   t = t.replace(PATH_RE, (m) => {
     const path = m.replace(/^file:\/\//, "").replace(/\\ /g, " ");
     const name = path.split("/").pop() || path;
     let bytes: number | undefined;
     try { bytes = statSync(path.replace(/^~/, HOME)).size; } catch {}
     files.push({ kind: IMAGE_EXT.test(name) ? "image" : VIDEO_EXT.test(name) ? "video" : "file", name, bytes, path: path.replace(/^~/, HOME) });
-    return " ";
+    return "\u0001";
   });
-  return { text: t.replace(/[ \t]{2,}/g, " ").replace(/^\s+|\s+$/g, ""), files };
+  return { text: t.replace(/[ \t]*\u0001[ \t\u0001]*/g, " ").replace(/^\s+|\s+$/g, ""), files };
 }
 export const ICONS = { image: "🖼", video: "🎬", file: "📄" } as const;
 // Styled after Antigravity's CLI: "📎 1 image · 130 KB", "📎 2 images, 1 file · 1.4 MB".

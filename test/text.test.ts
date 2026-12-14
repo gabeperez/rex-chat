@@ -61,6 +61,11 @@ describe("attachments", () => {
     expect(fmtBytes(512)).toBe("512 B");
     expect(fmtBytes(3 * 1024 * 1024)).toBe("3.0 MB");
   });
+  test("spacing the person typed stays; only a removed path's gap closes", () => {
+    expect(splitAttachments("typed first  then   composer\n\nline three").text).toBe("typed first  then   composer\n\nline three");
+    const f = join(HOME, "a.png"); writeFileSync(f, "x");
+    expect(splitAttachments(`see  ${f}  here,  ok`).text).toBe("see here,  ok");
+  });
 });
 
 describe("keys", () => {

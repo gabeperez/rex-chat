@@ -205,20 +205,24 @@ export function takePaste(raw: string) {
   const isFile = isFilePath;
   const add = addAttach;
   if (isFile(norm.trim())) { add(norm.trim()); return; }  // one path, spaces unescaped
-  // Line by line, so pasted text keeps its line breaks; file paths inside become attachments.
+  // Line by line, so pasted text keeps its line breaks and spacing; file paths inside become
+  // attachments, and only the space a removed path leaves closes up.
   const kept = norm.split("\n").map((line) => {
     if (!/[~\/]/.test(line)) return line;
-    let rest = "";
-    for (const tok of line.split(/(?<!\\) +/)) {        // split on unescaped spaces
-      if (tok && isFile(tok)) add(tok); else rest += (rest ? " " : "") + tok;
-    }
-    return rest.replace(PATH_RE, (m) => (isFile(m) ? (add(m), " ") : m)).replace(/ {2,}/g, " ");
+    let took = false;
+    const toks = line.split(/((?<!\\) +)/);              // unescaped runs of spaces, kept
+    let out = toks.map((tok) => (tok.trim() && isFile(tok) ? ((took = true), add(tok), "\u0001") : tok)).join("");
+    out = out.replace(PATH_RE, (m) => (isFile(m) ? ((took = true), add(m), "\u0001") : m));
+    return took ? out.replace(/ *\u0001[ \u0001]*/g, " ").replace(/^ | $/g, "") : out;
   });
-  const rest = kept.join("\n").replace(/^\n+|\n+$/g, "");
-  if (!rest.trim()) return;
   syncCur();
   const before = S.input.slice(0, fieldSel()?.[0] ?? cur);
-  insertText((before && !/\s$/.test(before) && !rest.startsWith("\n") ? " " : "") + rest);
+  // Line breaks around it stay (Enter twice, then more), except at the very start of the field.
+  // The message is trimmed when it's sent.
+  let rest = kept.join("\n");
+  if (!before.trim()) rest = rest.replace(/^\n+/, "");
+  if (!rest.trim()) return;
+  insertText((before && !/\s$/.test(before) && !/^\s/.test(rest) ? " " : "") + rest);
 }
 
 // Swap the agent back into this pane's place; the action closes this pane.
