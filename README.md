@@ -127,21 +127,21 @@ These are internal formats, so an agent update can break a reader. If a chat vie
 
 ## Files
 
-- `rexchat.ts`: starts the chat view (`rexchat view --target BLOCK`), the media strip (`rexchat strip --target BLOCK`), or `rexchat dump --target BLOCK` to print what it parsed
+- `rexchat.ts`: starts the chat view (`rexchat view --target BLOCK`), the media pane (`rexchat media --target BLOCK`), or `rexchat dump --target BLOCK` to print what it parsed
 - `src/`: the viewer itself
   - `app.ts`: the view: sending, keys, mouse, polling the agent pane, the main loop
   - `sources.ts`: reading each agent's transcript (Claude Code, Codex, Antigravity)
   - `parsers.ts`: reading the agent's screen: questions and menus, its footer, your draft, errors
   - `render.ts`, `gfx.ts`, `text.ts`, `theme.ts`: laying out and drawing the thread, the pictures behind it, Markdown and colours
   - `reactions.ts`: reactions, replies and the notes they add to your next message
-  - `strip.ts`: the media strip
-  - `cards.ts`: previews for the strip's link and file cards
+  - `strip.ts`: the media pane
+  - `cards.ts`: previews for the media pane's link and file cards
   - `preview.ts`, `pick.ts`: Open as Page, and mapping a tap selection back to the message text
   - `editor.ts`, `keys.ts`: the message field and key names
   - `commands.ts`, `updates.ts`, `rex.ts`, `state.ts`: the slash menu, updates, calls to `rex`, shared state
 - `test/`: unit tests (`bun test`), with captured agent screens in `test/fixtures`
 - `chatmode.lua`: the Rex actions and key binding
-- `chat-hook.sh`: the `/chat` and `/strip` prompt hook for Claude Code and Codex
+- `chat-hook.sh`: the `/chat` and `/media` prompt hook for Claude Code and Codex
 - `install.sh`: install, `--hooks`, `--uninstall`
 
 ## Contributing
@@ -164,7 +164,7 @@ The images are drawn with [@napi-rs/canvas](https://github.com/Brooooooklyn/canv
 - **Search.** Ctrl+F searches the whole conversation; Enter jumps to older matches, Esc closes it.
 - **Copying.** Drag over text to copy it: the copy comes from the message itself, so it has no line breaks where the screen wrapped. Double-click a bubble to copy the whole message. Code blocks show as one-line cards and tables end with one; click it to copy the contents. Links open on the device you're using.
 - **Photos, videos and files the agent sends.** A photo or video it names by path shows under its reply (a video as its first frame with a play button), and a document, spreadsheet, web page, audio file or archive shows as a chip with its name and size. Tap any of them to open it on the device you're using. Paths to source code stay as text.
-- **The media strip, with or without chat mode.** Type `/strip` (in the agent or in chat mode) or press Ctrl+A then M to add a short pane under the agent with the photos, videos, files and links from its replies, newest first. It's a grid of square tiles, like a photo library, with videos showing their length. Link cards carry the site's icon, its colour and the page's preview image and title, fetched from the page itself and cached for a week; file cards show a Quick Look picture of the file's first page and an HTML file's title. Pills at the top filter it to photos, videos, files or links. On a phone, where Rex shows one pane at a time, it is a full screen grid you switch to like any other pane. Tap one to open it on the device you're using; swipe or tap the arrows to see more. It stays until you toggle it off the same way, and closes with the agent's pane.
+- **The media pane, with or without chat mode.** Type `/media` (in the agent or in chat mode) or press Ctrl+A then M to add a short pane under the agent with the photos, videos, files and links from its replies, newest first. It's a grid of square tiles, like a photo library, with videos showing their length. Link cards carry the site's icon, its colour and the page's preview image and title, fetched from the page itself and cached for a week; file cards show a Quick Look picture of the file's first page and an HTML file's title. Pills at the top filter it to photos, videos, files or links. On a phone, where Rex shows one pane at a time, it is a full screen grid you switch to like any other pane. Tap one to open it on the device you're using; swipe or tap the arrows to see more. It stays until you toggle it off the same way, and closes with the agent's pane.
 - **Selecting on a phone.** Tap a message, then Select Text. Tap where the text starts, then where it stops, and tap Copy. Tap rather than hold: holding is Rex's own selection, which copies the screen as it looks. Open as Page shows the message as a page on your device instead, with real tables and pictures to select from and, on a Mac, a Copy button on each table, code block, quote and picture.
 - **Notifications.** While you're on another tab, chat mode sends a notification when the agent replies or needs you.
 - **Shift+Enter** starts a new line.

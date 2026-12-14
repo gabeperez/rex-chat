@@ -1,4 +1,4 @@
-// The media strip: a short pane under an agent (rexchat strip --target BLOCK) that shows the
+// The media pane: a short pane under an agent (rexchat media --target BLOCK) that shows the
 // photos, videos, files and links from its conversation, newest first. A tap opens one on the
 // device you're using. It reads the same transcript as chat mode and never touches the agent.
 import { existsSync, readFileSync, statSync } from "fs";

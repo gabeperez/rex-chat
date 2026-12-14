@@ -76,7 +76,7 @@ if [ "${1:-}" = "--uninstall" ]; then
   rm -rf "$SHARE" "$SHARE.new" "$SHARE.old" "$SHARE.updating"
   strip_hook "$HOME/.claude/settings.json"
   strip_hook "$HOME/.codex/hooks.json"
-  rm -f "$HOME/.claude/commands/chat.md" "$HOME/.claude/commands/strip.md"
+  rm -f "$HOME/.claude/commands/chat.md" "$HOME/.claude/commands/media.md" "$HOME/.claude/commands/strip.md"
   command -v rex >/dev/null 2>&1 && rex config reload >/dev/null 2>&1 || true
   say "rex-chat removed."
   exit 0
@@ -145,14 +145,16 @@ say "Installed. In any Claude Code, Codex or Antigravity pane: Ctrl+A then C, or
 
 if [ "${1:-}" = "--updated" ]; then
   # Updates touch only rex-chat's own files; the agents' config is left as it is. The command
-  # files are rex-chat's own: if /chat is set up, keep its siblings (like /strip) current too.
-  if [ -f "$HOME/.claude/commands/chat.md" ]; then cp "$SRC/commands/chat.md" "$SRC/commands/strip.md" "$HOME/.claude/commands/"; fi
+  # files are rex-chat's own: if /chat is set up, keep its siblings (like /media) current too.
+  # /strip was /media's old name.
+  if [ -f "$HOME/.claude/commands/chat.md" ]; then cp "$SRC/commands/chat.md" "$SRC/commands/media.md" "$HOME/.claude/commands/"; rm -f "$HOME/.claude/commands/strip.md"; fi
   say "Updated to $VER."
 elif [ "${1:-}" = "--hooks" ]; then
   add_hook "$HOME/.claude/settings.json"
   add_hook "$HOME/.codex/hooks.json"
   mkdir -p "$HOME/.claude/commands"
-  cp "$SRC/commands/chat.md" "$SRC/commands/strip.md" "$HOME/.claude/commands/"
+  cp "$SRC/commands/chat.md" "$SRC/commands/media.md" "$HOME/.claude/commands/"
+  rm -f "$HOME/.claude/commands/strip.md"
   say "  Codex asks you to review new hooks the next time it starts; trust this one for /chat to work there."
 else
   say "Add /chat for Claude Code and Codex with: ./install.sh --hooks"

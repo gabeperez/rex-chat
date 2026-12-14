@@ -4,7 +4,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { stripItems } from "../src/strip.ts";
 
-describe("the media strip", () => {
+describe("the media pane", () => {
   test("collects the agent's files and links, newest reply first, each once", () => {
     const d = mkdtempSync(join(tmpdir(), "rexchat-strip-"));
     writeFileSync(join(d, "report.pdf"), "x");

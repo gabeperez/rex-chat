@@ -204,7 +204,7 @@ rex.action {
 
 rex.bind("ctrl+a>c", "chat_mode")
 
--- The media strip: a short pane under an agent showing the photos, videos, files and links in its
+-- The media pane: a short pane under an agent showing the photos, videos, files and links in its
 -- conversation, so they can be opened from the normal terminal view too. It works with or without
 -- chat mode and stays until toggled off. Its label names the agent it belongs to.
 local STRIP = "media:"
@@ -221,13 +221,13 @@ local function agent_of(list, id)
 end
 local function strip_toggle(ctx)
   local sid = ctx.session_id
-  if not ctx.block_id then error("Media strip: no focused pane") end
+  if not ctx.block_id then error("Media: no focused pane") end
   local list = blocks(sid)
   local agent_id = agent_of(list, ctx.block_id)
   local agent = find(list, agent_id)
-  if not agent then error("Media strip: agent pane not found") end
+  if not agent then error("Media: agent pane not found") end
   local open = strip_for(list, agent_id)
-  if open then call("block.close", { session_id = sid, block_id = open }); return { mode = "strip off" } end
+  if open then call("block.close", { session_id = sid, block_id = open }); return { mode = "media off" } end
   -- With chat mode on, the agent is hidden and the chat view holds its place.
   local anchor = agent_id
   if agent.placement == "detached" then
@@ -246,20 +246,20 @@ local function strip_toggle(ctx)
     session_id = sid, anchor_id = anchor, direction = "vertical", side = "after", focus = false, ratio = ratio,
     layout = { block = {
       flavor = "com.superlogical.terminal.shell", label = STRIP .. agent_id,
-      options = { command = { VIEWER, "strip", "--target", agent_id }, exit = { on_completion = true } },
+      options = { command = { VIEWER, "media", "--target", agent_id }, exit = { on_completion = true } },
     } },
   })
-  return { mode = "strip on" }
+  return { mode = "media on" }
 end
 rex.action {
-  name = "chat_strip",
-  title = "Media strip: toggle",
+  name = "chat_media",
+  title = "Media: toggle",
   description = "Show the photos, videos, files and links from the agent in this pane, under it",
   category = "Agents",
   keywords = "media strip photos videos files links attachments",
-  run = logged("strip", strip_toggle),
+  run = logged("media", strip_toggle),
 }
-rex.bind("ctrl+a>m", "chat_strip")
+rex.bind("ctrl+a>m", "chat_media")
 
 
 -- Keys of a Mac text field that Rex keeps for itself (Cmd+A selects the whole pane, say). In a
