@@ -5,7 +5,7 @@ import { setText } from "../src/editor.ts";
 import { dayStamps, paintFrame, readWhen, rowMsg, shortWhen } from "../src/render.ts";
 import { rexQ } from "../src/rex.ts";
 import { HOME } from "../src/state.ts";
-import { readFileSync, rmSync } from "fs";
+import { existsSync, readFileSync, rmSync } from "fs";
 import { join } from "path";
 
 describe("times under messages", () => {
@@ -41,6 +41,8 @@ describe("tapping a link that wraps", () => {
     lines.forEach((_, i) => rowMsg.set(i + 1, msg));
     const hit = clickText(x, y);
     await rexQ;
+    // Opening a link runs rex open straight away, not through the queue: give it a moment.
+    for (let k = 0; k < 40 && hit && !existsSync(log); k++) await Bun.sleep(25);
     let opened = "";
     try { opened = readFileSync(log, "utf8").trim(); } catch {}
     return { hit, opened };

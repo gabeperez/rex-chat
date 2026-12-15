@@ -790,7 +790,7 @@ export function clickText(x: number, y: number): boolean {
   return false;
 }
 export function openLink(url: string) {
-  rexSeq([["open", url]]);
+  void rexOpen([url]);
   S.flash = `Opening ${short(url, 50)}`; S.flashUntil = Date.now() + 2000;
 }
 export let fieldDrag = false;
