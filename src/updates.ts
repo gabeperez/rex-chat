@@ -51,7 +51,10 @@ export async function checkUpdate(now = false) {
   if (!now && (me.dev || !auto)) { updateNote = `Update ${tag} available · /update`; S.lastFrame = ""; draw(); return; }
   updating = true; updateNote = `Updating to ${tag}…`; S.lastFrame = ""; draw();
   const log = join(dirname(CHECK_FILE), "update.log");
-  const pr = Bun.spawn(["sh", "-c", `sh "$0" --update "$1" >"$2" 2>&1`, join(SHARE, "install.sh"), tag, log], { stdout: "ignore", stderr: "ignore" });
+  // The view may run from a terminal whose PATH lacks bun (it was started by its full path), and
+  // the installer needs it: the bun running this view goes first on the installer's PATH.
+  const env = { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH || "/usr/bin:/bin"}` };
+  const pr = Bun.spawn(["sh", "-c", `sh "$0" --update "$1" >"$2" 2>&1`, join(SHARE, "install.sh"), tag, log], { stdout: "ignore", stderr: "ignore", env });
   const code = await pr.exited;
   updating = false;
   updateNote = code === 0 ? `Updated to ${tag} · reopen chat mode to use it` : "Update failed · /update tries again";
