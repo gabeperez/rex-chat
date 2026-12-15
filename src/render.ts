@@ -10,7 +10,7 @@ import { agyModel, modeLabel } from "./parsers.ts";
 import { short, stepSummary, stepSummaryOf, tailTrail } from "./sources.ts";
 import { HOME, S, TEST } from "./state.ts";
 import type { Helper, MsgRef, Role, Trail } from "./state.ts";
-import { C, E, ESC_RE, ICONS, IMAGE_EXT, PATH_RE, TABLE_MARK, VIDEO_EXT, attachLabel, charW, clip, fmtBytes, fmtElapsed, panelBg, prose, splitAttachments, stamp, tablePlain, vis, wrap } from "./text.ts";
+import { C, E, ESC_RE, ICONS, IMAGE_EXT, PATH_RE, TABLE_MARK, VIDEO_EXT, attachLabel, charW, clip, fmtBytes, fmtElapsed, openCode, panelBg, prose, splitAttachments, stamp, tablePlain, vis, wrap } from "./text.ts";
 import type { Attach } from "./text.ts";
 import { BASE, DARK, T, bg, chatStyle, fg, showThinking, welcomed } from "./theme.ts";
 import { openPreview } from "./preview.ts";
@@ -23,7 +23,7 @@ import { REACTIONS, excerpt, msgKey, react, reactions, sheetExtra, splitNotes } 
 export const workCache = new WeakMap<Trail, { key: string; lines: string[] }>();
 // `skip` is the entry shown as the reply itself (-1 for none).
 export function workLines(tr: Trail, skip: number, width: number): string[] {
-  const key = `${tr.length}|${skip}|${width}|${themeKey()}`;
+  const key = `${tr.length}|${skip}|${width}|${themeKey()}|${openCode.size}`;
   const c = workCache.get(tr);
   if (c && c.key === key) return c.lines;
   const out: string[] = [];

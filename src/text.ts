@@ -16,8 +16,8 @@ export const charW = (ch: string) => ch === "\uFE0F" ? 0 : WIDE.test(ch) ? 2 : M
 export const vis = (s: string) => { let n = 0; for (const ch of s.replace(ESC_RE, "")) n += charW(ch); return n; };
 
 // ---------- attachments ----------
-// Pasted file paths (backslash-escaped spaces allowed), file:// URLs and Claude's [Image #N] markers.
-export const PATH_RE = /(?:file:\/\/)?(?:~|\/(?:Users|private|tmp|var|Volumes|home))(?:\\ |[^\s\\])+?\.[A-Za-z0-9]{1,8}(?=$|[\s,;:)\]'"`*>]|\.(?:\s|$))/g;
+// Pasted file paths (shell-escaped, as a terminal types a dropped file: "\ ", "\("), file:// URLs and Claude's [Image #N] markers.
+export const PATH_RE = /(?:file:\/\/)?(?:~|\/(?:Users|private|tmp|var|Volumes|home))(?:\\[^\n]|[^\s\\])+?\.[A-Za-z0-9]{1,8}(?=$|[\s,;:)\]'"`*>]|\.(?:\s|$))/g;
 export const IMAGE_EXT = /\.(png|jpe?g|gif|heic|heif|webp|bmp|tiff?|svg)$/i;
 export const VIDEO_EXT = /\.(mov|mp4|m4v|webm|avi|mkv)$/i;
 export type Attach = { kind: "image" | "video" | "file"; name: string; bytes?: number; path?: string };
@@ -27,7 +27,7 @@ export function splitAttachments(text: string): { text: string; files: Attach[] 
   // person typed stay as they are.
   let t = text.replace(/\[Image #\d+\]/g, () => { files.push({ kind: "image", name: "" }); return "\u0001"; });
   t = t.replace(PATH_RE, (m) => {
-    const path = m.replace(/^file:\/\//, "").replace(/\\ /g, " ");
+    const path = m.replace(/^file:\/\//, "").replace(/\\(.)/g, "$1");
     const name = path.split("/").pop() || path;
     let bytes: number | undefined;
     try { bytes = statSync(path.replace(/^~/, HOME)).size; } catch {}
@@ -63,6 +63,10 @@ export function chip(label: string, content: string): string {
   chips.set(l, content);
   return l;
 }
+// Long code blocks show their first lines and a "more lines" row; a tap on that row shows them all.
+// The row's label -> the block (its code), and the blocks opened so far.
+export const moreRows = new Map<string, string>();
+export const openCode = new Set<string>();
 // Markdown link text -> URL, so a click on the text opens it.
 export const links = new Map<string, string>();
 // Markdown to styled terminal lines. Two private markers tell wrap() a line must not wrap:
@@ -110,8 +114,14 @@ export function prose(text: string): string[] {
       while (i < lines.length && !lines[i].trimStart().startsWith(fence[1])) { code.push(lines[i]); i++; }
       const n = code.length, MAX = 14;
       out.push(`${fg(T.sub)}${chip(`▤ ${lang || "code"} · ${n} line${n === 1 ? "" : "s"} · click to copy`, code.join("\n"))}${C.reset}`);
-      for (const c of code.slice(0, MAX)) out.push(CODE_MARK + panelBg() + " " + codeColor(c.replace(/\t/g, "  ")));
-      if (n > MAX) out.push(CODE_MARK + panelBg() + " " + fg(T.sub) + `… ${n - MAX} more lines`);
+      const body = code.join("\n"), all = n <= MAX || openCode.has(body);
+      for (const c of all ? code : code.slice(0, MAX)) out.push(CODE_MARK + panelBg() + " " + codeColor(c.replace(/\t/g, "  ")));
+      if (!all) {
+        let label = `… ${n - MAX} more lines · tap to show all`, k = 2;
+        while (moreRows.has(label) && moreRows.get(label) !== body) label = `… ${n - MAX} more lines · tap to show all (${k++})`;
+        moreRows.set(label, body);
+        out.push(CODE_MARK + panelBg() + " " + fg(T.blue) + label);
+      }
       continue;
     }
     if (/^\s*\|.*\|\s*$/.test(l)) {

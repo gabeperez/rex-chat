@@ -4,7 +4,7 @@ import { join } from "path";
 import { csiKey, csiName, keyName } from "../src/keys.ts";
 import { toCells } from "../src/render.ts";
 import { HOME } from "../src/state.ts";
-import { ESC_RE, PATH_RE, attachLabel, charW, chips, clip, cutVis, fmtBytes, inline, links, prose, splitAttachments, vis, wrap, wrapLine } from "../src/text.ts";
+import { ESC_RE, PATH_RE, attachLabel, charW, chips, clip, cutVis, fmtBytes, inline, links, moreRows, openCode, prose, splitAttachments, vis, wrap, wrapLine } from "../src/text.ts";
 import { newer } from "../src/updates.ts";
 
 describe("width", () => {
@@ -168,5 +168,39 @@ describe("long code lines", () => {
     expect(code.every((r) => [...r].length === 40)).toBe(true);
     expect(code.slice(1).every((r) => r.startsWith("   "))).toBe(true);
     expect(rows.join("")).not.toContain("…");
+  });
+});
+
+describe("long code blocks", () => {
+  test("show 14 lines and a row that opens the rest", () => {
+    const code = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`);
+    const md = "```\n" + code.join("\n") + "\n```";
+    const shown = () => prose(md).map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").replace(/[\u0002]/g, "").trim());
+    const before = shown();
+    expect(before).toContain("line 14");
+    expect(before).not.toContain("line 15");
+    const row = before.find((l) => l.includes("more lines"))!;
+    expect(row).toBe("… 6 more lines · tap to show all");
+    expect(moreRows.get(row)).toBe(code.join("\n"));
+    openCode.add(moreRows.get(row)!);
+    const after = shown();
+    expect(after).toContain("line 20");
+    expect(after.some((l) => l.includes("more lines"))).toBe(false);
+  });
+});
+
+describe("shell-escaped file paths", () => {
+  test("a dropped file with spaces and brackets in its name is an attachment", () => {
+    const dir = join(HOME, ".cache"), name = "rexchat test (1).md", path = join(dir, name);
+    require("fs").mkdirSync(dir, { recursive: true });
+    writeFileSync(path, "hi");
+    try {
+      const escaped = path.replace(/([ ()])/g, "\\$1");
+      const r = splitAttachments("Build this:\n" + escaped);
+      expect(r.text).toBe("Build this:");
+      expect(r.files).toHaveLength(1);
+      expect(r.files[0].name).toBe(name);
+      expect(r.files[0].bytes).toBe(2);
+    } finally { require("fs").unlinkSync(path); }
   });
 });

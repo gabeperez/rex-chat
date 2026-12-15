@@ -9,14 +9,14 @@ import type { Img } from "./gfx.ts";
 import { FWD, KEY_END, SUBMIT, csiKey, csiName, keyName } from "./keys.ts";
 import { agentDraft, agyError, agyModel, codexError, dropPadding, modeLabel, aboveInput, parseArrowMenu, parseHistorySearch, parsePanel, parsePrompt, printedSince, parseRewind, plainText, readAgyFoot, readFoot, readSuggestion } from "./parsers.ts";
 import type { Foot, Panel, Prompt } from "./parsers.ts";
-import { draw, hits, lastPhotos, lineRow, panelSpan, plainOf, rowActs, rowDl, rowMsg, rowRef, screenCells, splitMemo, stackHits, threadRows } from "./render.ts";
+import { draw, hits, lastPhotos, lineRow, memo, panelSpan, plainOf, rowActs, rowDl, rowMsg, rowRef, screenCells, splitMemo, stackHits, threadRows } from "./render.ts";
 import { sourceSpan, wordAt } from "./pick.ts";
 import { foreground, kindOf, outOf, rexErr, rexRun, rexSeq } from "./rex.ts";
 import type { Proc } from "./rex.ts";
 import { AgySource, ClaudeSource, CodexSource, keepCopy, short } from "./sources.ts";
 import { HOME, REX, S, TEST, target, rexOpen, rs } from "./state.ts";
 import type { Msg, MsgRef, State } from "./state.ts";
-import { C, E, ESC_RE, IMAGE_EXT, PATH_RE, VIDEO_EXT, chips, links, prose, splitAttachments } from "./text.ts";
+import { C, E, ESC_RE, IMAGE_EXT, PATH_RE, VIDEO_EXT, chips, links, moreRows, openCode, prose, splitAttachments } from "./text.ts";
 import type { Attach } from "./text.ts";
 import { DARK, STYLE_FILE, T, THEME_FILE, THINK_FILE, applyTheme, chatStyle, fg, setStyle, setTermIsLight, setTheme, setThinking, setWelcomed, showThinking, themePref, welcomed } from "./theme.ts";
 import { checkUpdate, setAutoUpdate } from "./updates.ts";
@@ -188,7 +188,7 @@ export function send(text: string, submit = "enter") {
   S.scroll = 0;
 }
 
-export const stripPath = (p: string) => p.replace(/^['"]|['"]$/g, "").replace(/^file:\/\//, "").replace(/\\ /g, " ");
+export const stripPath = (p: string) => p.replace(/^['"]|['"]$/g, "").replace(/^file:\/\//, "").replace(/\\(.)/g, "$1");
 export const isFilePath = (p: string) => { try { return statSync(stripPath(p).replace(/^~/, HOME)).isFile(); } catch { return false; } };
 // A file path dropped or typed into the field (Rex types drops rather than pasting) becomes an attachment.
 export function absorbPaths() {
@@ -800,6 +800,7 @@ export function clickText(x: number, y: number): boolean {
   const row = cells.map((c) => (c === "" ? "\u0001" : c)).join("");
   const at = (i: number, len: number) => x - 1 >= i && x - 1 < i + len;
   for (const [label, content] of chips) { const i = row.indexOf(label); if (i >= 0 && at(i, label.length)) { copyText(content); return true; } }
+  for (const [label, body] of moreRows) { const i = row.indexOf(label); if (i >= 0 && at(i, label.length)) { openCode.add(body); memo.clear(); S.lastFrame = ""; draw(); return true; } }
   for (const m of row.matchAll(/https?:\/\/[^\s\u0001)\]>"']+/g)) if (at(m.index!, m[0].length)) {
     // On a wrapped link this row holds only its start; the message has all of it.
     const full = (rowMsg.get(y)?.match(/https?:\/\/[^\s)\]>"']+/g) || []).find((u) => u.startsWith(m[0]) && u.length > m[0].length);
