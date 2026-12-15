@@ -14,7 +14,7 @@ import { sourceSpan, wordAt } from "./pick.ts";
 import { foreground, kindOf, outOf, rexErr, rexRun, rexSeq } from "./rex.ts";
 import type { Proc } from "./rex.ts";
 import { AgySource, ClaudeSource, CodexSource, keepCopy, short } from "./sources.ts";
-import { HOME, REX, S, TEST, target, rs } from "./state.ts";
+import { HOME, REX, S, TEST, target, rexOpen, rs } from "./state.ts";
 import type { Msg, MsgRef, State } from "./state.ts";
 import { C, E, ESC_RE, IMAGE_EXT, PATH_RE, VIDEO_EXT, chips, links, prose, splitAttachments } from "./text.ts";
 import type { Attach } from "./text.ts";
@@ -826,15 +826,13 @@ export async function openPhotos(imgs: Img[]) {
   if (!files.length) return;
   S.flash = VIDEO_EXT.test(files[0]) ? "Opening video…" : "Opening photo…"; S.flashUntil = Date.now() + 3000;
   // One photo at a time: iOS shows only the last of several files, so the tapped one goes alone.
-  const pr = Bun.spawn([REX, ...rs(), "open", files[0]], { stdout: "ignore", stderr: "ignore" });
-  if (await pr.exited) { preview = { imgs, idx: 0 }; S.flash = ""; S.lastFrame = ""; draw(); }
+  if (await rexOpen([files[0]])) { preview = { imgs, idx: 0 }; S.flash = ""; S.lastFrame = ""; draw(); }
 }
 // Any other file opens the same way, in the device's default app for it.
 export async function openFile(path: string) {
   if (!existsSync(path)) { S.flash = "That file is gone"; S.flashUntil = Date.now() + 3000; draw(); return; }
   S.flash = "Opening " + (path.split("/").pop() || "file") + "…"; S.flashUntil = Date.now() + 3000; draw();
-  const pr = Bun.spawn([REX, ...rs(), "open", path], { stdout: "ignore", stderr: "ignore" });
-  if (await pr.exited) { S.flash = "Couldn't open it: no device is showing this pane"; S.flashUntil = Date.now() + 4000; }
+  if (await rexOpen([path])) { S.flash = "Couldn't open it: no device is showing this pane"; S.flashUntil = Date.now() + 4000; }
   else S.flash = "";
   S.lastFrame = ""; draw();
 }

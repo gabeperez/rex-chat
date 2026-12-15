@@ -29,6 +29,15 @@ export function setTarget(t: string) { target = t; }
 // Rex takes a pane id wherever a session goes, so every rex call is aimed at the agent pane's own
 // session ("-s", before the subcommand), even when this view runs somewhere else.
 export const rs = (): string[] => (target.startsWith("block:") ? ["-s", target] : []);
+// rex open sends a file to the device showing this pane. When that device is this computer, Rex
+// declines (there's nothing to send), so the file opens here in its default app instead.
+export async function rexOpen(args: string[]): Promise<number> {
+  const pr = Bun.spawn([REX, ...rs(), "open", ...args], { stdout: "ignore", stderr: "pipe" });
+  const [code, err] = await Promise.all([pr.exited, new Response(pr.stderr).text()]);
+  if (!code || !/another computer/i.test(err)) return code;
+  const opener = process.platform === "darwin" ? "open" : "xdg-open";
+  try { return await Bun.spawn([opener, ...args], { stdout: "ignore", stderr: "ignore" }).exited; } catch { return 1; }
+}
 
 // View state that more than one module changes.
 export const S = {
