@@ -1,7 +1,7 @@
 // Drawing a frame: the thread in the plain or BlueBubbles look (with pictures behind the text), the
 // text-only renderer, and the full-screen photo viewer.
 import { existsSync, statSync } from "fs";
-import { agentError, agentTitle, attached, choosePrompt, forwardKey, panel, panelKey, panelOpen, copyPick, copyText, openFile, cycleMode, foot, pending, preview, prompt, prunePending, screenNotes, search, searchMode, selectionOverlay, send, spin, state, stopAgent, suggestion, tick } from "./app.ts";
+import { agentError, agentTitle, attached, choosePrompt, forwardKey, panel, panelGoTo, panelKey, panelOpen, copyPick, copyText, openFile, cycleMode, foot, pending, preview, prompt, prunePending, screenNotes, search, searchMode, selectionOverlay, send, spin, state, stopAgent, suggestion, tick } from "./app.ts";
 import { slashMatches } from "./commands.ts";
 import { inputView } from "./editor.ts";
 import { CLEAR_IMAGES, FOUND, SELECT, badgePic, bubblePic, cellH, cellW, composePic, fillRect, fit, graphics, linkIcons, loadImg, pidCount, pillPic, place, placedLast, placedNow, putPic, stackFront, stackPic, swatch, transmit, trayPic, typingPic } from "./gfx.ts";
@@ -272,6 +272,7 @@ export function drawThreadGfx(W: number, H: number): string {
 
   const body: string[] = [];
   const layers: Layer[] = [];
+  let panelLines: { a: number; b: number } | null = null;
   // Clickable spots, by body line; mapped to screen rows once the scroll position is known.
   const lineActs: { line: number; c0: number; c1: number; fn: () => void }[] = [];
   type Stack = { line: number; rows: number; col: number; cols: number; key: string; imgs: Img[] };
@@ -502,11 +503,34 @@ export function drawThreadGfx(W: number, H: number): string {
   } else if (panelOpen() && panel) {
     // The agent's panel as it shows in the terminal, then keys to steer it: on a phone there's no
     // keyboard for arrows or Esc.
-    const lines = panel.lines.map((l) => fg(T.text) + clip(l, maxText) + C.reset);
+    // A long panel shows the part around its selected row; the selected row is highlighted, and
+    // every row can be tapped (once to select it, again to pick it).
+    const all = panel.lines, sel = panel.sel ?? -1;
+    const room = Math.max(6, H - 16);
+    let from = 0, to = all.length;
+    if (all.length > room) {
+      from = Math.max(0, Math.min(all.length - room, (sel >= 0 ? sel : all.length) - Math.floor(room / 2)));
+      to = Math.min(all.length, from + room);
+    }
+    // A row too wide closes up its column gaps first, so a list's second column (tool counts,
+    // settings' values) stays readable on a narrow screen.
+    const fit = (l: string) => (vis(l) > maxText ? l.replace(/(\S) {3,}/g, "$1  ") : l);
+    const width = Math.min(maxText, Math.max(...all.slice(from, to).map((l) => vis(fit(l))), 10));
+    const shown: { text: string; idx: number }[] = [];
+    if (from > 0) shown.push({ text: fg(T.blue) + `↑ ${from} more` + C.reset, idx: from - 1 });
+    for (let k = from; k < to; k++) {
+      const t = clip(fit(all[k]), width);
+      shown.push({ idx: k, text: k === sel ? bg(T.blue) + fg("255;255;255") + t.replace(/^(\s*)[❯›]/, "$1 ") + " ".repeat(Math.max(0, width - vis(t))) + C.reset : fg(T.text) + t + C.reset });
+    }
+    if (to < all.length) shown.push({ text: fg(T.blue) + `↓ ${all.length - to} more` + C.reset, idx: to });
+    const lines = shown.map((r) => r.text);
     if (body.length && body[body.length - 1] !== "") body.push("");
     if (plain) body.push(label(state.agent, T.orange, undefined, "panel"));
     close();
+    const startLine = body.length + (plain ? 0 : 1);
     if (plain) pushPlain(lines, "left"); else pushBubble(lines, "left", T.gray, T.text, true);
+    shown.forEach((r, k) => lineActs.push({ line: startLine + k, c0: 0, c1: width + 6, fn: () => { void panelGoTo(r.idx); } }));
+    panelLines = { a: startLine, b: startLine + shown.length - 1 };
     if (plain) body.push(""); else close();
     const keys: [string, string][] = [["↑", "up"], ["↓", "down"], ["←", "left"], ["→", "right"], ["Tab", "tab"], ["Enter", "enter"], ["Esc", "escape"]];
     let row = "  ", at = 2;
@@ -762,6 +786,7 @@ export function drawThreadGfx(W: number, H: number): string {
   }
   // Where a message's line is on screen now (above or below the thread when scrolled out of view).
   lineRow = (key, dl) => { const f = kFirst(key); return f < 0 ? null : firstRow + (f + dl - start); };
+  panelSpan = panelLines ? { r0: firstRow + (panelLines.a - start), r1: firstRow + (panelLines.b - start) } : null;
   rowActs = [];
   for (const a of lineActs) if (a.line >= start && a.line < end) rowActs.push({ row: firstRow + (a.line - start), c0: margin + 1 + a.c0, c1: margin + 1 + a.c1, fn: a.fn });
   const chipRow = (k: number) => top + avail + k + 1;
@@ -1045,6 +1070,8 @@ let anchor: { key: string; dl: number; off: number; scroll: number; avail: numbe
 // Each screen row's message line, for tap-to-select, and the reverse.
 export let rowDl = new Map<number, { key: string; dl: number }>();
 export let lineRow: (key: string, dl: number) => number | null = () => null;
+// The open panel's rows on screen, so the wheel over it moves its selection.
+export let panelSpan: { r0: number; r1: number } | null = null;
 export let rowActs: { row: number; c0: number; c1: number; fn: () => void; sheet?: boolean; btn?: boolean }[] = [];
 export const expandedSteps = new Set<string>();
 export let threadRows: [number, number] = [0, 0];

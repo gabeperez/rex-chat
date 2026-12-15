@@ -131,7 +131,9 @@ export function parseArrowMenu(screen: string): Prompt | null {
 // question chat mode can show as options. Every agent's normal screen ends with its input line, at
 // the left edge right under a rule ("❯" Claude, "›" Codex, ">" Antigravity); when that's gone, what
 // shows instead is a panel. Its key hint ("esc to close", "↑/↓ to navigate"...) goes under it.
-export type Panel = { lines: string[]; hint: string };
+// sel: the row the agent's own marker (❯ or ›) is on, the one Enter picks.
+export type Panel = { lines: string[]; hint: string; sel?: number };
+const withSel = (p: Panel): Panel => { const k = p.lines.findIndex((l) => /^\s*[❯›]\s/.test(l)); return k >= 0 ? { ...p, sel: k } : p; };
 // A rule may carry a label: Claude prints a named session's name in it ("──── PH Mod ─").
 const RULE = /^\s*[─━═▔▁]{20,}(\s[^─━═▔▁]{1,60}\s[─━═▔▁]*)?\s*$/;
 export const PANEL_HINT = /\b(esc|escape)\b[^·]*\b(close|cancel|exit|back|dismiss|done|clear|skip)\b|[←→↑↓]\s*(\/\s*[←→↑↓]\s*)?(to\b|navigate|switch)|\benter\b[^·]*\b(select|confirm|save|view|open|choose|toggle|continue)\b|\bspace\b[^·]*\b(select|toggle)\b/i;
@@ -185,7 +187,7 @@ export function parsePanel(screen: string): Panel | null {
     if (h < 0) return null;
     const body = below.slice(0, h).filter((l, i, a) => l.trim() || (i > 0 && i < a.length - 1));
     while (body.length && !body[0].trim()) body.shift();
-    return body.length ? { lines: body.map((l) => l.replace(/^\s{0,2}/, "")), hint: below[h].trim() } : null;
+    return body.length ? withSel({ lines: body.map((l) => l.replace(/^\s{0,2}/, "")), hint: below[h].trim() }) : null;
   }
   // The agent quit and its shell is back: that's not a panel.
   if (/[%$#]$/.test(lines[lines.length - 1])) return null;
@@ -196,8 +198,9 @@ export function parsePanel(screen: string): Panel | null {
     if (PANEL_HINT.test(lines[i]) && !/tab Complete/i.test(lines[i])) { hint = i; break; }
   }
   const end = hint >= 0 ? hint : lines.length;
-  // The panel starts after the last rule above it, at most 30 rows up.
-  let top = Math.max(0, end - 30);
+  // The panel starts after the last rule above it. Long lists (/mcp, /config) run well past a
+  // screen, so the whole panel is kept and the view shows the part around the selected row.
+  let top = Math.max(0, end - 150);
   for (let i = end - 1; i >= top; i--) if (RULE.test(lines[i])) { top = i + 1; break; }
   const body = lines.slice(top, end);
   while (body.length && !body[0].trim()) body.shift();
@@ -205,7 +208,7 @@ export function parsePanel(screen: string): Panel | null {
   if (!body.length) return null;
   // Trim the indent all rows share, so the panel sits flush in the card.
   const ind = Math.min(...body.filter((l) => l.trim()).map((l) => l.match(/^\s*/)![0].length));
-  return { lines: body.map((l) => l.slice(Math.min(ind, l.match(/^\s*/)![0].length))), hint: hint >= 0 ? lines[hint].trim() : "" };
+  return withSel({ lines: body.map((l) => l.slice(Math.min(ind, l.match(/^\s*/)![0].length))), hint: hint >= 0 ? lines[hint].trim() : "" });
 }
 // Claude's rewind picker (double Esc or /rewind): your earlier messages, unnumbered, with what each
 // would undo on the line under it. Entries are told from those lines by matching your messages.

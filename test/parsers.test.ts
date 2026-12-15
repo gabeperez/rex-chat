@@ -241,6 +241,14 @@ describe("agent panels", () => {
     const p = parsePanel(["old reply", "▔".repeat(60), "  Status   Config   Usage", "", "  Model:   Opus", "  Email:   someone", "", "  ←/→ to switch · esc to close"].join("\n"));
     expect(p).toEqual({ lines: ["Status   Config   Usage", "", "Model:   Opus", "Email:   someone"], hint: "←/→ to switch · esc to close" });
   });
+  test("a long list keeps every row and knows the selected one", async () => {
+    const { parsePanel } = await import("../src/parsers.ts");
+    const rows = Array.from({ length: 60 }, (_, i) => `  ${i === 3 ? "❯" : " "} ✔ server ${i}        ${i} tools`);
+    const p = parsePanel(["old reply", "─".repeat(60), "  MCP servers", "", ...rows, "", "  ↑/↓ to navigate · enter to view · esc to close"].join("\n"))!;
+    expect(p.lines.length).toBe(62);
+    expect(p.sel).toBe(5);
+    expect(p.lines[5]).toContain("server 3");
+  });
   test("a scrolling report with no hint is still a panel", async () => {
     const { parsePanel } = await import("../src/parsers.ts");
     expect(parsePanel(["  Total      ~329 tok/turn", "", "  Current session        ↓"].join("\n"))).toEqual({ lines: ["Total      ~329 tok/turn", "", "Current session        ↓"], hint: "" });

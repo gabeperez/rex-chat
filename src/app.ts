@@ -9,7 +9,7 @@ import type { Img } from "./gfx.ts";
 import { FWD, KEY_END, SUBMIT, csiKey, csiName, keyName } from "./keys.ts";
 import { agentDraft, agyError, agyModel, codexError, dropPadding, modeLabel, aboveInput, parseArrowMenu, parsePanel, parsePrompt, printedSince, parseRewind, plainText, readAgyFoot, readFoot, readSuggestion } from "./parsers.ts";
 import type { Foot, Panel, Prompt } from "./parsers.ts";
-import { draw, hits, lastPhotos, lineRow, plainOf, rowActs, rowDl, rowMsg, rowRef, screenCells, splitMemo, stackHits, threadRows } from "./render.ts";
+import { draw, hits, lastPhotos, lineRow, panelSpan, plainOf, rowActs, rowDl, rowMsg, rowRef, screenCells, splitMemo, stackHits, threadRows } from "./render.ts";
 import { sourceSpan, wordAt } from "./pick.ts";
 import { foreground, kindOf, outOf, rexErr, rexRun, rexSeq } from "./rex.ts";
 import type { Proc } from "./rex.ts";
@@ -509,6 +509,44 @@ export function panelKey(k: string) {
   const named = /^(up|down|left|right|enter|escape|tab|shift\+tab|backspace|space|pageup|pagedown|home|end|ctrl\+[a-z])$/.test(k);
   rexSeq([named ? ["send-key", "-b", target, k] : ["send", "-b", target, k]]).then(() => setTimeout(() => { lastCap = 0; pollPrompt(); }, 150));
 }
+// Tapping a panel row moves the agent's selection there with arrow keys, one at a time, reading
+// the screen after each (headers and blank rows are skipped by the agent, so a count can't be
+// trusted). Tapping the selected row presses Enter.
+const rowText = (l: string) => l.replace(/^\s*[❯›]?\s*/, "").trim();
+let seeking = false;
+export async function panelGoTo(idx: number) {
+  if (!panel || !target || TEST || seeking) return;
+  if (panel.sel === undefined) return;
+  if (idx === panel.sel) { panelKey("enter"); return; }
+  const want = rowText(panel.lines[idx] || "");
+  if (!want) return;
+  seeking = true;
+  let dir = "";
+  try {
+    for (let k = 0; k < 80; k++) {
+      const p: Panel | null = panel;
+      if (!p || p.sel === undefined) break;
+      const rows = p.lines.map(rowText), at = rows.indexOf(want);
+      if (at < 0 || at === p.sel) break;
+      const d = at < p.sel ? "up" : "down";
+      if (dir && d !== dir) break; // passed it: that row can't be selected
+      dir = d;
+      const was = p.sel;
+      await rexSeq([["send-key", "-b", target, d]]);
+      const t = plainText(dropPadding(await outOf([REX, ...rs(), "capture", "-b", target, "--format", "vt", "--trim"])));
+      const pn = parsePanel(t);
+      panel = pn; S.lastFrame = ""; draw();
+      if (!pn || pn.sel === was) break; // the agent didn't move: the list's end
+    }
+  } finally { seeking = false; }
+}
+// Over a panel, the wheel moves its selection, the way scrolling a list does.
+let wheelKeyAt = 0;
+export function panelWheel(up: boolean) {
+  if (Date.now() - wheelKeyAt < 50) return;
+  wheelKeyAt = Date.now();
+  panelKey(up ? "up" : "down");
+}
 export let foot: Foot = { mode: "", extras: [], ctx: "", compacting: false };
 // Shift+Tab, as in Claude Code: the next mode. "/mode plan" presses it until that mode is on.
 export let cycling = false;
@@ -795,6 +833,7 @@ export function onMouse(b: number, x: number, y: number, press: boolean) {
     if (wheelSwallow && !wheelBurstStart()) return;
     const st = stackHits.find((h) => y >= h.r0 && y <= h.r1 && x >= h.c0 && x <= h.c1);
     if (st && (b === 66 || b === 67)) { const n = st.imgs.length; stackFront.set(st.key, ((stackFront.get(st.key) ?? 0) + (fwd ? 1 : n - 1)) % n); return; }
+    if (panelOpen() && (b === 64 || b === 65) && panelSpan && y >= panelSpan.r0 && y <= panelSpan.r1) { panelWheel(b === 64); return; }
     if (b === 64) S.scroll += 3; else if (b === 65) S.scroll = Math.max(0, S.scroll - 3);
     return;
   }
