@@ -12,13 +12,22 @@ import { DARK, T, fg, rgb } from "./theme.ts";
 // Rex draws kitty-protocol images. Each picture is converted once to a PNG thumbnail with sips,
 // sent to the terminal once under an id, then placed wherever its card lands on screen.
 export const THUMBS = join(HOME, ".cache", "rex-chat", "thumbs");
-export type Img = { id: number; src: string; png: string; w: number; h: number; name: string };
+export type Img = { id: number; src: string; png: string; w: number; h: number; name: string; mt?: number };
 export const imgCache = new Map<string, Img | null>();
 export let nextImgId = 4100;
 export const transmitted = new Set<number>();
 export const converting = new Set<string>();
+// An agent often overwrites the same file (chart.png, then chart.png again), so a cached photo is
+// checked against the file's modification time and reloaded if it changed.
 export function loadImg(src: string): Img | null {
-  if (imgCache.has(src)) return imgCache.get(src)!;
+  if (imgCache.has(src)) {
+    const hit = imgCache.get(src)!;
+    if (!hit?.mt) return hit;
+    let mt = 0;
+    try { mt = statSync(src).mtimeMs; } catch { return hit; }
+    if (mt === hit.mt) return hit;
+    imgCache.delete(src);
+  }
   if (!existsSync(src) && recovered.has(src)) { const im = loadImg(recovered.get(src)!); if (im) imgCache.set(src, im); return im; }
   let img: Img | null = null;
   try {
@@ -41,7 +50,7 @@ export function loadImg(src: string): Img | null {
     // Width and height sit in the PNG header (IHDR), bytes 16 to 23.
     const fd = openSync(png, "r"), hd = Buffer.alloc(24); readSync(fd, hd, 0, 24, 0); closeSync(fd);
     const w = hd.readUInt32BE(16), h = hd.readUInt32BE(20);
-    if (w && h) img = { id: nextImgId++, src, png, w, h, name: src.split("/").pop() || src };
+    if (w && h) img = { id: nextImgId++, src, png, w, h, name: src.split("/").pop() || src, mt: st.mtimeMs };
   } catch {}
   if (img) imgCache.set(src, img);
   return img;
