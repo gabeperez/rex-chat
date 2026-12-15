@@ -1,3 +1,5 @@
+<p align="center"><img src="media/logo.png" width="128" height="128" alt="rex-chat icon: a blue chat bubble holding a terminal prompt"></p>
+
 # rex-chat
 
 Chat mode for [Rex](https://www.superlogical.com/rex). It shows a Claude Code, Codex or Antigravity pane as a plain conversation: your messages and the agent's replies, with code and tool output hidden. While the agent works you see a typing bubble and the time elapsed.
