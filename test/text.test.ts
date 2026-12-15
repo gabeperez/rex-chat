@@ -157,3 +157,16 @@ describe("pasted text", () => {
     expect(unwrapPastes('see this: <pasted_content id="a1">x</pasted_content id="a1"> ok')).toBe("see this: x ok");
   });
 });
+
+describe("long code lines", () => {
+  test("wrap onto indented rows instead of being cut, breaking at spaces", () => {
+    const md = "```\ncd ~/code/app && npx wrangler secret put GOOGLE_MAPS_API_KEY --env production\n```";
+    const rows = prose(md).flatMap((l) => wrap(l, 40)).map((r) => r.replace(/\x1b\[[0-9;]*m/g, ""));
+    const code = rows.slice(1);
+    expect(code.join(" ").replace(/\s+/g, " ").trim()).toBe("cd ~/code/app && npx wrangler secret put GOOGLE_MAPS_API_KEY --env production");
+    expect(code.length).toBeGreaterThan(1);
+    expect(code.every((r) => [...r].length === 40)).toBe(true);
+    expect(code.slice(1).every((r) => r.startsWith("   "))).toBe(true);
+    expect(rows.join("")).not.toContain("…");
+  });
+});

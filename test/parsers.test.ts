@@ -7,6 +7,7 @@ import {
   codexError,
   dropPadding,
   parseArrowMenu,
+  parseHistorySearch,
   parsePrompt,
   parseRewind,
   plainText,
@@ -295,4 +296,47 @@ test("a tall draft in Claude's input box is not a panel", () => {
 test("a named session's labeled rule still marks Claude's input box", () => {
   const screen = ["⏺ Working on it.", "", "─".repeat(50) + " PH Mod ─", "❯ ", "─".repeat(60), "", "  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt"].join("\n");
   expect(parsePanel(screen)).toBeNull();
+});
+
+describe("checkbox questions, tabs and amend", () => {
+  test("Claude's multi-select question: checkboxes, its tabs, and no stray Next", () => {
+    const screen = ["─".repeat(60), "  Ask  Cities ✔   Units   Submit", "", "  Which cities should be added?", "  ❯ 1. [✔] Paris", "           Add a Paris forecast.", "    2. [ ] London", "           Add a London forecast.", "    3. [ ] Type something else", "       Next", "", "  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel"].join("\n");
+    const p = parsePrompt(screen)!;
+    expect(p.multi).toBe(true);
+    expect(p.tabs).toBe("Cities ✔   Units   Submit");
+    expect(p.options.map((o) => o.label)).toEqual(["[✔] Paris", "[ ] London", "[ ] Type something else"]);
+    expect(p.options[2].desc).toBe("");
+    expect(p.question).toEqual(["Which cities should be added?"]);
+  });
+  test("Antigravity's multi-select question submits with Enter", () => {
+    const screen = ["Question 1/1: Which cities would you like to add?", "", "> 1. [ ] Paris", "  2. [x] London", "  4. Write-in...".replace("4", "3"), "", "  ↑/↓ Navigate · space Toggle · enter Submit · esc Skip"].join("\n");
+    const p = parsePrompt(screen)!;
+    expect(p.multi).toBe(true);
+    expect(p.hint).toContain("enter Submit");
+    expect(p.tabs).toBeUndefined();
+  });
+  test("a permission prompt that takes words with a choice", () => {
+    const screen = [" Do you want to proceed?", " ❯ 1. Yes", "   2. Yes, and don't ask again", "   3. No", "", " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"].join("\n");
+    const p = parsePrompt(screen)!;
+    expect(p.amend).toBe(true);
+    expect(p.multi).toBeUndefined();
+  });
+  test("an ordinary question is neither", () => {
+    const p = parsePrompt(["Allow running tests?", "", "❯ 1. Yes", "  2. No"].join("\n"))!;
+    expect(p.multi || p.amend || p.tabs).toBeFalsy();
+  });
+});
+
+describe("Claude's prompt history search", () => {
+  test("the query and the match, on a wide pane", () => {
+    const screen = ["⏺ Done.", "", "─".repeat(40), "❯ What does this project do?", "─".repeat(40), "  search prompts: what does  ⏵⏵ accept edits on (shift+tab to cycle)"].join("\n");
+    expect(parseHistorySearch(screen)!.lines).toEqual(["⌕ what does", "", "What does this project do?"]);
+  });
+  test("a narrow pane wraps the label over two rows", () => {
+    const screen = ["─".repeat(30), "❯ Run the shell command", "─".repeat(30), "  search         Run the  ⏵⏵ accept edits", "  prompts:"].join("\n");
+    expect(parseHistorySearch(screen)!.lines[0]).toBe("⌕ Run the");
+  });
+  test("no search, no panel", () => {
+    expect(parseHistorySearch(box(30, "❯ hello"))).toBeNull();
+  });
 });

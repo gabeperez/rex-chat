@@ -1,5 +1,5 @@
 // The slash-command menu: the agent's own commands, your custom commands and skills, and chat mode's.
-import { existsSync, readFileSync, readdirSync } from "fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "fs";
 import { join } from "path";
 import { prompt, searchMode, state } from "./app.ts";
 import { foreground } from "./rex.ts";
@@ -73,8 +73,43 @@ export function loadCommands(): Cmd[] {
   for (const [n, d] of CHAT_CMDS) if (!out.has(n) || OURS.has(n)) out.set(n, d);
   return [...out].map(([name, desc]) => ({ name, desc }));
 }
+// Files in the agent's folder for "@" mentions, as its own input offers: a few levels deep, skipping
+// dot folders and dependencies, read again at most every 30 seconds.
+let fileList: { cwd: string; at: number; files: string[] } | null = null;
+function agentFiles(): string[] {
+  if (fileList && Date.now() - fileList.at < 30000) return fileList.files;
+  const cwd = foreground(target)?.cwd || "";
+  if (!cwd) return [];
+  const files: string[] = [];
+  const walk = (rel: string, depth: number) => {
+    let names: string[] = [];
+    try { names = readdirSync(join(cwd, rel)); } catch { return; }
+    for (const n of names.sort()) {
+      if (files.length > 2000 || n.startsWith(".") || n === "node_modules" || n === "__pycache__") continue;
+      const r = rel ? rel + "/" + n : n;
+      let dir = false;
+      try { dir = statSync(join(cwd, r)).isDirectory(); } catch { continue; }
+      files.push(dir ? r + "/" : r);
+      if (dir && depth < 3) walk(r, depth + 1);
+    }
+  };
+  walk("", 0);
+  fileList = { cwd, at: Date.now(), files };
+  return files;
+}
+export const AT_TOKEN = /(^|\s)@([^\s@]*)$/;
+function atMatches(): Cmd[] {
+  const m = S.input.match(AT_TOKEN);
+  if (!m) return [];
+  const q = m[2].toLowerCase(), files = agentFiles();
+  const base = (f: string) => f.replace(/\/$/, "").split("/").pop()!.toLowerCase();
+  const first = files.filter((f) => base(f).startsWith(q));
+  const more = files.filter((f) => !first.includes(f) && f.toLowerCase().includes(q));
+  return [...first, ...more].slice(0, 6).map((f) => ({ name: "@" + f, desc: "" }));
+}
 export function slashMatches(): Cmd[] {
-  if (searchMode || prompt || !/^\/\S*$/.test(S.input)) return [];
+  if (searchMode || prompt) return [];
+  if (!/^\/\S*$/.test(S.input)) { const a = atMatches(); if (S.menuSel >= a.length) S.menuSel = 0; return a; }
   commands ??= loadCommands();
   const q = S.input.slice(1).toLowerCase();
   const first = commands.filter((c) => c.name.slice(1).toLowerCase().startsWith(q));

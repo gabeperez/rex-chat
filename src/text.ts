@@ -145,8 +145,21 @@ export function sgrOpen(s: string): string {
 }
 export function wrap(line: string, width: number): string[] {
   if (line.startsWith(CODE_MARK)) {
-    const body = clip(line.slice(1), width);
-    return [body + " ".repeat(Math.max(0, width - vis(body))) + "\x1b[49m" + C.reset];
+    // A long code line wraps onto indented rows instead of being cut: a command has to be readable
+    // whole. (Copying the block still gives the original line.)
+    const fill = (r: string) => r + " ".repeat(Math.max(0, width - vis(r))) + "\x1b[49m" + C.reset;
+    const rows: string[] = [];
+    let cur = line.slice(1);
+    for (let g = 0; vis(cur) > width && width > 8 && g < 200; g++) {
+      let [head, rest] = cutVis(cur, width);
+      // Break at the last space in the row's back half, so words and flags stay whole.
+      const sp = head.replace(ESC_RE, "").lastIndexOf(" ");
+      if (sp > width / 2) [head, rest] = cutVis(cur, sp + 1);
+      rows.push(fill(head));
+      cur = panelBg() + "   " + sgrOpen(head).replace(/\x1b\[49m/g, "") + rest;
+    }
+    rows.push(fill(cur));
+    return rows;
   }
   if (line.startsWith(ROW_MARK)) return [clip(line.slice(1), width)];
   if (line.startsWith(TABLE_MARK)) return layTable(JSON.parse(line.slice(1)), width);

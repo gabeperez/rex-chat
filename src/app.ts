@@ -2,12 +2,12 @@
 // questions and modes read off its screen, and the main loop. rexchat.ts runs dump() or startView().
 import { existsSync, readFileSync, statSync, mkdirSync, watch } from "fs";
 import { join } from "path";
-import { agentHas, slashMatches } from "./commands.ts";
+import { AT_TOKEN, agentHas, slashMatches } from "./commands.ts";
 import { anchor, clickField, cur, editKey, fieldSel, insertText, lineMove, setAnchor, syncCur } from "./editor.ts";
 import { CLEAR_IMAGES, FOUND, SELECT, cellH, cellW, fillRect, freeIdlePics, picMissing, picSent, picUsed, pics, setCellSize, stackFront } from "./gfx.ts";
 import type { Img } from "./gfx.ts";
 import { FWD, KEY_END, SUBMIT, csiKey, csiName, keyName } from "./keys.ts";
-import { agentDraft, agyError, agyModel, codexError, dropPadding, modeLabel, aboveInput, parseArrowMenu, parsePanel, parsePrompt, printedSince, parseRewind, plainText, readAgyFoot, readFoot, readSuggestion } from "./parsers.ts";
+import { agentDraft, agyError, agyModel, codexError, dropPadding, modeLabel, aboveInput, parseArrowMenu, parseHistorySearch, parsePanel, parsePrompt, printedSince, parseRewind, plainText, readAgyFoot, readFoot, readSuggestion } from "./parsers.ts";
 import type { Foot, Panel, Prompt } from "./parsers.ts";
 import { draw, hits, lastPhotos, lineRow, panelSpan, plainOf, rowActs, rowDl, rowMsg, rowRef, screenCells, splitMemo, stackHits, threadRows } from "./render.ts";
 import { sourceSpan, wordAt } from "./pick.ts";
@@ -236,7 +236,9 @@ export function quit() {
   if (!rexRun(["do", "chat_mode_exit", "-s", target, "--args", JSON.stringify({ agent: target })])) rexRun(["focus", target]);
   bye();
 }
-export async function takeDraft() {
+// fromStart: the agent's cursor sits at the start of its input (after a history search), so each row
+// is cleared forwards instead of backwards.
+export async function takeDraft(fromStart = false) {
   if (TEST) return;
   const d = agentDraft(dropPadding(await outOf([REX, ...rs(), "capture", "-b", target, "--format", "vt", "--trim"])));
   if (!d.text || S.input) return;
@@ -244,7 +246,7 @@ export async function takeDraft() {
   // A queued message brought back to edit is no longer queued.
   pending = pending.filter((p) => p.text.trim() !== d.text.trim());
   const keys: string[][] = [];
-  for (let k = 0; k < d.lines; k++) { keys.push(["send-key", "-b", target, "ctrl+u"]); if (k < d.lines - 1) keys.push(["send-key", "-b", target, "backspace"]); }
+  for (let k = 0; k < d.lines; k++) { keys.push(["send-key", "-b", target, fromStart ? "ctrl+k" : "ctrl+u"]); if (k < d.lines - 1) keys.push(["send-key", "-b", target, fromStart ? "delete" : "backspace"]); }
   rexSeq(keys);
 }
 export let draftReturned = false;
@@ -356,7 +358,7 @@ export function startView() {
     // While an agent panel is open, keys go to it (Esc closes it there instead of leaving chat mode).
     // Mouse taps, focus and terminal replies still come here.
     if (panelOpen() && !searchMode && !/^\x1b(\[<|\[I|\[O|_G|\]|\[6;|\[200~)/.test(s)) {
-      const keys: Record<string, string> = { "\x1b": "escape", "\x1b\x1b": "escape", "\r": "enter", "\t": "tab", "\x1b[Z": "shift+tab", "\x1b[A": "up", "\x1b[B": "down", "\x1b[C": "right", "\x1b[D": "left", "\x7f": "backspace", "\b": "backspace", " ": "space", "\x1b[5~": "pageup", "\x1b[6~": "pagedown", "\x03": "ctrl+c" };
+      const keys: Record<string, string> = { "\x1b": "escape", "\x1b\x1b": "escape", "\r": "enter", "\t": "tab", "\x1b[Z": "shift+tab", "\x1b[A": "up", "\x1b[B": "down", "\x1b[C": "right", "\x1b[D": "left", "\x7f": "backspace", "\b": "backspace", " ": "space", "\x1b[5~": "pageup", "\x1b[6~": "pagedown", "\x03": "ctrl+c", "\x12": "ctrl+r" };
       // A second Esc while the same panel is still up leaves chat mode, so a panel the agent won't
       // close (or one misread from the screen) can never trap you.
       // It only counts when the panel didn't change since the first Esc: going back a level in a
@@ -415,6 +417,9 @@ export function startView() {
         } else if ((k === "\x1b[A" || k === "\x1b[B") && slashMatches().length) {
           const n = slashMatches().length;
           S.menuSel = (S.menuSel + (k === "\x1b[A" ? n - 1 : 1)) % n;
+        } else if (prompt && !S.input && (k === "\x1b[C" || k === "\x1b[D")) {
+          // Claude's questions come in tabs; Left and Right switch them, as in the terminal.
+          panelKey(k === "\x1b[C" ? "right" : "left");
         } else if (!searchMode && (k === "\x1b[A" || k === "\x1b[B") && S.input.includes("\n") && lineMove(k === "\x1b[A" ? -1 : 1, false)) {
           // Up and Down move between the lines of a message of several lines.
         } else if (!searchMode && editKey(csiName(k))) {
@@ -450,6 +455,8 @@ export function startView() {
       // With text in the field it still does, unless the question takes an answer in words.
       if (prompt && (!S.input || !prompt.options.some((o) => WRITE_IN.test(o.label))) && /^[1-9]$/.test(ch) && +ch <= prompt.options.length) { choosePrompt(+ch - 1); continue; }
       const menu = slashMatches();
+      // An "@" file from the menu replaces the half-typed name (Tab or Enter; Enter doesn't send it).
+      if (menu.length && menu[0].name.startsWith("@") && (ch === "\t" || ch === "\r")) { S.input = S.input.replace(AT_TOKEN, (_m, sp) => sp + menu[S.menuSel].name + (menu[S.menuSel].name.endsWith("/") ? "" : " ")); S.menuSel = 0; continue; }
       if (menu.length && ch === "\t") { S.input = menu[S.menuSel].name + " "; S.menuSel = 0; continue; }
       if (ch === "\t" && !S.input && suggestion && !state.working) { S.input = suggestion; continue; }
       if (ch === "\x03") { if (S.input) S.input = ""; else if (state.working) stopAgent(); else { S.flash = "Nothing to stop · Esc leaves chat mode"; S.flashUntil = Date.now() + 2000; } }
@@ -460,6 +467,7 @@ export function startView() {
         // A question is open: Enter there picks the highlighted option, so typed text must not be sent
         // as a message. It answers through the question's own write-in option, or waits in the field.
         if (prompt && S.input.trim() && !/^\/\S/.test(S.input.trim())) { answerInWords(S.input); continue; }
+        if (prompt?.multi && !S.input.trim()) { promptDone(); continue; }
         const t = S.input; S.input = ""; send(t);
       }
       else if (ch === "\x7f" || ch === "\b") { if (S.input) editKey("backspace"); else attached.pop(); }
@@ -501,7 +509,7 @@ export let prompt: Prompt | null = null, promptHold = 0, capBusy = false, lastCa
 // A panel an agent command opened that isn't a question (settings, status, lists): chat mode mirrors
 // it and passes keys through, so no command leaves you stuck behind the hidden terminal.
 export let panel: Panel | null = null;
-let panelEscAt = 0, panelEscWas = "";
+let panelEscAt = 0, panelEscWas = "", histOpen = false;
 export const panelOpen = () => !!panel && !prompt && !preview;
 // Keys for the panel: named keys go as keys; letters, digits and punctuation are typed.
 export function panelKey(k: string) {
@@ -596,7 +604,11 @@ export function pollPrompt() {
       if (np && !prompt) notify(`${state.agent} needs you`, np.question[0] || np.options.map((o) => o.label).join(" / "));
       prompt = np; S.lastFrame = ""; draw();
     }
-    const pn = np ? null : parsePanel(t);
+    const hs = !np && state.agent === "Claude" ? parseHistorySearch(t) : null;
+    const pn = np ? null : hs ?? parsePanel(t);
+    // The search ends with the match in Claude's input: bring it into the field.
+    if (histOpen && !hs) setTimeout(() => { void takeDraft(true); }, 300);
+    histOpen = !!hs;
     if (JSON.stringify(pn) !== JSON.stringify(panel)) { panel = pn; S.lastFrame = ""; draw(); }
   }).catch(() => {}).finally(() => { capBusy = false; });
 }
@@ -608,6 +620,15 @@ export const WRITE_IN = /type something|something else|write-in|^other\b|tell \w
 export function answerInWords(text: string) {
   if (!prompt) return;
   const k = prompt.options.findIndex((o) => WRITE_IN.test(o.label));
+  // Claude's permission prompts take words with "No" (Tab amends the highlighted choice): "No, <words>".
+  const no = prompt.amend ? prompt.options.findIndex((o) => /^No\b/.test(o.label)) : -1;
+  if (k < 0 && no >= 0) {
+    const d = no - prompt.cur;
+    rexSeq([...Array(Math.abs(d)).fill(d > 0 ? "down" : "up").map((key) => ["send-key", "-b", target, key]), ["send-key", "-b", target, "tab"], 400, ["send", "-b", target, "--", text.trim()], 350, ["send-key", "-b", target, "enter"]]);
+    S.input = ""; S.flash = `Told ${state.agent}: ${short(text.trim(), 50)}`; S.flashUntil = Date.now() + 2500;
+    prompt = null; promptHold = Date.now() + 1200; S.lastFrame = "";
+    return;
+  }
   if (k < 0) { S.flash = "Pick an option first (tap it or press its number), or Esc to cancel"; S.flashUntil = Date.now() + 3500; S.lastFrame = ""; return; }
   S.input = "";
   choosePrompt(k);
@@ -628,9 +649,26 @@ export function choosePrompt(k: number) {
     setTimeout(() => { takeDraft(); }, 900);
   } else if (rewindPick && /Never mind|Summarize|^Restore code$/.test(o.label)) rewindPick = "";
   const d = k - prompt.cur;
-  rexSeq([...Array(Math.abs(d)).fill(d > 0 ? "down" : "up"), "enter"].map((key) => ["send-key", "-b", target, key]));
+  const moves = Array(Math.abs(d)).fill(d > 0 ? "down" : "up");
+  // A checkbox ticks with Space in Claude Code and Antigravity; Enter would move on (or submit an
+  // empty answer), so the question stays open until you tap Next.
+  if (prompt.multi && /^\[/.test(o.label)) {
+    rexSeq([...moves, "space"].map((key) => ["send-key", "-b", target, key]));
+    S.flash = `${/^\[ \]/.test(o.label) ? "Ticked" : "Unticked"}: ${short(o.label.replace(/^\[.\]\s*/, ""), 50)}`; S.flashUntil = Date.now() + 2000;
+    prompt.cur = k; S.lastFrame = ""; return;
+  }
+  rexSeq([...moves, "enter"].map((key) => ["send-key", "-b", target, key]));
   S.flash = `Chose: ${short(prompt.options[k].label, 50)}`; S.flashUntil = Date.now() + 2000;
   prompt = null; promptHold = Date.now() + 1200; S.lastFrame = "";
+}
+// Moves on from a question of checkboxes: Antigravity submits with Enter; Claude goes to its next
+// question (or its Submit page) with Right.
+export function promptDone() {
+  if (!prompt) return;
+  const key = /enter submit/i.test(prompt.hint || "") ? "enter" : "right";
+  rexSeq([["send-key", "-b", target, key]]);
+  if (key === "enter") { prompt = null; promptHold = Date.now() + 1200; }
+  S.lastFrame = "";
 }
 export function stopAgent() {
   // The agent puts the interrupted message back in its own input; bring it back here instead.

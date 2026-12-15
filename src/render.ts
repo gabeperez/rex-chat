@@ -1,8 +1,8 @@
 // Drawing a frame: the thread in the plain or BlueBubbles look (with pictures behind the text), the
 // text-only renderer, and the full-screen photo viewer.
 import { existsSync, statSync } from "fs";
-import { agentError, agentTitle, attached, choosePrompt, forwardKey, panel, panelGoTo, panelKey, panelOpen, copyPick, copyText, openFile, cycleMode, foot, pending, preview, prompt, prunePending, screenNotes, search, searchMode, selectionOverlay, send, spin, state, stopAgent, suggestion, tick } from "./app.ts";
-import { slashMatches } from "./commands.ts";
+import { agentError, agentTitle, attached, choosePrompt, promptDone, forwardKey, panel, panelGoTo, panelKey, panelOpen, copyPick, copyText, openFile, cycleMode, foot, pending, preview, prompt, prunePending, screenNotes, search, searchMode, selectionOverlay, send, spin, state, stopAgent, suggestion, tick } from "./app.ts";
+import { AT_TOKEN, slashMatches } from "./commands.ts";
 import { inputView } from "./editor.ts";
 import { CLEAR_IMAGES, FOUND, SELECT, badgePic, bubblePic, cellH, cellW, composePic, fillRect, fit, graphics, linkIcons, loadImg, pidCount, pillPic, place, placedLast, placedNow, putPic, stackFront, stackPic, swatch, transmit, trayPic, typingPic } from "./gfx.ts";
 import type { Img, Pic } from "./gfx.ts";
@@ -480,7 +480,8 @@ export function drawThreadGfx(W: number, H: number): string {
   if (prompt) {
     const q: string[] = [];
     prompt.question.forEach((l, k) => q.push(...wrap(k === 0 ? C.bold + l + C.reset : l, maxText)));
-    const lines: string[] = [...q];
+    // Claude's tabs, so a prompt of several questions says so ("Cities ✔  Units  Submit").
+    const lines: string[] = prompt.tabs ? [...wrap(fg(T.sub) + prompt.tabs + C.reset, maxText), "", ...q] : [...q];
     if (q.length) lines.push("");
     const optLine: number[] = [];
     prompt.options.forEach((o, k) => {
@@ -499,7 +500,13 @@ export function drawThreadGfx(W: number, H: number): string {
       for (let r = optLine[k]; r < end; r++) lineActs.push({ line: first + r, c0: 0, c1: maxText + 6, fn: () => choosePrompt(k) });
     });
     if (plain) body.push(""); else close();
-    body.push("  " + fg(T.sub) + `Tap an option or press its number` + C.reset, "");
+    if (prompt.multi) {
+      // Ticking doesn't move on; this row (or Enter in an empty field) does.
+      const at = body.length, next = /enter submit/i.test(prompt.hint || "") ? "Submit ›" : "Next ›";
+      body.push("  " + fg(T.blue) + C.bold + next + C.reset + fg(T.sub) + "  or Enter" + C.reset);
+      lineActs.push({ line: at, c0: 0, c1: maxText + 6, fn: promptDone });
+      body.push("  " + fg(T.sub) + `Tap options to tick them, or press their numbers` + C.reset, "");
+    } else body.push("  " + fg(T.sub) + (prompt.amend ? `Tap an option, or type what to do instead` : prompt.tabs ? `Tap an option · ←/→ switch questions` : `Tap an option or press its number`) + C.reset, "");
   } else if (panelOpen() && panel) {
     // The agent's panel as it shows in the terminal, then keys to steer it: on a phone there's no
     // keyboard for arrows or Esc.
@@ -803,7 +810,7 @@ export function drawThreadGfx(W: number, H: number): string {
   }
   if (replyRow >= 0) rowActs.push({ row: chipRow(replyRow), c0: margin + 1, c1: margin + inner, fn: () => { S.replyTo = null; } });
   const menuRow0 = rows.length - barRows - chipRows.length + 1 + menuTop;
-  menu.forEach((c, k) => rowActs.push({ row: menuRow0 + k, c0: margin + 1, c1: margin + inner, fn: () => { S.input = c.name + " "; S.menuSel = 0; } }));
+  menu.forEach((c, k) => rowActs.push({ row: menuRow0 + k, c0: margin + 1, c1: margin + inner, fn: () => { S.input = c.name.startsWith("@") ? S.input.replace(AT_TOKEN, (_m, sp) => sp + c.name + (c.name.endsWith("/") ? "" : " ")) : c.name + " "; S.menuSel = 0; } }));
   // Send / stop button at the right end of the field's last text row.
   // Tapping a suggestion fills it in.
   if (!S.input && suggestion && !state.working && !prompt && !searchMode) rowActs.push({ row: plain ? rows.length - padBottom - shown.length + 1 : rows.length - 1, c0: margin + 1, c1: margin + inner - 6, fn: () => { S.input = suggestion; } });

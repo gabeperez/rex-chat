@@ -10,13 +10,16 @@ export function agentDraft(vt: string): { text: string; lines: number } {
   // A menu on screen hides the input box, and its marked option ("› 1. Review hooks") looks like it.
   const sc = plainText(vt);
   if (parsePrompt(sc) || parseArrowMenu(sc)) return { text: "", lines: 0 };
-  const rows = stripOsc(vt.replace(/\r/g, "")).split("\n").slice(-12);
+  const rows = stripOsc(vt.replace(/\r/g, "")).split("\n").slice(-40);
   for (let i = rows.length - 1; i >= 0; i--) {
     const line = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "");
     let m = line.match(/^[❯›][  ](.*)$/);
     // Antigravity: a blue ">" then a one-cell step, between two rules. Its own transcript also
     // starts lines with ">", so only the line right under a rule counts.
     const above = (rows[i - 1] || "").replace(/\x1b\[[0-9;]*m/g, "").trim();
+    // Past the bottom 12 rows (a long draft, such as a history search match) only the row right
+    // under the input box's rule counts, so a menu's marked option higher up isn't taken for it.
+    if (m && i < rows.length - 12 && !/^[─━]{4,}$/.test(above)) m = null;
     // Typed text follows a one-cell step; its grey hint ("Accept-edits mode: …") a reset and a space.
     if (!m && /^[─━]{4,}$/.test(above)) { m = line.match(/^>(.*)$/); if (m) m[1] = m[1].replace(/^(?:\x1b\[0?m)*(?: |\x1b\[1C)?/, ""); }
     if (!m) continue;
@@ -43,7 +46,11 @@ export function agentDraft(vt: string): { text: string; lines: number } {
 }
 
 // ----- questions and permission prompts, read off the hidden agent pane -----
-export type Prompt = { question: string[]; options: { n: number; label: string; desc: string }[]; cur: number; kind?: "rewind" };
+// multi: options are checkboxes (Space ticks one, a separate step moves on). tabs: Claude's row of
+// questions above a multi-question prompt. hint: the agent's key line under the options. amend: Claude's
+// "tab to amend", which takes words with a choice in place of a write-in option.
+export type Prompt = { question: string[]; options: { n: number; label: string; desc: string }[]; cur: number; kind?: "rewind"; multi?: boolean; tabs?: string; hint?: string; amend?: boolean };
+const CHECKBOX = /^\[[ ✔✓xX×]\]/;
 export function parsePrompt(screen: string): Prompt | null {
   const lines = screen.split("\n").slice(-50).map((l) => l.replace(/[│┃╭╮╰╯]/g, " ").replace(/\s+$/, ""));
   const opt = /^\s*([❯›>▶→])?\s*(\d{1,2})[.)]\s+(.*\S)/;
@@ -80,7 +87,24 @@ export function parsePrompt(screen: string): Prompt | null {
     if (!t || /^[─━═\-_]{4,}$/.test(t)) break;
     question.unshift(t.replace(/^[☐☒✔]\s*/, ""));
   }
-  return { question, options: opts.map(({ n, label, desc }) => ({ n, label, desc })), cur: Math.max(0, opts.findIndex((o) => o.marked)) };
+  const p: Prompt = { question, options: opts.map(({ n, label, desc }) => ({ n, label, desc })), cur: Math.max(0, opts.findIndex((o) => o.marked)) };
+  if (p.options.some((o) => CHECKBOX.test(o.label))) {
+    p.multi = true;
+    // Claude puts its "Next" row under the last option, where it reads as that option's description.
+    const lastOpt = p.options[p.options.length - 1];
+    lastOpt.desc = lastOpt.desc.replace(/(^|\s)Next$/, "").trim();
+  }
+  // Claude's question tabs ("Cities ✔   Units   Submit") sit above the question, past a blank row.
+  for (let k = i, seen = 0; k >= 0 && seen < 2; k--) {
+    const t = lines[k].trim();
+    if (!t) continue;
+    seen++;
+    if (/\bSubmit$/.test(t) && /\S\s{2,}\S/.test(t)) { p.tabs = t.replace(/^Ask\s+/, ""); break; }
+  }
+  const lastAt = opts[opts.length - 1].at;
+  const hint = lines.slice(lastAt + 1, lastAt + 8).map((l) => l.trim()).find((l) => /navigate|to select|toggle|to cancel|esc /i.test(l));
+  if (hint) { p.hint = hint; if (/tab to amend/i.test(hint)) p.amend = true; }
+  return p;
 }
 // Unnumbered menus: the current choice has a marker in front and a hint line sits under them.
 // Antigravity's hint reads "↑/↓ Navigate · enter Confirm"; Claude's (folder trust) "enter to confirm ·
@@ -210,6 +234,26 @@ export function parsePanel(screen: string): Panel | null {
   const ind = Math.min(...body.filter((l) => l.trim()).map((l) => l.match(/^\s*/)![0].length));
   return withSel({ lines: body.map((l) => l.slice(Math.min(ind, l.match(/^\s*/)![0].length))), hint: hint >= 0 ? lines[hint].trim() : "" });
 }
+// Claude's prompt history search (Ctrl+R): "search prompts: <query>" takes the place of its status
+// line and the match fills its input box. Shown as a panel so the search can be seen and typed into.
+export function parseHistorySearch(screen: string): Panel | null {
+  const lines = screen.split("\n").map((l) => l.replace(/\s+$/, ""));
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  // On a narrow pane Claude wraps the label: "search" on one row, "prompts: <query>" on the next.
+  let at = -1, q = "";
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 5); i--) {
+    if (/^\s*search prompts:/.test(lines[i])) { at = i; q = lines[i].replace(/^\s*search prompts:\s?/, ""); break; }
+    if (/^\s*search\b/.test(lines[i]) && /^\s*prompts:/.test(lines[i + 1] || "")) { at = i; q = lines[i].replace(/^\s*search\b/, "").replace(/\s{2,}[⏵⏸].*$/, "") + " " + lines[i + 1].replace(/^\s*prompts:\s?/, ""); break; }
+  }
+  if (at < 0) return null;
+  q = q.replace(/\s{2,}[⏵⏸].*$/, "").trim();
+  let close = at - 1;
+  while (close >= 0 && !RULE.test(lines[close])) close--;
+  let open = close - 1;
+  while (open >= 0 && !RULE.test(lines[open])) open--;
+  const match = open >= 0 ? lines.slice(open + 1, close).map((l) => l.replace(/^\s*❯\s?/, "").trim()).filter(Boolean) : [];
+  return { lines: [`⌕ ${q || "type to search your earlier prompts"}`, "", ...(match.length ? match : ["(no match)"])], hint: "ctrl+r older match · enter sends it · esc puts it in the field to edit" };
+}
 // Claude's rewind picker (double Esc or /rewind): your earlier messages, unnumbered, with what each
 // would undo on the line under it. Entries are told from those lines by matching your messages.
 export function parseRewind(screen: string): Prompt | null {
@@ -278,7 +322,7 @@ export function plainText(vt: string): string {
 }
 // Claude's suggested next prompt: grey text in its empty input line (Tab accepts it there).
 export function readSuggestion(vt: string): string {
-  const rows = stripOsc(vt.replace(/\r/g, "")).split("\n").slice(-12);
+  const rows = stripOsc(vt.replace(/\r/g, "")).split("\n").slice(-40);
   for (let i = rows.length - 1; i >= 0; i--) {
     const m = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "").match(/^[❯›][\u00a0 ](.*)$/);
     if (!m) continue;

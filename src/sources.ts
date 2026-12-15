@@ -157,6 +157,7 @@ export class ClaudeSource {
   reads = new Map<string, string>(); // tool_use id -> file Claude opened with Read
   helpers = new Map<string, Msg>(); // a helper's tool_use id, or its agent id once launched, -> its card
   turn: string[] = []; // steps since your last message, shared by that turn's replies
+  stepAt = new Map<string, { turn: string[]; i: number; tr: { k: "step"; s: string } }>(); // each tool call's step, to relabel it
   trail: Trail = []; // this turn's narration, steps and thinking, in order
   todos: Todo[] = []; taskIds = new Map<string, number>(); model = ""; effort = "";
   // Thread size after each transcript entry, so a message sent after a rewind can drop what was rewound.
@@ -239,6 +240,14 @@ export class ClaudeSource {
           // Photos Claude opened: their data is in the tool result, so a deleted upload can be rebuilt.
           // A new task's number comes back in its tool result ("Task #3 created").
           // A helper's result, or, for one running in the background, its id (its finish comes later).
+          // A step you turned down at its permission prompt didn't happen: say so instead of "Ran".
+          for (const x of c) if (x.type === "tool_result" && x.is_error && this.stepAt.has(x.tool_use_id)) {
+            const txt = typeof x.content === "string" ? x.content : Array.isArray(x.content) ? x.content.map((y: any) => y.text || "").join(" ") : "";
+            if (!/^The user doesn't want to proceed/.test(txt)) continue;
+            const st = this.stepAt.get(x.tool_use_id)!, was = st.turn[st.i];
+            const now = was.replace(/^Ran:? /, "Not run: ").replace(/^(Edited|Created) /, "Not changed: ").replace(/ \(\+\d+(?: −\d+)?\)$/, "");
+            st.turn[st.i] = st.tr.s = now === was ? "Declined: " + was : now;
+          }
           for (const x of c) if (x.type === "tool_result" && this.helpers.has(x.tool_use_id)) {
             const txt = typeof x.content === "string" ? x.content : Array.isArray(x.content) ? x.content.map((y: any) => y.text || "").join("\n") : "";
             const h = this.helpers.get(x.tool_use_id)!;
@@ -273,7 +282,7 @@ export class ClaudeSource {
         for (const x of c) {
           if (x.type === "text") { if (x.text?.trim()) this.trail.push({ k: "note", s: x.text.trim() }); const l = pushMsg(this.msgs, "agent", x.text, at); if (l) { l.steps = this.turn; l.trail = ownTrail(this.trail); } }
           else if (x.type === "thinking") { if (x.thinking?.trim()) this.trail.push({ k: "think", s: x.thinking.trim() }); }
-          else if (x.type === "tool_use") { this.steps++; this.turn.push(stepLine(x.name, x.input)); this.trail.push({ k: "step", s: this.turn[this.turn.length - 1] }); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent" && !l.steps) l.steps = this.turn; if (x.name === "Read" && x.input?.file_path) this.reads.set(x.id, x.input.file_path); this.tool(x, at); }
+          else if (x.type === "tool_use") { this.steps++; this.turn.push(stepLine(x.name, x.input)); const tr = { k: "step" as const, s: this.turn[this.turn.length - 1] }; this.trail.push(tr); this.stepAt.set(x.id, { turn: this.turn, i: this.turn.length - 1, tr }); const l = this.msgs[this.msgs.length - 1]; if (l?.role === "agent" && !l.steps) l.steps = this.turn; if (x.name === "Read" && x.input?.file_path) this.reads.set(x.id, x.input.file_path); this.tool(x, at); }
         }
       }
     }
