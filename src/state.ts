@@ -1,5 +1,6 @@
 // What every part of the viewer shares: the environment, the transcript types, the agent pane it
 // shows, and the few bits of view state that several modules change.
+import { existsSync } from "fs";
 import { homedir } from "os";
 
 export const HOME = homedir();
@@ -33,11 +34,26 @@ export const rs = (): string[] => (target.startsWith("block:") ? ["-s", target] 
 // finds the device from the pane the view runs in. When that device is this computer, Rex declines
 // a file (there's nothing to send), so the file opens here in its default app instead.
 export async function rexOpen(args: string[]): Promise<number> {
+  const opener = process.platform === "darwin" ? "open" : "xdg-open";
+  const here = async () => { try { return await Bun.spawn([opener, ...args], { stdout: "ignore", stderr: "ignore" }).exited; } catch { return 1; } };
+  // Asking Rex first when the pane is only shown on this computer makes the app show an "Action
+  // failed" notice before the file opens here, so a file goes straight to the local app then.
+  if (args.every((a) => existsSync(a)) && (await shownOnlyHere())) return here();
   const pr = Bun.spawn([REX, "open", ...args], { stdout: "ignore", stderr: "pipe" });
   const [code, err] = await Promise.all([pr.exited, new Response(pr.stderr).text()]);
   if (!code || !/another computer/i.test(err)) return code;
-  const opener = process.platform === "darwin" ? "open" : "xdg-open";
-  try { return await Bun.spawn([opener, ...args], { stdout: "ignore", stderr: "ignore" }).exited; } catch { return 1; }
+  return here();
+}
+// Whether every Rex app showing this view's session runs on this computer: an app on the local
+// socket is here; one on a phone or another computer connects over the network.
+async function shownOnlyHere(): Promise<boolean> {
+  try {
+    const out = async (a: string[]) => { const p = Bun.spawn([REX, ...a], { stdout: "pipe", stderr: "ignore" }); return (await p.exited) ? "" : await new Response(p.stdout).text(); };
+    const [me, cl] = await Promise.all([out(["whoami", "--json"]), out(["client", "ls", "--json"])]);
+    const session = JSON.parse(me).session_id;
+    const apps = (JSON.parse(cl).clients || []).filter((c: any) => c.info?.kind === "app" && (c.session_ids || []).includes(session));
+    return !!session && apps.length > 0 && apps.every((c: any) => c.principal?.transport === "unix");
+  } catch { return false; }
 }
 
 // View state that more than one module changes.
