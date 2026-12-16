@@ -30,7 +30,12 @@ export function rexSeq(steps: (string[] | number)[]): Promise<boolean> {
   return p;
 }
 export async function outOf(cmd: string[]): Promise<string> {
-  try { const pr = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore" }); return await new Response(pr.stdout).text(); } catch { return ""; }
+  try {
+    const pr = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore" });
+    const text = await new Response(pr.stdout).text();
+    await pr.exited;
+    return text;
+  } catch { return ""; }
 }
 
 // ---------- process discovery ----------

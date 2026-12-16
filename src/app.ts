@@ -75,10 +75,11 @@ export function refreshSource() {
   }).finally(() => { procBusy = false; });
 }
 export function applyProc(p: Proc | null) {
-  if (!p) { source = null; state.note = "can't read the agent pane"; return; }
+  if (!p) { if (source instanceof AgySource) source.close(); source = null; sourcePid = 0; state.note = "can't read the agent pane"; return; }
   const k = kindOf(p);
-  if (!k) { source = null; sourcePid = 0; state = { ...state, msgs: [], working: false, note: `no Claude, Codex or Antigravity running here (found ${p.argv0 || p.name})` }; return; }
+  if (!k) { if (source instanceof AgySource) source.close(); source = null; sourcePid = 0; state = { ...state, msgs: [], working: false, note: `no Claude, Codex or Antigravity running here (found ${p.argv0 || p.name})` }; return; }
   if (p.pid === sourcePid && source) return;
+  if (source instanceof AgySource) source.close();
   sourcePid = p.pid;
   source = k === "claude" ? new ClaudeSource(p.pid) : k === "codex" ? new CodexSource(p.pid, p.cwd) : new AgySource(p.pid);
 }
@@ -258,6 +259,7 @@ export function returnDraft() {
 }
 export function bye() {
   returnDraft();
+  if (source instanceof AgySource) source.close();
   for (const id of statusSent.keys()) process.stdout.write(`\x1b]7501;state=clear${id ? `:id=${id}` : ""}\x1b\\`);
   process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + E + "<u" + E + "?2004l" + E + "?1004l" + E + "?1002l" + E + "?1000l" + E + "?1006l" + E + "?1049l" + E + "?25h");
   process.exit(0);
@@ -520,7 +522,7 @@ export function panelKey(k: string) {
 // Tapping a panel row moves the agent's selection there with arrow keys, one at a time, reading
 // the screen after each (headers and blank rows are skipped by the agent, so a count can't be
 // trusted). Tapping the selected row presses Enter.
-const rowText = (l: string) => l.replace(/^\s*[❯›]?\s*/, "").trim();
+const rowText = (l: string) => l.replace(/^\s*[❯›>▶]?\s*/, "").trim();
 let seeking = false;
 export async function panelGoTo(idx: number) {
   if (!panel || !target || TEST || seeking) return;
@@ -581,8 +583,7 @@ export let agentError = "";
 export function pollPrompt() {
   if (capBusy || Date.now() - lastCap < (busy() || panel ? 900 : 2500) || !target) return;
   capBusy = true; lastCap = Date.now();
-  const pr = Bun.spawn([REX, ...rs(), "capture", "-b", target, "--format", "vt", "--trim"], { stdout: "pipe", stderr: "ignore" });
-  new Response(pr.stdout).text().then((raw) => {
+  outOf([REX, ...rs(), "capture", "-b", target, "--format", "vt", "--trim"]).then((raw) => {
     const vt = dropPadding(raw);
     const t = plainText(vt);
     // Codex shows a failed request ("■ …") on screen only; it never reaches the transcript.
@@ -945,26 +946,27 @@ export function survive(e: any) {
   if (++crashes > 50) bye();
 }
 // Mirror the agent pane's title (the task name Claude sets) so the sidebar entry doesn't change.
-export let agentTitle = "", titleAt = 0;
+export let agentTitle = "", titleAt = 0, titleBusy = false;
 export function refreshTitle() {
-  if (Date.now() - titleAt < (busy() ? 2000 : 8000)) return;
-  titleAt = Date.now();
-  const pr = Bun.spawn([REX, ...rs(), "block", "call", "-b", target, "title"], { stdout: "pipe", stderr: "ignore" });
-  new Response(pr.stdout).text().then((o) => { const t = JSON.parse(o || "{}").title; if (typeof t === "string") agentTitle = t; }).catch(() => {});
+  if (titleBusy || Date.now() - titleAt < (busy() ? 2000 : 8000)) return;
+  titleAt = Date.now(); titleBusy = true;
+  outOf([REX, ...rs(), "block", "call", "-b", target, "title"]).then((o) => {
+    const t = JSON.parse(o || "{}").title;
+    if (typeof t === "string") agentTitle = t;
+  }).catch(() => {}).finally(() => { titleBusy = false; });
 }
 // Mirror the agent pane's program status (OSC 7501: working, blocked, done...) onto this pane, so Rex
 // keeps showing its indicator on the tab and in the session picker while the agent's pane is hidden.
 // Only a record that changed is sent again: Rex drops "done" once you've looked, and resending an
 // unchanged one would bring the dot back.
-export let statusAt = 0, statusWorking = false;
+export let statusAt = 0, statusWorking = false, statusBusy = false;
 export const statusSent = new Map<string, string>();
 export function refreshStatus() {
-  if (TEST) return; // a look-only view must not mark the pane it runs in
+  if (TEST || statusBusy) return; // a look-only view must not mark the pane it runs in
   if (state.working !== statusWorking) { statusWorking = state.working; statusAt = 0; } // a turn starting or ending shows at once
   if (Date.now() - statusAt < (busy() ? 2000 : 8000)) return;
-  statusAt = Date.now();
-  const pr = Bun.spawn([REX, ...rs(), "block", "call", "-b", target, "program_status"], { stdout: "pipe", stderr: "ignore" });
-  new Response(pr.stdout).text().then((o) => {
+  statusAt = Date.now(); statusBusy = true;
+  outOf([REX, ...rs(), "block", "call", "-b", target, "program_status"]).then((o) => {
     const recs: any[] = JSON.parse(o || "{}").records;
     if (!Array.isArray(recs)) return;
     const b64 = (t: string) => Buffer.from(t, "utf8").toString("base64");
@@ -987,7 +989,7 @@ export function refreshStatus() {
     }
     for (const id of [...statusSent.keys()]) if (!seen.has(id)) { statusSent.delete(id); out += `\x1b]7501;state=clear${id ? `:id=${id}` : ""}\x1b\\`; }
     if (out) process.stdout.write(out);
-  }).catch(() => {});
+  }).catch(() => {}).finally(() => { statusBusy = false; });
 }
 export let freedAt = 0;
 

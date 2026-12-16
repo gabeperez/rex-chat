@@ -89,20 +89,31 @@ export function stepLine(name: string, a: any = {}): string {
     case "WebSearch": return `Searched the web for ${short(a.query || "", 40)}`;
     case "WebFetch": try { return `Opened ${new URL(a.url).host}`; } catch { return "Opened a web page"; }
     case "Task": case "Agent": return `Started a ${a.run_in_background ? "background " : ""}helper: ${short(a.description || a.prompt || "", 40)}`;
-    case "TodoWrite": case "TaskCreate": case "TaskUpdate": return "Updated the to-do list";
+    case "TodoWrite": case "TaskCreate": case "TaskUpdate": case "update_steps": return "Updated the to-do list";
     case "ExitPlanMode": return "Proposed a plan";
     case "spawn_agent": return `Started a helper: ${short(String(a.task_name || "a task").replace(/[_-]+/g, " "), 40)}`;
     case "wait_agent": return "Waited for a helper";
-    case "invoke_subagent": return `Started a helper: ${short(a.TaskName || a.Description || a.Name || a.Prompt || "a task", 40)}`;
+    case "invoke_subagent": return `Started a helper: ${short(a.Role || a.TaskName || a.Description || a.Name || a.Prompt || "a task", 40)}`;
+    case "define_subagent": return `Defined helper ${short(a.Name || "subagent", 40)}`;
+    case "manage_subagents": return `Managed helpers (${a.Action || "list"})`;
+    case "send_message": return "Messaged a helper";
+    case "manage_task": return `Managed background task (${a.Action || "status"})`;
+    case "schedule": return a.CronExpression ? `Scheduled cron (${a.CronExpression})` : `Set a timer (${a.DurationSeconds || 0}s)`;
+    case "run_workflow": return `Ran workflow: ${short(a.Description || a.ScriptPath || "script", 50)}`;
+    case "swarm": return `Swarm: ${a.action || "update"}${a.name ? " " + a.name : ""}`;
     case "AskUserQuestion": case "ask_question": case "request_user_input": case "request_user_input_async": return "Asked you a question";
     // Antigravity's tools.
     case "run_command": return a.toolSummary ? `Ran: ${short(a.toolSummary, 70)}` : `Ran ${short(a.CommandLine || "")}`;
     case "read_file": case "view_file": return `Read ${base(a.Path || a.AbsolutePath || "")}`;
     case "write_file": return `Created ${base(a.Path || "")}` + (typeof a.Content === "string" ? ` (+${lineCount(a.Content)})` : "");
-    case "edit_file": return `Edited ${base(a.Path || "")}` + (typeof a.Replacement === "string" ? ` (+${lineCount(a.Replacement)} −${lineCount(a.Target)})` : "");
+    case "edit_file": {
+      if (Array.isArray(a.Edits) && a.Edits.length) return `Edited ${base(a.Path || "")} (+${a.Edits.reduce((n: number, x: any) => n + lineCount(x.Replacement), 0)} −${a.Edits.reduce((n: number, x: any) => n + lineCount(x.Target), 0)})`;
+      return `Edited ${base(a.Path || "")}` + (typeof a.Replacement === "string" ? ` (+${lineCount(a.Replacement)} −${lineCount(a.Target)})` : "");
+    }
     case "search_web": return `Searched the web for ${short(a.query || "", 40)}`;
     case "grep_search": case "find_by_name": return `Searched ${short(a.Query || a.Pattern || "", 40)}`;
     case "call_mcp_tool": return `Used ${String(a.ToolName || "a tool").replace(/_/g, " ")}`;
+    case "list_resources": case "read_resource": return `Read ${short(a.Uri || a.ServerName || "MCP resource", 40)}`;
     // Newer Codex runs its tools from a short script: tools.exec_command({cmd: "ls -la"}) and the like.
     case "exec": {
       const src = String(a.input ?? a ?? "");
@@ -494,21 +505,125 @@ export function pbGet(b: Uint8Array, ...path: number[]): Uint8Array | number | u
   return cur;
 }
 export const dec = new TextDecoder();
+// SQLite WAL writes update the -wal file while the main .db mtime stays unchanged until checkpoint.
+function dbMtime(p: string): number {
+  let m = 0;
+  try { m = statSync(p).mtimeMs; } catch {}
+  try { m = Math.max(m, statSync(p + "-wal").mtimeMs); } catch {}
+  return m;
+}
+function saveMediaBytes(bytes: Uint8Array, mime: string): string {
+  const ext = mime.includes("png") ? ".png" : mime.includes("gif") ? ".gif" : mime.includes("webp") ? ".webp" : mime.includes("pdf") ? ".pdf" : ".jpg";
+  mkdirSync(MEDIA, { recursive: true });
+  const out = join(MEDIA, `${Bun.hash(bytes).toString(16)}${ext}`);
+  if (!existsSync(out)) require("fs").writeFileSync(out, bytes);
+  return out;
+}
+// Extract uploaded media paths from an Antigravity user input step (f19 field 9: mime 1, bytes 2, path 5).
+function agyUserMedia(f19: Map<number, (number | Uint8Array)[]>): string[] {
+  const out: string[] = [];
+  for (const raw of f19.get(9) || []) {
+    if (!(raw instanceof Uint8Array)) continue;
+    const mf = pb(raw);
+    const p = mf.get(5)?.[0], mime = mf.get(1)?.[0], bytes = mf.get(2)?.[0];
+    const path = p instanceof Uint8Array ? dec.decode(p).trim() : "";
+    if (path && existsSync(path)) { out.push(path); continue; }
+    if (bytes instanceof Uint8Array && bytes.length) {
+      const m = mime instanceof Uint8Array ? dec.decode(mime) : "image/jpeg";
+      try { out.push(saveMediaBytes(bytes, m)); } catch {}
+    }
+  }
+  return out;
+}
 export class AgySource {
   name = "Antigravity"; db: Database | null = null; dbPath = ""; lastFind = 0; sig = ""; cached: State | null = null;
+  // Incremental state up to committedIdx (all rows with idx < committedIdx are immutable/done).
+  committedIdx = 0; committedCount = 0;
+  msgs: Msg[] = []; since: number | null = null; steps = 0; turn: string[] = []; trail: Trail = [];
+  todos: Todo[] = []; helpers = new Map<string, Msg>(); ours = false;
   constructor(public pid: number) {}
   finding = false; found: string | null = null;
+  close() {
+    try { this.db?.close(); } catch {}
+    this.db = null;
+  }
+  private reset() {
+    this.committedIdx = 0; this.committedCount = 0;
+    this.msgs = []; this.since = null; this.steps = 0; this.turn = []; this.trail = [];
+    this.todos = []; this.helpers.clear(); this.ours = false; this.sig = "";
+  }
   async find(): Promise<string | null> {
     const open = await openFiles(await descendants(this.pid), /antigravity-cli\/conversations\/[^/]+\.db$/);
-    if (open.length) return open[0];
+    if (open.length) return open.sort((a, b) => dbMtime(b) - dbMtime(a))[0];
     const dir = join(HOME, ".gemini/antigravity-cli/conversations");
     try {
-      const fs = readdirSync(dir).filter((n) => n.endsWith(".db")).map((n) => ({ p: join(dir, n), m: statSync(join(dir, n)).mtimeMs }));
+      const fs = readdirSync(dir).filter((n) => n.endsWith(".db")).map((n) => { const p = join(dir, n); return { p, m: dbMtime(p) }; });
       fs.sort((a, b) => b.m - a.m);
       // A fresh session has no conversation yet: never fall back to an older one.
       const started = await procStart(this.pid);
       return fs[0] && fs[0].m >= started - 2000 ? fs[0].p : null;
     } catch { return null; }
+  }
+  private applyRow(r: any, msgs: Msg[], helpers: Map<string, Msg>, acc: { since: number | null; steps: number; turn: string[]; trail: Trail; todos: Todo[]; ours: boolean }) {
+    const b = new Uint8Array(r.step_payload || []);
+    const secs = pbGet(b, 5, 1, 1);
+    const at = typeof secs === "number" ? secs * 1000 : undefined;
+    if (r.step_type === 14) {
+      const f19Raw = pbGet(b, 19);
+      const f19 = f19Raw instanceof Uint8Array ? pb(f19Raw) : new Map();
+      const t = f19.get(2)?.[0];
+      const text = t instanceof Uint8Array ? dec.decode(t) : "";
+      acc.ours = /^\/(chat|chat-mode|media|strip)$/.test(text.trim());
+      if (acc.ours) return;
+      const media = agyUserMedia(f19).filter((p) => !text.includes(p));
+      const full = [...media, text].filter(Boolean).join("\n");
+      if (full) pushMsg(msgs, "user", full, at);
+      acc.since = typeof secs === "number" ? secs * 1000 : Date.now();
+      acc.steps = 0; acc.turn = []; acc.trail = [];
+    } else if (r.step_type === 101) {
+      // A message to the agent; one from a helper ("Message from ROLE (type)") is its report.
+      const txt = dec.decode(b);
+      const from = txt.match(/Message from (.+?) \(\w+\)/);
+      const h = from && helpers.get(from[1]);
+      const body = txt.match(/\] timestamp=\S+ sender=\S+ priority=\S+ content=([^\x00-\x08\x0b-\x1f]*)/);
+      if (h?.helper && body) { h.helper.result = cleanResult(body[1].trim()); h.helper.status = "done"; }
+    } else if (r.step_type === 15) {
+      acc.ours = false;
+      // A reply: its thinking (3), what it says (1) and its tool calls (7: name 2, JSON args 3).
+      const body = (pbGet(b, 20) as Uint8Array) || new Uint8Array();
+      const f = pb(body);
+      const think = f.get(3)?.[0];
+      if (think instanceof Uint8Array && think.length) acc.trail.push({ k: "think", s: dec.decode(think).trim() });
+      const t = f.get(1)?.[0];
+      const ni = acc.trail.length;
+      if (t instanceof Uint8Array && t.length) acc.trail.push({ k: "note", s: dec.decode(t).trim() });
+      for (const c of f.get(7) || []) {
+        if (!(c instanceof Uint8Array)) continue;
+        const cf = pb(c), n = cf.get(2)?.[0], a = cf.get(3)?.[0];
+        const name = n instanceof Uint8Array ? dec.decode(n) : "tool";
+        let args: any = {};
+        try { if (a instanceof Uint8Array) args = JSON.parse(dec.decode(a)); } catch {}
+        const line = stepLine(name, args);
+        acc.turn.push(line); acc.trail.push({ k: "step", s: line });
+        // Antigravity's checklist tool (update_steps) feeds the live task list.
+        if (name === "update_steps" && Array.isArray(args.steps)) {
+          acc.todos = args.steps.map((x: any, k: number) => ({
+            id: String(k + 1),
+            text: String(x.title || ""),
+            status: x.status === "done" ? "completed" : x.status === "in_progress" ? "in_progress" : "pending",
+          })).filter((x: Todo) => x.text);
+        }
+        // A helper (invoke_subagent) gets a card; it reports back later in a message step (101).
+        if (name === "invoke_subagent") {
+          const role = String(args.Role || args.TaskName || "a helper");
+          const m = pushMsg(msgs, "event", role, at);
+          if (m) { m.helper = { desc: role + (args.Prompt ? ": " + short(String(args.Prompt), 60) : ""), bg: false, status: "working", result: "" }; helpers.set(role, m); }
+        }
+        acc.steps++;
+      }
+      const l = t instanceof Uint8Array ? pushMsg(msgs, "agent", dec.decode(t), at) : null;
+      if (l) { l.steps = acc.turn; l.trail = ownTrail(acc.trail.slice(0, ni + 1)); }
+    }
   }
   poll(): State {
     if (!this.finding && (!this.db || Date.now() - this.lastFind > 5000)) {
@@ -518,83 +633,64 @@ export class AgySource {
     {
       const p = this.found;
       if (p && p !== this.dbPath) {
-        try { this.db?.close(); } catch {}
+        this.close();
+        this.reset();
         // Read-only opens fail on these WAL databases (no -shm to map), so open read-write and only SELECT.
-        try { this.db = new Database(p, { readwrite: true }); this.dbPath = p; } catch { this.db = null; }
+        try { this.db = new Database(p, { readwrite: true }); this.db.exec("PRAGMA busy_timeout = 200;"); this.dbPath = p; } catch { this.db = null; }
       }
     }
-    if (this.db) {
-      let sig = "";
-      try { const r: any = this.db.query("select count(*) n, max(idx) m, (select status||':'||length(step_payload) from steps order by idx desc limit 1) l from steps").get(); sig = `${this.dbPath}|${r.n}|${r.m}|${r.l}`; } catch {}
-      if (sig && sig === this.sig && this.cached) return this.cached;
-      this.sig = sig;
+    if (!this.db) {
+      this.cached = { agent: this.name, msgs: [], working: false, since: null, steps: 0, note: "looking for the Antigravity conversation…", trail: [] };
+      return this.cached;
     }
-    const msgs: Msg[] = []; let working = false, since: number | null = null, steps = 0;
-    let turn: string[] = [], trail: Trail = [];
-    const helpers = new Map<string, Msg>(); // a helper's role name -> its card
-    // /chat and /media are stopped by the rex-chat hook before the model runs, but Antigravity
-    // still records them: they aren't messages, and the turn they start never gets a reply.
-    let ours = false;
-    if (this.db) {
-      let rows: any[] = [];
-      try { rows = this.db.query("select idx, step_type, status, step_payload from steps order by idx").all(); } catch {}
-      for (const r of rows) {
-        const b = new Uint8Array(r.step_payload || []);
-        const secs = pbGet(b, 5, 1, 1);
-        const at = typeof secs === "number" ? secs * 1000 : undefined;
-        if (r.step_type === 14) {
-          const t = pbGet(b, 19, 2);
-          ours = t instanceof Uint8Array && /^\/(chat|chat-mode|media|strip)$/.test(dec.decode(t).trim());
-          if (ours) continue;
-          if (t instanceof Uint8Array) pushMsg(msgs, "user", dec.decode(t), at);
-          const s = pbGet(b, 5, 1, 1);
-          since = typeof s === "number" ? s * 1000 : Date.now();
-          steps = 0; turn = []; trail = [];
-        } else if (r.step_type === 101) {
-          // A message to the agent; one from a helper ("Message from ROLE (type)") is its report.
-          const txt = dec.decode(b);
-          const from = txt.match(/Message from (.+?) \(\w+\)/);
-          const h = from && helpers.get(from[1]);
-          const body = txt.match(/\] timestamp=\S+ sender=\S+ priority=\S+ content=([^\x00-\x08\x0b-\x1f]*)/);
-          if (h?.helper && body) { h.helper.result = cleanResult(body[1].trim()); h.helper.status = "done"; }
-        } else if (r.step_type === 15) {
-          ours = false;
-          // A reply: its thinking (3), what it says (1) and its tool calls (7: name 2, JSON args 3).
-          const body = (pbGet(b, 20) as Uint8Array) || new Uint8Array();
-          const f = pb(body);
-          const think = f.get(3)?.[0];
-          if (think instanceof Uint8Array && think.length) trail.push({ k: "think", s: dec.decode(think).trim() });
-          const t = f.get(1)?.[0];
-          const ni = trail.length;
-          if (t instanceof Uint8Array && t.length) trail.push({ k: "note", s: dec.decode(t).trim() });
-          for (const c of f.get(7) || []) {
-            if (!(c instanceof Uint8Array)) continue;
-            const cf = pb(c), n = cf.get(2)?.[0], a = cf.get(3)?.[0];
-            let args: any = {};
-            try { if (a instanceof Uint8Array) args = JSON.parse(dec.decode(a)); } catch {}
-            const line = stepLine(n instanceof Uint8Array ? dec.decode(n) : "tool", args);
-            turn.push(line); trail.push({ k: "step", s: line });
-            // A helper (invoke_subagent) gets a card; it reports back later in a message step (101).
-            if (n instanceof Uint8Array && dec.decode(n) === "invoke_subagent") {
-              const name = String(args.Role || args.TaskName || "a helper");
-              const m = pushMsg(msgs, "event", name, at);
-              if (m) { m.helper = { desc: name + (args.Prompt ? ": " + short(String(args.Prompt), 60) : ""), bg: false, status: "working", result: "" }; helpers.set(name, m); }
-            }
-            steps++;
-          }
-          const l = t instanceof Uint8Array ? pushMsg(msgs, "agent", dec.decode(t), at) : null;
-          if (l) { l.steps = turn; l.trail = ownTrail(trail.slice(0, ni + 1)); }
-        }
-      }
-      const last = rows[rows.length - 1];
-      if (last) {
-        const lb = new Uint8Array(last.step_payload || []);
-        const finalReply = last.step_type === 15 && !(pb((pbGet(lb, 20) as Uint8Array) || new Uint8Array()).get(7)?.length);
-        // Status 3 is a finished step, 6 one that was stopped (Ctrl+C); a stopped step ends the turn.
-        working = !ours && !((finalReply && last.status === 3) || last.status === 6);
-      }
+    let meta: any = null;
+    try { meta = this.db.query("select count(*) n, max(idx) m, (select status||':'||length(step_payload) from steps order by idx desc limit 1) l from steps").get(); } catch {
+      // Transient SQLITE_BUSY while Antigravity writes: keep the last good frame instead of flashing blank.
+      if (this.cached) return this.cached;
     }
-    this.cached = { agent: this.name, msgs, working, since, steps, note: this.db ? "" : "looking for the Antigravity conversation…", trail };
+    const sig = meta ? `${this.dbPath}|${meta.n}|${meta.m}|${meta.l}` : "";
+    if (sig && sig === this.sig && this.cached) return this.cached;
+    // A rewind or truncated DB resets the incremental cursor.
+    if (meta && meta.n < this.committedCount) this.reset();
+    let tailRows: any[] = [], last: any = null;
+    try {
+      // Only fetch user/assistant/helper-message steps from committedIdx onward, skipping huge tool-result (132) blobs.
+      tailRows = this.db.query("select idx, step_type, status, step_payload from steps where idx >= ? and step_type in (14, 15, 101) order by idx").all(this.committedIdx);
+      last = this.db.query("select idx, step_type, status, step_payload from steps order by idx desc limit 1").get();
+    } catch {
+      if (this.cached) return this.cached;
+    }
+    // Commit all finished prefix rows (status 3 = done, 6 = cancelled) into permanent state, then apply any in-progress tail onto a shallow copy.
+    const doneCut = tailRows.findIndex((r) => r.status !== 3 && r.status !== 6);
+    const toCommit = doneCut < 0 ? tailRows : tailRows.slice(0, doneCut);
+    const pendingRows = doneCut < 0 ? [] : tailRows.slice(doneCut);
+    const baseAcc = { since: this.since, steps: this.steps, turn: this.turn, trail: this.trail, todos: this.todos, ours: this.ours };
+    for (const r of toCommit) {
+      this.applyRow(r, this.msgs, this.helpers, baseAcc);
+      this.committedIdx = r.idx + 1;
+    }
+    this.since = baseAcc.since; this.steps = baseAcc.steps; this.turn = baseAcc.turn;
+    this.trail = baseAcc.trail; this.todos = baseAcc.todos; this.ours = baseAcc.ours;
+    if (meta) this.committedCount = meta.n;
+
+    let msgs = this.msgs, trail = this.trail, todos = this.todos;
+    let since = this.since, steps = this.steps, ours = this.ours;
+    if (pendingRows.length) {
+      msgs = this.msgs.slice();
+      const tmpHelpers = new Map(this.helpers);
+      const tmpAcc = { since, steps, turn: this.turn.slice(), trail: this.trail.slice(), todos: this.todos.slice(), ours };
+      for (const r of pendingRows) this.applyRow(r, msgs, tmpHelpers, tmpAcc);
+      since = tmpAcc.since; steps = tmpAcc.steps; trail = tmpAcc.trail; todos = tmpAcc.todos; ours = tmpAcc.ours;
+    }
+    let working = false;
+    if (last) {
+      const lb = new Uint8Array(last.step_payload || []);
+      const finalReply = last.step_type === 15 && !(pb((pbGet(lb, 20) as Uint8Array) || new Uint8Array()).get(7)?.length);
+      // Status 3 is a finished step, 6 one that was stopped (Ctrl+C); a stopped step ends the turn.
+      working = !ours && !((finalReply && last.status === 3) || last.status === 6);
+    }
+    if (sig) this.sig = sig;
+    this.cached = { agent: this.name, msgs, working, since, steps, note: "", trail, ...(todos.length ? { todos } : {}) };
     return this.cached;
   }
 }
