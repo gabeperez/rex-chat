@@ -204,3 +204,14 @@ describe("shell-escaped file paths", () => {
     } finally { require("fs").unlinkSync(path); }
   });
 });
+
+describe("bare links inside styles", () => {
+  test("a bold or underscored bare URL still renders as a styled link", () => {
+    const boldUrl = inline("Opened PR **https://github.com/gabeperez/rex-chat/pull/10**");
+    expect(boldUrl).toMatch(/\x1b\[4m[^\n]*https:\/\/github\.com\/gabeperez\/rex-chat\/pull\/10\x1b\[24m/);
+    expect(boldUrl).not.toContain("**");
+    const underUrl = inline("See https://example.com/_foo_/bar");
+    expect(underUrl).toMatch(/\x1b\[4m[^\n]*https:\/\/example\.com\/_foo_\/bar\x1b\[24m/);
+    expect(underUrl).not.toContain("\x1b[3m");
+  });
+});
