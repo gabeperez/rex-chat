@@ -20,6 +20,17 @@ const field = (f: number, v: number | string | Uint8Array): number[] => {
 const msg = (...parts: number[][]) => new Uint8Array(parts.flat());
 
 describe("Jsonl", () => {
+  test("preserves Unicode at every append boundary", () => {
+    const bytes = Buffer.from(JSON.stringify({ text: "日本語 😀 café" }) + "\n");
+    for (let cut = 1; cut < bytes.length; cut++) {
+      const file = join(tmp(), "unicode.jsonl");
+      writeFileSync(file, bytes.subarray(0, cut));
+      const reader = new Jsonl(file);
+      expect(reader.read()).toEqual([]);
+      appendFileSync(file, bytes.subarray(cut));
+      expect(reader.read()).toEqual([{ text: "日本語 😀 café" }]);
+    }
+  });
   test("reads appended lines and starts over when the file is cut", () => {
     const file = join(tmp(), "log.jsonl");
     writeFileSync(file, '{"a":1}\n{"a":2}\n{"a":');

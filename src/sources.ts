@@ -1,6 +1,7 @@
 // Reading each agent's own transcript: Claude Code and Codex JSONL, Antigravity's SQLite of protobuf steps.
 import { existsSync, readFileSync, readdirSync, statSync, openSync, readSync, closeSync, mkdirSync } from "fs";
 import { join } from "path";
+import { StringDecoder } from "string_decoder";
 import { Database } from "bun:sqlite";
 import { descendants, openFiles, outOf, procStart } from "./rex.ts";
 import { HOME } from "./state.ts";
@@ -11,17 +12,20 @@ export const unwrapPastes = (t: string) => t.replace(/<\/?pasted_content(?:\s+id
 
 // ---------- incremental JSONL reader ----------
 export class Jsonl {
+  private decoder = new StringDecoder("utf8");
   off = 0; buf = ""; constructor(public path: string) {}
   read(): any[] {
     let size = 0;
     try { size = statSync(this.path).size; } catch { return []; }
-    if (size < this.off) { this.off = 0; this.buf = ""; }
+    if (size < this.off) { this.off = 0; this.buf = ""; this.decoder = new StringDecoder("utf8"); }
     if (size === this.off) return [];
     const fd = openSync(this.path, "r");
     const b = Buffer.alloc(size - this.off);
-    readSync(fd, b, 0, b.length, this.off); closeSync(fd);
-    this.off = size;
-    this.buf += b.toString("utf8");
+    let count: number;
+    try { count = readSync(fd, b, 0, b.length, this.off); }
+    finally { closeSync(fd); }
+    this.off += count;
+    this.buf += this.decoder.write(b.subarray(0, count));
     const lines = this.buf.split("\n"); this.buf = lines.pop() || "";
     const out: any[] = [];
     for (const l of lines) { if (!l.trim()) continue; try { out.push(JSON.parse(l)); } catch {} }
