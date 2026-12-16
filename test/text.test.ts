@@ -100,6 +100,9 @@ describe("character widths", () => {
     expect(vis("👍")).toBe(2);
     expect(charW("日")).toBe(2);
     expect(charW("a")).toBe(1);
+    expect(charW("▶")).toBe(1);
+    expect(charW("◀")).toBe(1);
+    expect(charW("◼")).toBe(1);
     expect(vis("日本 ok")).toBe(7);
   });
 
