@@ -604,6 +604,7 @@ export class AgySource {
       if (full) pushMsg(msgs, "user", full, at);
       acc.since = typeof secs === "number" ? secs * 1000 : Date.now();
       acc.steps = 0; acc.turn = []; acc.trail = [];
+      if (acc.todos.length && acc.todos.every((x) => x.status === "completed")) acc.todos = [];
     } else if (r.step_type === 101) {
       // A message to the agent; one from a helper ("Message from ROLE (type)") is its report.
       const txt = dec.decode(b);

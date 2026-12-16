@@ -636,11 +636,12 @@ export function drawThreadGfx(W: number, H: number): string {
   const trayImgs = (attached as Attach[]).filter((f) => f.kind === "image" && f.path).map((f) => loadImg(f.path!)).filter(Boolean) as Img[];
   const TRAY_ROWS = 4, tileCols = Math.max(4, Math.round((TRAY_ROWS * cellH) / cellW));
   const others = (attached as Attach[]).filter((f) => !(f.kind === "image" && f.path && loadImg(f.path)));
+  const trayStart = chipRows.length;
   if (trayImgs.length) {
     chipRows.push("");
     for (let k = 0; k < TRAY_ROWS; k++) chipRows.push("");
     const hint = fg(T.sub) + "click to view · ⌫ removes" + C.reset;
-    chipRows[TRAY_ROWS] = " ".repeat(ind + 1 + trayImgs.length * (tileCols + 1) + 1) + hint;
+    chipRows[trayStart + TRAY_ROWS] = " ".repeat(ind + 1 + trayImgs.length * (tileCols + 1) + 1) + hint;
   }
   if (others.length) {
     const chips = others.map((f) => `${bg(T.chip)}${fg(T.text)} ${ICONS[f.kind]} ${f.name}${f.bytes !== undefined ? ` · ${fmtBytes(f.bytes)}` : ""} ${C.reset}`).join(" ");
@@ -915,7 +916,7 @@ export function drawThreadGfx(W: number, H: number): string {
     }
   }
   if (trayImgs.length) {
-    const trayTop = rows.length - barRows - chipRows.length + 2, c0 = margin + 1 + ind;
+    const trayTop = chipRow(trayStart + 1), c0 = margin + 1 + ind;
     const cols = trayImgs.length * (tileCols + 1);
     const tp = trayPic(trayImgs, tileCols, TRAY_ROWS);
     if (tp) out += putPic(tp, trayTop, c0, cols, TRAY_ROWS, 0, TRAY_ROWS, 0);
