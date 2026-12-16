@@ -13,7 +13,8 @@ export function agentDraft(vt: string): { text: string; lines: number } {
   const rows = stripOsc(vt.replace(/\r/g, "")).split("\n").slice(-40);
   for (let i = rows.length - 1; i >= 0; i--) {
     const line = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "");
-    let m = line.match(/^[❯›][  ](.*)$/);
+    // Codex draws its "›" bold, so a reset can sit between the marker and the space.
+    let m = line.match(/^[❯›](?:\x1b\[0?m)*[  ](.*)$/);
     // Antigravity: a blue ">" then a one-cell step, between two rules. Its own transcript also
     // starts lines with ">", so only the line right under a rule counts.
     const above = (rows[i - 1] || "").replace(/\x1b\[[0-9;]*m/g, "").trim();
@@ -49,7 +50,7 @@ export function agentDraft(vt: string): { text: string; lines: number } {
 // multi: options are checkboxes (Space ticks one, a separate step moves on). tabs: Claude's row of
 // questions above a multi-question prompt. hint: the agent's key line under the options. amend: Claude's
 // "tab to amend", which takes words with a choice in place of a write-in option.
-export type Prompt = { question: string[]; options: { n: number; label: string; desc: string }[]; cur: number; kind?: "rewind"; multi?: boolean; tabs?: string; hint?: string; amend?: boolean };
+export type Prompt = { question: string[]; options: { n: number; label: string; desc: string }[]; cur: number; kind?: "rewind" | "keys" | "browse"; multi?: boolean; tabs?: string; hint?: string; amend?: boolean };
 const CHECKBOX = /^\[[ ✔✓xX×]\]/;
 export function parsePrompt(screen: string): Prompt | null {
   const lines = screen.split("\n").slice(-50).map((l) => l.replace(/[│┃╭╮╰╯]/g, " ").replace(/\s+$/, ""));
@@ -275,6 +276,45 @@ export function parseRewind(screen: string): Prompt | null {
   }
   return options.length >= 2 ? { question: ["Rewind", "Go back to before which message?"], options, cur, kind: "rewind" } : null;
 }
+// Claude's one-row choices over its input box, answered with a single key and never required: its
+// session survey ("How is Claude doing this session? (optional)" then "1: Bad    2: Fine   3: Good
+// 0: Dismiss") and notes like "1: Learn more   2: Know this already   0: Dismiss".
+export function parseKeyChoice(screen: string): Prompt | null {
+  const lines = screen.split("\n").map((l) => l.replace(/\s+$/, ""));
+  const inp = inputRow(lines);
+  if (inp < 0) return null;
+  for (let i = inp - 2; i >= Math.max(0, inp - 8); i--) {
+    const t = lines[i].trim();
+    if (!/^\d: \S/.test(t) || !/\s{2,}0: \S/.test(t)) continue;
+    const options = [...t.matchAll(/(\d): (.+?)(?=\s{2,}\d: |$)/g)].map((m) => ({ n: +m[1], label: m[2].trim(), desc: "" }));
+    if (options.length < 2) return null;
+    const question: string[] = [];
+    for (let k = i - 1; k >= 0 && question.length < 3; k--) {
+      const q = lines[k].trim();
+      if (!q || RULE.test(lines[k])) break;
+      question.unshift(q.replace(/^[●⏺✻*]\s*/, ""));
+    }
+    return { question, options, cur: -1, kind: "keys" };
+  }
+  return null;
+}
+// Codex's way back to an earlier message (Esc twice): it highlights one of your messages (reverse
+// video) and its footer reads "Browsing · ↑↓/jk scroll · ←→/hl prompts · … · ↵ rewind · esc back".
+// Your messages in this conversation are the options; ← and → move the highlight there.
+export function parseCodexBrowse(vt: string, mine: string[]): Prompt | null {
+  const rows = stripOsc(vt.replace(/\r/g, "")).split("\n");
+  const foot = rows.slice(-4).map(plainText).join("\n");
+  if (!/Browsing\b[^\n]*\brewind\b/.test(foot) || !mine.length) return null;
+  const lit = rows.findLast((r) => r.includes("\x1b[7m"));
+  const hl = lit ? plainText(lit.slice(lit.indexOf("\x1b[7m"))).trim() : "";
+  const flat = mine.map((m) => m.replace(/\s+/g, " ").trim());
+  let cur = hl ? flat.findLastIndex((m) => m.startsWith(hl.slice(0, 40))) : -1;
+  if (cur < 0) cur = flat.length - 1;
+  // The newest nine, so each has a number key; further back, the nine from the highlighted one.
+  const from = Math.max(0, Math.min(cur, flat.length - 9));
+  const options = flat.slice(from, from + 9).map((m, k) => ({ n: k + 1, label: m.length > 80 ? m.slice(0, 79) + "…" : m, desc: "" }));
+  return { question: ["Go back to before which message?", "It comes back to the field to edit, and Codex forgets what came after it. File changes stay."], options, cur: cur - from, kind: "browse" };
+}
 // Claude Code's footer: its mode ("⏵⏵ accept edits on", "⏸ plan mode on"), then whatever else is
 // running ("1 shell", "← 4 agents"). Also the low-context warning and compaction in progress.
 export type Foot = { mode: string; extras: string[]; ctx: string; compacting: boolean };
@@ -323,7 +363,9 @@ export function plainText(vt: string): string {
 // Claude's suggested next prompt: grey text in its empty input line (Tab accepts it there).
 export function readSuggestion(vt: string): string {
   const rows = stripOsc(vt.replace(/\r/g, "")).split("\n").slice(-40);
-  for (let i = rows.length - 1; i >= 0; i--) {
+  for (let i = rows.length - 1; i >= 1; i--) {
+    // Only the input row, right under a rule: Codex starts your earlier messages with "›" too.
+    if (!/^[─━]{4,}$/.test(plainText(rows[i - 1]).trim())) continue;
     const m = rows[i].replace(/^(\x1b\[[0-9;]*m)+/, "").match(/^[❯›][\u00a0 ](.*)$/);
     if (!m) continue;
     // Typed text starts plain; a suggestion starts styled (the cursor block, then grey).

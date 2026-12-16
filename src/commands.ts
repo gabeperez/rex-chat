@@ -90,6 +90,8 @@ export function loadCommands(): Cmd[] {
   // The agent's own command (or one of yours) wins a clash: chat mode never hides one. /chat and
   // /media are chat mode's, installed into each agent by the hooks setup.
   agentNames = new Set(out.keys());
+  // Codex has no command for its Esc twice; chat mode gives it this one.
+  if (kind === "Codex" && !out.has("/rewind")) out.set("/rewind", "go back to an earlier message to edit it (Esc twice)");
   for (const [n, d] of CHAT_CMDS) if (!out.has(n) || OURS.has(n)) out.set(n, d);
   return [...out].map(([name, desc]) => ({ name, desc }));
 }

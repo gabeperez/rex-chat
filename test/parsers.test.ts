@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
+  parseCodexBrowse,
+  parseKeyChoice,
   agentDraft,
   agyError,
   agyModel,
@@ -207,10 +209,15 @@ describe("the agent's input line", () => {
   });
 
   test("Claude's suggestion, but not its empty-field placeholder", () => {
-    expect(readSuggestion('❯ \x1b[0m\x1b[2mTry "how does <filepath> work?"\x1b[0m')).toBe("");
-    expect(readSuggestion("❯ \x1b[0m\x1b[2mrun the tests and fix what fails\x1b[0m")).toBe("run the tests and fix what fails");
-    expect(readSuggestion("❯ \x1b[90msuggested prompt\x1b[0m")).toBe("suggested prompt");
-    expect(readSuggestion("❯ \x1b[0mfix the build")).toBe("");
+    const r = "─".repeat(20) + "\n";
+    expect(readSuggestion(r + '❯ \x1b[0m\x1b[2mTry "how does <filepath> work?"\x1b[0m')).toBe("");
+    expect(readSuggestion(r + "❯ \x1b[0m\x1b[2mrun the tests and fix what fails\x1b[0m")).toBe("run the tests and fix what fails");
+    expect(readSuggestion(r + "❯ \x1b[90msuggested prompt\x1b[0m")).toBe("suggested prompt");
+    expect(readSuggestion(r + "❯ \x1b[0mfix the build")).toBe("");
+  });
+  test("an earlier message of yours in Codex's history is not a suggestion", () => {
+    const r = "─".repeat(20);
+    expect(readSuggestion(["› \x1b[48;2;68;68;68mReply with just: cherry\x1b[0m", "", "• cherry", r, "\x1b[1m›\x1b[0m Reply with just: fig", r].join("\n"))).toBe("");
   });
 });
 
@@ -365,5 +372,36 @@ describe("Antigravity panels and footer", () => {
     const f2 = parsers.readAgyFoot("  accept-edits · Gemini 4 Neon (Medium)\n");
     expect(f2.mode).toBe("accept-edits");
     expect(parsers.agyModel).toBe("Gemini 4 Neon (Medium)");
+  });
+});
+
+describe("one-key choices and Codex's browsing", () => {
+  const rule = "─".repeat(40);
+  test("Claude's session survey is an optional one-key question", () => {
+    const screen = ["● Done.", "", "● How is Claude doing this session? (optional)", "  1: Bad    2: Fine   3: Good   0: Dismiss", "", rule, "❯ ", rule, "  ⏵⏵ accept edits on"].join("\n");
+    const p = parseKeyChoice(screen)!;
+    expect(p.kind).toBe("keys");
+    expect(p.question).toEqual(["How is Claude doing this session? (optional)"]);
+    expect(p.options.map((o) => [o.n, o.label])).toEqual([[1, "Bad"], [2, "Fine"], [3, "Good"], [0, "Dismiss"]]);
+    // It never hides what you type in the agent's input.
+    expect(agentDraft(screen.replace("❯ ", "❯ hello")).text).toBe("hello");
+  });
+  test("Codex's bold input marker still reads as its input", () => {
+    const rule = "\x1b[0m\x1b[38;2;128;128;128m" + "─".repeat(40);
+    const vt = ["• done", rule, "\x1b[0m\x1b[1m›\x1b[0m Reply with just: cherry", rule, "  GPT-6.1-Sol low"].join("\r\n");
+    expect(agentDraft(vt).text).toBe("Reply with just: cherry");
+  });
+  test("the same words far up the conversation are not a question", () => {
+    const screen = ["  1: Bad    2: Fine   3: Good   0: Dismiss", ...Array(10).fill("text"), rule, "❯ ", rule].join("\n");
+    expect(parseKeyChoice(screen)).toBeNull();
+  });
+  test("Codex's browsing lists your messages, the highlighted one current", () => {
+    const vt = ["\x1b[0m› \x1b[7mReply with just: cherry\x1b[0m", "", "• cherry", rule, "› Ask Codex to do anything", rule,
+      "  Browsing · ↑↓/jk scroll · ←→/hl prompts · ⌃t details · ↵ rewind · esc back"].join("\r\n");
+    const p = parseCodexBrowse(vt, ["Reply with just: cherry", "Reply with just: date"])!;
+    expect(p.kind).toBe("browse");
+    expect(p.options.map((o) => o.label)).toEqual(["Reply with just: cherry", "Reply with just: date"]);
+    expect(p.cur).toBe(0);
+    expect(parseCodexBrowse(vt.replace("Browsing", "Idle"), ["a"])).toBeNull();
   });
 });

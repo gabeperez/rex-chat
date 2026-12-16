@@ -2,7 +2,7 @@ import { afterAll, describe, expect, setSystemTime, test } from "bun:test";
 import { clickText, takePaste } from "../src/app.ts";
 import { S } from "../src/state.ts";
 import { setText } from "../src/editor.ts";
-import { agentFiles, dayStamps, namedFiles, paintFrame, readWhen, rowMsg, shortWhen } from "../src/render.ts";
+import { agentFiles, dayStamps, namedFiles, noteOf, paintFrame, readWhen, rowMsg, shortWhen } from "../src/render.ts";
 import { rexQ } from "../src/rex.ts";
 import { HOME } from "../src/state.ts";
 import { existsSync, readFileSync, rmSync } from "fs";
@@ -134,4 +134,56 @@ describe("files a reply names inside a folder it names", () => {
   test("no folder named, no guessing", () => {
     expect(namedFiles("I updated report.csv").size).toBe(0);
   });
+});
+
+test("the working line shows the reply's first prose, never a code fence", () => {
+  expect(noteOf("```bash\nnpm i\n```\nNow **running** the tests")).toBe("Now running the tests");
+  expect(noteOf("```")).toBe("");
+  expect(noteOf("## Plan\n- step one")).toBe("Plan");
+});
+
+test("a notes file named by full path gets a chip", () => {
+  const dir = join(HOME, "out-test", "notes");
+  require("fs").mkdirSync(dir, { recursive: true });
+  require("fs").writeFileSync(join(dir, "plan.md"), "x");
+  expect(agentFiles(`Wrote the plan to ${dir}/plan.md.`).map((f) => f.name)).toEqual(["plan.md"]);
+});
+
+describe("tapping a path that wraps", () => {
+  const dir = join(HOME, "out-test", "a-rather-long-folder-name");
+  const path = join(dir, "notes-for-the-launch.md");
+  const msg = `Saved it to ${path} for you.`;
+  const cut = path.length - 12;
+  const lines = ["   Saved it to", "   " + path.slice(0, cut), "   " + path.slice(cut) + " for you."];
+  const log = join(HOME, "rex-calls.log");
+  const tap = async (x: number, y: number) => {
+    require("fs").mkdirSync(dir, { recursive: true });
+    require("fs").writeFileSync(path, "x");
+    rmSync(log, { force: true });
+    paintFrame(lines.map((l) => l.padEnd(Math.max(...lines.map((k) => k.length)) + 2)), 0, "", 0);
+    rowMsg.clear();
+    lines.forEach((_, i) => rowMsg.set(i + 1, msg));
+    const hit = clickText(x, y);
+    await rexQ;
+    for (let k = 0; k < 40 && hit && !existsSync(log); k++) await Bun.sleep(25);
+    let opened = "";
+    // A file opens on the device showing the pane: Rex is asked which one first.
+    try { opened = readFileSync(log, "utf8").trim().split("\n").pop() || ""; } catch {}
+    return { hit, opened };
+  };
+  test("both rows of the path open the whole file", async () => {
+    expect(await tap(8, 2)).toEqual({ hit: true, opened: `open ${path}` });
+    expect(await tap(5, 3)).toEqual({ hit: true, opened: `open ${path}` });
+  });
+  test("the words after it open nothing", async () => {
+    expect((await tap(lines[2].length - 2, 3)).opened).toBe("");
+  });
+});
+
+test("a chip for a file sent from chat shows the name it was sent as", () => {
+  const media = join(HOME, ".cache", "rex-chat", "media");
+  require("fs").mkdirSync(media, { recursive: true });
+  const copy = join(media, "b9f6d1319cb48277-launch-notes.md");
+  require("fs").writeFileSync(copy, "x");
+  expect(agentFiles(`Here it is: ${copy}`).map((f) => f.name)).toEqual(["launch-notes.md"]);
 });

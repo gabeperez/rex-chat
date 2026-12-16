@@ -1,15 +1,15 @@
 // The chat view: which agent the pane runs, sending your messages, keys and clicks, the agent's
 // questions and modes read off its screen, and the main loop. rexchat.ts runs dump() or startView().
-import { existsSync, readFileSync, statSync, mkdirSync, watch } from "fs";
+import { existsSync, readFileSync, statSync, mkdirSync, watch, writeFileSync, unlinkSync } from "fs";
 import { join } from "path";
 import { AT_TOKEN, agentHas, slashMatches } from "./commands.ts";
 import { anchor, clickField, cur, editKey, fieldSel, insertText, lineMove, setAnchor, syncCur } from "./editor.ts";
 import { CLEAR_IMAGES, FOUND, SELECT, cellH, cellW, fillRect, freeIdlePics, picMissing, picSent, picUsed, pics, setCellSize, stackFront } from "./gfx.ts";
 import type { Img } from "./gfx.ts";
 import { FWD, KEY_END, SUBMIT, csiKey, csiName, keyName } from "./keys.ts";
-import { agentDraft, agyError, agyModel, codexError, dropPadding, modeLabel, aboveInput, parseArrowMenu, parseHistorySearch, parsePanel, parsePrompt, printedSince, parseRewind, plainText, readAgyFoot, readFoot, readSuggestion } from "./parsers.ts";
+import { agentDraft, agyError, agyModel, codexError, dropPadding, modeLabel, aboveInput, parseArrowMenu, parseCodexBrowse, parseHistorySearch, parseKeyChoice, parsePanel, parsePrompt, printedSince, parseRewind, plainText, readAgyFoot, readFoot, readSuggestion } from "./parsers.ts";
 import type { Foot, Panel, Prompt } from "./parsers.ts";
-import { draw, hits, lastPhotos, lineRow, memo, namedFiles, panelSpan, plainOf, rowActs, rowDl, rowMsg, rowRef, screenCells, splitMemo, stackHits, threadRows } from "./render.ts";
+import { DIR_RE, draw, hits, lastPhotos, lineRow, memo, namedFiles, panelSpan, plainOf, rowActs, rowDl, rowMsg, rowRef, screenCells, splitMemo, stackHits, threadRows } from "./render.ts";
 import { sourceSpan, wordAt } from "./pick.ts";
 import { foreground, kindOf, outOf, rexErr, rexRun, rexSeq } from "./rex.ts";
 import type { Proc } from "./rex.ts";
@@ -108,6 +108,7 @@ function chatCommand(text: string): boolean {
   const md = text.trim().match(/^\/mode(?:\s+(\S+))?$/);
   if (md) { cycleMode((md[1] || "").toLowerCase()); return true; }
   if (text.trim() === "/welcome") { setWelcomed(!welcomed); return true; }
+  if (text.trim() === "/rewind" && state.agent === "Codex") { codexRewind(); return true; }
   // The media pane belongs to the agent, so it stays when you leave chat mode. (/strip is its old name.)
   if (/^\/(media|strip)$/.test(text.trim())) { if (!TEST) rexRun(["do", "chat_media", "-s", target, "-b", target]); S.flash = "Media toggled"; S.flashUntil = Date.now() + 2500; return true; }
   const up = text.trim().match(/^\/update(?:\s+(on|off))?$/);
@@ -242,6 +243,7 @@ export function quit() {
 export async function takeDraft(fromStart = false) {
   if (TEST) return;
   const d = agentDraft(dropPadding(await outOf([REX, ...rs(), "capture", "-b", target, "--format", "vt", "--trim"])));
+  if (process.env.REXCHAT_DEBUG) try { require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `takeDraft ${JSON.stringify(d)} input=${JSON.stringify(S.input)}\n`); } catch {}
   if (!d.text || S.input) return;
   S.input = d.text; S.lastFrame = ""; draw();
   // A queued message brought back to edit is no longer queued.
@@ -375,7 +377,7 @@ export function startView() {
       draw(); return;
     }
     // Esc on an agent's question cancels it there, as in the terminal.
-    if (s === "\x1b" || s === "\x1b\x1b") { if (escape()) { draw(); return; } if (prompt) { panelKey("escape"); draw(); return; } return quit(); }
+    if (s === "\x1b" || s === "\x1b\x1b") { if (escape()) { draw(); return; } if (prompt && prompt.kind !== "keys") { panelKey("escape"); draw(); return; } return quit(); }
     while (s.length) {
       const fk = s.match(/^([\uE000\uE002])([^\uE001]*)\uE001/);
       if (fk) {
@@ -446,7 +448,7 @@ export function startView() {
       const ch = [...s][0]; s = s.slice(ch.length);
       // A lone Esc leaves; an escape sequence we don't know is dropped rather than read as Esc.
       if (ch === "\x1b" && /^[^\[O\x1b]/.test(s)) { const c2 = [...s][0]; s = s.slice(c2.length); const n = keyName(2, c2 === "\x7f" || c2 === "\b" ? "backspace" : c2 < " " ? String.fromCharCode(c2.charCodeAt(0) + 96) : c2.toLowerCase()); if (!editKey(n)) forwardKey(n); continue; }
-      if (ch === "\x1b") { if (s.length) { s = s.replace(/^[[O]?[^A-Za-z~]*[A-Za-z~]?/, ""); continue; } if (escape()) continue; if (prompt) { panelKey("escape"); continue; } return quit(); }
+      if (ch === "\x1b") { if (s.length) { s = s.replace(/^[[O]?[^A-Za-z~]*[A-Za-z~]?/, ""); continue; } if (escape()) continue; if (prompt && prompt.kind !== "keys") { panelKey("escape"); continue; } return quit(); }
       if (preview) { if (ch === "\r" || ch === "q" || ch === " ") preview = null; continue; }
       if (ch === "\x0f") { if (lastPhotos.length) preview = { imgs: lastPhotos, idx: 0 }; continue; }
       if (ch === "\x06") { searchMode = !searchMode; search.q = ""; search.idx = 0; continue; }
@@ -462,7 +464,11 @@ export function startView() {
       }
       // A prompt is waiting and the field is empty: its number picks that option.
       // With text in the field it still does, unless the question takes an answer in words.
-      if (prompt && (!S.input || !prompt.options.some((o) => WRITE_IN.test(o.label))) && /^[1-9]$/.test(ch) && +ch <= prompt.options.length) { choosePrompt(+ch - 1); continue; }
+      // A one-key choice of Claude's (its survey) is optional: its keys (0 too) count only with the field empty.
+      if (prompt?.kind === "keys") { const k = prompt.options.findIndex((o) => String(o.n) === ch); if (!S.input && k >= 0) { choosePrompt(k); continue; } }
+      else if (prompt && (!S.input || !prompt.options.some((o) => WRITE_IN.test(o.label))) && /^[1-9]$/.test(ch) && +ch <= prompt.options.length) { choosePrompt(+ch - 1); continue; }
+      // Ctrl+G: write the message in your editor, as Ctrl+G does in Claude Code and Codex.
+      if (ch === "\x07") { void editInEditor(); continue; }
       const menu = slashMatches();
       // An "@" file from the menu replaces the half-typed name (Tab or Enter; Enter doesn't send it).
       if (menu.length && menu[0].name.startsWith("@") && (ch === "\t" || ch === "\r")) { S.input = S.input.replace(AT_TOKEN, (_m, sp) => sp + menu[S.menuSel].name + (menu[S.menuSel].name.endsWith("/") ? "" : " ")); S.menuSel = 0; continue; }
@@ -475,7 +481,7 @@ export function startView() {
         S.menuSel = 0;
         // A question is open: Enter there picks the highlighted option, so typed text must not be sent
         // as a message. It answers through the question's own write-in option, or waits in the field.
-        if (prompt && S.input.trim() && !/^\/\S/.test(S.input.trim())) { answerInWords(S.input); continue; }
+        if (prompt && prompt.kind !== "keys" && S.input.trim() && !/^\/\S/.test(S.input.trim())) { answerInWords(S.input); continue; }
         if (prompt?.multi && !S.input.trim()) { promptDone(); continue; }
         const t = S.input; S.input = ""; send(t);
       }
@@ -608,18 +614,78 @@ export function pollPrompt() {
       const nf = { mode: f.mode || foot.mode, extras: f.mode ? f.extras : foot.extras, ctx: f.ctx, compacting: f.compacting };
       if (JSON.stringify(nf) !== JSON.stringify(foot)) { foot = nf; S.lastFrame = ""; }
     }
-    const np = Date.now() < promptHold ? null : parsePrompt(t) ?? (state.agent === "Claude" ? parseRewind(t) ?? parseArrowMenu(t) : state.agent === "Antigravity" ? parseArrowMenu(t) : null);
+    const mine = () => state.msgs.filter((m) => m.role === "user").map((m) => splitMemo(m.text).text.trim()).filter(Boolean);
+    const np = Date.now() < promptHold ? null : parsePrompt(t) ?? (state.agent === "Claude" ? parseRewind(t) ?? parseArrowMenu(t) ?? parseKeyChoice(t)
+      : state.agent === "Antigravity" ? parseArrowMenu(t) : state.agent === "Codex" ? parseCodexBrowse(vt, mine()) : null);
     if (JSON.stringify(np) !== JSON.stringify(prompt)) {
-      if (np && !prompt) notify(`${state.agent} needs you`, np.question[0] || np.options.map((o) => o.label).join(" / "));
+      if (np && !prompt && np.kind !== "keys") notify(`${state.agent} needs you`, np.question[0] || np.options.map((o) => o.label).join(" / "));
       prompt = np; S.lastFrame = ""; draw();
     }
     const hs = !np && state.agent === "Claude" ? parseHistorySearch(t) : null;
-    const pn = np ? null : hs ?? parsePanel(t);
+    let pn = np ? null : hs ?? parsePanel(t);
+    // Your editor, opened from the agent's own Ctrl+G, fills its pane: say where it is rather than
+    // show it as a panel no key here can drive. When it closes, what you wrote comes to the field.
+    if (pn && editorIn) pn = editorPanel(editorIn);
+    else if (pn && !hs && !np && !pn.hint) void findEditor();
+    else if (!pn && editorIn) { editorIn = ""; setTimeout(() => { void takeDraft(); }, 300); }
     // The search ends with the match in Claude's input: bring it into the field.
     if (histOpen && !hs) setTimeout(() => { void takeDraft(true); }, 300);
     histOpen = !!hs;
     if (JSON.stringify(pn) !== JSON.stringify(panel)) { panel = pn; S.lastFrame = ""; draw(); }
   }).catch(() => {}).finally(() => { capBusy = false; });
+}
+// An editor the agent opened (Ctrl+G in its own pane): its name while it's open.
+export let editorIn = "";
+let editorLooking = 0;
+const EDITORS = /^(n?vim?|view|nano|pico|emacs(client)?|micro|hx|helix|kak|joe|ne|mg|code|cursor|subl|zed)$/;
+export const editorPanel = (name: string): Panel => ({ lines: [
+  `${name} is open in ${state.agent}'s pane.`,
+  "Finish there: tap ‹ Terminal, save and quit.",
+  "Your text then comes back to this field.", "",
+  "Ctrl+G here opens your editor in chat mode.",
+], hint: "" });
+// The agent's own children are where its editor runs; one look per few seconds while a panel is up.
+async function findEditor() {
+  if (!sourcePid || Date.now() - editorLooking < 3000) return;
+  editorLooking = Date.now();
+  const kids = new Map<number, { pid: number; comm: string }[]>();
+  for (const line of (await outOf(["ps", "-axo", "pid=,ppid=,comm="])).split("\n")) {
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/);
+    if (!m) continue;
+    if (!kids.has(+m[2])) kids.set(+m[2], []);
+    kids.get(+m[2])!.push({ pid: +m[1], comm: m[3].split("/").pop() || "" });
+  }
+  const q = [sourcePid];
+  while (q.length) for (const c of kids.get(q.shift()!) || []) {
+    if (EDITORS.test(c.comm)) { editorIn = c.comm; panel = editorPanel(c.comm); S.lastFrame = ""; draw(); return; }
+    q.push(c.pid);
+  }
+}
+// Ctrl+G: the message goes to your editor ($VISUAL, $EDITOR, else vi) in this pane, and comes back
+// to the field when you save and quit. The view hands the terminal over meanwhile.
+let editing = false;
+export async function editInEditor() {
+  if (editing) return;
+  editing = true;
+  const dir = join(HOME, ".cache", "rex-chat");
+  const f = join(dir, `message-${process.pid}.md`);
+  try { mkdirSync(dir, { recursive: true }); writeFileSync(f, S.input); } catch { editing = false; return; }
+  S.suspended = true;
+  process.stdout.write(CLEAR_IMAGES.replace("d=a", "d=A") + E + "<u" + E + "?2004l" + E + "?1004l" + E + "?1002l" + E + "?1006l" + E + "?1049l" + E + "?25h");
+  process.stdin.setRawMode?.(false); process.stdin.pause();
+  const ed = process.env.VISUAL || process.env.EDITOR || "vi";
+  try { await Bun.spawn(["sh", "-c", `${ed} "$1"`, "sh", f], { stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited; } catch {}
+  process.stdin.setRawMode?.(true); process.stdin.resume();
+  process.stdout.write(E + "?1049h" + E + "2J" + E + "?1002h" + E + "?1006h" + E + "?1004h" + E + "?2004h" + E + ">1u");
+  try { S.input = readFileSync(f, "utf8").replace(/\s+$/, ""); unlinkSync(f); } catch {}
+  S.suspended = false; editing = false; S.lastFrame = ""; draw();
+}
+// Codex's Esc twice, from chat mode: it opens Codex's browsing of your messages, shown as a question.
+export function codexRewind() {
+  if (state.working) { S.flash = "Codex is working: stop it first (Ctrl+C), then /rewind"; S.flashUntil = Date.now() + 3000; return; }
+  if (!state.msgs.some((m) => m.role === "user")) { S.flash = "Nothing to go back to yet"; S.flashUntil = Date.now() + 2500; return; }
+  // Its browsing shows a moment after the second Esc: look twice.
+  rexSeq([["send-key", "-b", target, "escape"], 250, ["send-key", "-b", target, "escape"]]).then(() => { for (const ms of [300, 1000]) setTimeout(() => { lastCap = 0; pollPrompt(); }, ms); });
 }
 // Move the agent's highlighted option to the chosen one with arrow keys, then press Enter:
 // that works the same in Claude Code and Codex menus.
@@ -647,6 +713,17 @@ export function answerInWords(text: string) {
 export function choosePrompt(k: number) {
   if (!prompt) return;
   const o = prompt.options[k];
+  if (prompt.kind === "keys" || prompt.kind === "browse") {
+    // A one-key choice takes its key; Codex's browsing moves its highlight with ← and → and rewinds
+    // with Enter, putting that message back in its input, from where it comes to the field.
+    const d = k - prompt.cur;
+    rexSeq(prompt.kind === "keys" ? [["send-key", "-b", target, String(o.n)]] : [...Array(Math.abs(d)).fill(d > 0 ? "right" : "left"), "enter"].map((key) => ["send-key", "-b", target, key]));
+    // Codex puts the message back in its input a moment after the rewind; look a few times.
+    if (prompt.kind === "browse") setTimeout(async () => { for (const ms of [0, 400, 800, 1200]) { await Bun.sleep(ms); await takeDraft(); if (S.input) break; } }, 600);
+    S.flash = prompt.kind === "keys" ? `Chose: ${short(o.label, 50)}` : `Going back to: ${short(o.label, 50)}`; S.flashUntil = Date.now() + 2000;
+    prompt = null; promptHold = Date.now() + 1200; S.lastFrame = "";
+    return;
+  }
   if (prompt.kind === "rewind") rewindPick = o.label === "(current)" ? "" : o.label;
   else if (rewindPick && /^Restore.*conversation/.test(o.label)) {
     // The thread goes back with Claude: the chosen message and everything after it leave, and the
@@ -849,7 +926,16 @@ export function clickText(x: number, y: number): boolean {
       // A file or folder the reply names: a full path, or a bare name in a folder it names.
       const named = namedFiles(msg), t = w.replace(/^[`'"(]+|[`'")]+$/g, "");
       const full = t.replace(/\\ /g, " ").replace(/^~/, HOME).replace(/\/+$/, "");
-      const path = named.get(t) ?? named.get(full) ?? (/^(~|\/)/.test(t) && msg.includes(t) && existsSync(full) ? full : undefined);
+      let path = named.get(t) ?? named.get(full) ?? (/^(~|\/)/.test(t) && msg.includes(t) && existsSync(full) ? full : undefined);
+      // A path too long for its row wraps: the piece under the tap, joined to the row above or below,
+      // is part of one the reply names.
+      if (!path && t.length > 1) {
+        const pv = prev.replace(/^[`'"(]+/, ""), nx = next.replace(/[`'").,;:]+$/, "");
+        const hit = [...new Set([...(msg.match(PATH_RE) || []), ...(msg.match(DIR_RE) || [])])]
+          .find((p) => p !== t && p.includes(t) && (p.startsWith(t) || (a === row.search(/\S/) && p.includes(pv + t)) || (b === row.trimEnd().length - 1 && p.includes(t + nx))));
+        const f = hit?.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME).replace(/[.,;:)`'"]+$/, "").replace(/\/+$/, "");
+        if (f && existsSync(f)) path = f;
+      }
       if (path) { void openFile(path); return true; }
     }
   }

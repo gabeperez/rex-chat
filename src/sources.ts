@@ -379,6 +379,49 @@ export function prettyModel(id: string): string {
 
 // "gpt-6-luna" → "GPT-6 Luna", as Codex's menu names it.
 export const codexModel = (id: string) => id.replace(/^gpt-/i, "GPT-").replace(/-([a-z])([a-z]*)$/i, (_, a, b) => " " + a.toUpperCase() + b);
+// Codex writes a conversation in parts. A part after the first (a rewind starts one, Esc twice) begins
+// with only what follows: its first record names the part it continues and how much of that part's
+// history it keeps (history_base: thread_id, end_byte_offset). Those earlier records, oldest first.
+export function codexHistory(file: string, depth = 0): any[] {
+  const base = firstRecord(file)?.payload?.history_base;
+  const end = Number(base?.end_byte_offset) || 0;
+  const prev = base?.thread_id && end > 0 && depth < 40 ? codexPart(file, String(base.thread_id)) : null;
+  if (!prev) return [];
+  const out = codexHistory(prev, depth + 1);
+  try {
+    const fd = openSync(prev, "r"), b = Buffer.alloc(end), n = readSync(fd, b, 0, end, 0); closeSync(fd);
+    for (const l of b.subarray(0, n).toString("utf8").split("\n")) { if (!l.trim()) continue; try { out.push(JSON.parse(l)); } catch {} }
+  } catch {}
+  return out;
+}
+// A transcript's first line, read only as far as its end (Codex's runs to tens of kilobytes).
+function firstRecord(file: string): any {
+  try {
+    const fd = openSync(file, "r"), parts: Buffer[] = [];
+    try {
+      for (let off = 0; off < 8 << 20;) {
+        const b = Buffer.alloc(65536), n = readSync(fd, b, 0, b.length, off);
+        if (!n) break;
+        const k = b.subarray(0, n).indexOf(10);
+        if (k >= 0) { parts.push(b.subarray(0, k)); break; }
+        parts.push(b.subarray(0, n)); off += n;
+      }
+    } finally { closeSync(fd); }
+    return JSON.parse(Buffer.concat(parts).toString("utf8"));
+  } catch { return null; }
+}
+// The file of a conversation part: "rollout-<time>-<id>.jsonl" for the first, "…_<id>.jsonl" after.
+// Usually beside the later part; one that ran past midnight has parts in earlier days' folders.
+function codexPart(near: string, id: string): string | null {
+  const named = (n: string) => n.endsWith(`-${id}.jsonl`) || n.endsWith(`_${id}.jsonl`);
+  const dir = near.slice(0, near.lastIndexOf("/"));
+  try { const f = readdirSync(dir).find(named); if (f) return join(dir, f); } catch {}
+  const root = join(HOME, ".codex/sessions"), days: string[] = [];
+  const ls = (d: string) => { try { return readdirSync(d).sort().reverse(); } catch { return []; } };
+  for (const y of ls(root)) for (const m of ls(join(root, y))) for (const d of ls(join(root, y, m))) if (days.length < 60) days.push(join(root, y, m, d));
+  for (const d of days) { const f = ls(d).find(named); if (f) return join(d, f); }
+  return null;
+}
 // ---------- Codex ----------
 export class CodexSource {
   name = "Codex"; file: Jsonl | null = null; msgs: Msg[] = []; working = false; since: number | null = null; steps = 0; lastFind = 0; turn: string[] = []; trail: Trail = []; model = ""; effort = "";
@@ -420,9 +463,18 @@ export class CodexSource {
     }
     {
       const p = this.found;
-      if (p && p !== this.file?.path) { this.file = new Jsonl(p); this.msgs = []; this.steps = 0; this.working = false; }
+      if (p && p !== this.file?.path) {
+        this.file = new Jsonl(p); this.msgs = []; this.steps = 0; this.working = false; this.turn = []; this.trail = []; this.helpers.clear();
+        // A later part of the conversation starts with only what came after the earlier parts.
+        for (const e of codexHistory(p)) this.apply(e);
+        this.working = false;
+      }
     }
-    for (const e of this.file?.read() || []) {
+    for (const e of this.file?.read() || []) this.apply(e);
+    return { agent: this.name, msgs: this.msgs, working: this.working, since: this.since, steps: this.steps, note: this.file ? "" : "looking for the Codex transcript…", trail: this.trail, model: codexModel(this.model), effort: this.effort };
+  }
+  apply(e: any) {
+    {
       const p = e.payload || {};
       // Each turn notes the model and effort it ran with.
       if (e.type === "turn_context") { if (p.model) this.model = String(p.model); if (p.effort || p.reasoning_effort) this.effort = String(p.effort || p.reasoning_effort); }
@@ -473,7 +525,6 @@ export class CodexSource {
         }
       }
     }
-    return { agent: this.name, msgs: this.msgs, working: this.working, since: this.since, steps: this.steps, note: this.file ? "" : "looking for the Codex transcript…", trail: this.trail, model: codexModel(this.model), effort: this.effort };
   }
 }
 

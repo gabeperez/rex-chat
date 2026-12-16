@@ -7,7 +7,7 @@ import { anchor as edAnchor, cur as edCur, inputView } from "./editor.ts";
 import { CLEAR_IMAGES, FOUND, SELECT, badgePic, bubblePic, cellH, cellW, composePic, fillRect, fit, graphics, linkIcons, loadImg, pidCount, pillPic, place, placedLast, placedNow, putPic, stackFront, stackPic, swatch, transmit, trayPic, typingPic } from "./gfx.ts";
 import type { Img, Pic } from "./gfx.ts";
 import { agyModel, modeLabel } from "./parsers.ts";
-import { short, stepSummary, stepSummaryOf, tailTrail } from "./sources.ts";
+import { base, short, stepSummary, stepSummaryOf, tailTrail } from "./sources.ts";
 import { HOME, S, TEST } from "./state.ts";
 import type { Helper, MsgRef, Role, Trail } from "./state.ts";
 import { C, E, ESC_RE, ICONS, IMAGE_EXT, PATH_RE, TABLE_MARK, VIDEO_EXT, attachLabel, charW, clip, fmtBytes, fmtElapsed, openCode, panelBg, prose, splitAttachments, stamp, tablePlain, vis, wrap } from "./text.ts";
@@ -47,6 +47,17 @@ export function workLines(tr: Trail, skip: number, width: number): string[] {
   flush();
   workCache.set(tr, { key, lines: out });
   return out;
+}
+// The reply being written, in a few words for the working line: its first line of prose, without
+// Markdown marks. Code blocks (and their fences, "```bash") are skipped.
+export function noteOf(t: string): string {
+  let code = false;
+  for (const l of t.split("\n")) {
+    if (/^\s*(```|~~~)/.test(l)) { code = !code; continue; }
+    const w = code ? "" : l.replace(/^[\s>#*+|-]+/, "").replace(/[*_`]/g, "").trim();
+    if (w) return w;
+  }
+  return "";
 }
 // A rounded bubble with an iMessage tail on the last bubble of a run. `edge` is the right edge
 // for your bubbles and the left edge for the agent's.
@@ -140,6 +151,8 @@ export function toCells(s: string): string[] {
 }
 // What each screen row holds now, so a frame only rewrites the rows that changed.
 export let painted: string[] = [], paintedTitle = "", lastImg = "";
+// A question that holds the agent up (not an optional one-key choice like Claude's survey).
+const needsYou = () => !!prompt && prompt.kind !== "keys";
 // The agent's "waiting for you" note says to answer in the terminal; with its panel mirrored here, it isn't needed.
 const noteNow = () => (panelOpen() ? "" : state.note);
 // A command's printed output read off the screen goes in at its time: your command, then what it printed.
@@ -235,11 +248,12 @@ export const agentPhotos = (text: string): Img[] => memoize(`ap|${text}`, () =>
     .filter((p) => (IMAGE_EXT.test(p) || VIDEO_EXT.test(p)) && existsSync(p)).map((p) => loadImg(p)).filter(Boolean) as Img[]);
 // Files the agent made or names that you'd want to open (documents, sheets, pages, audio, archives),
 // shown as chips under its reply. Source code it mentions stays text: it names those all the time.
+const NOTE_EXT = /\.(md|markdown|txt)$/i;
 export const DOC_EXT = /\.(pdf|html?|csv|tsv|xlsx?|docx?|pptx?|key|pages|numbers|rtf|epub|zip|mp3|m4a|wav|aac|flac|ics|vcf)$/i;
 // Folders a reply names by full path ("Files are in /Users/me/out/:"), and the bare file names it
 // lists that are in one of them, each mapped to its full path. So "• report.csv" under that line
 // opens, and gets a chip, like a full path would.
-const DIR_RE = /(?:~|\/(?:Users|private|tmp|var|Volumes|home))(?:\\ |[^\s`'"()\[\]<>*,;])*/g;
+export const DIR_RE = /(?:~|\/(?:Users|private|tmp|var|Volumes|home))(?:\\ |[^\s`'"()\[\]<>*,;])*/g;
 export const namedFiles = (text: string): Map<string, string> => memoize(`nf|${text}`, () => {
   const out = new Map<string, string>();
   const dirs = [...new Set((text.match(DIR_RE) || []).map((d) => d.replace(/\\ /g, " ").replace(/^~/, HOME).replace(/[.:]+$/, "").replace(/\/+$/, "")))]
@@ -254,11 +268,13 @@ export const namedFiles = (text: string): Map<string, string> => memoize(`nf|${t
 // chips in the conversation.
 export const agentFiles = (text: string, ext: RegExp = DOC_EXT): { path: string; name: string; bytes: number }[] => memoize(`af|${ext.source}|${text}`, () =>
   [...new Set(text.match(PATH_RE) || [])].map((p) => ({ sent: p.startsWith("file://"), p: p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME).replace(/[.,;:)]+$/, "") }))
-    .filter(({ sent, p }) => (sent ? !IMAGE_EXT.test(p) && !VIDEO_EXT.test(p) : ext.test(p)) && existsSync(p)).map(({ p }) => p)
+    // Notes (.md, .txt) named by full path get a chip too, and their path stays in the text.
+    .filter(({ sent, p }) => (sent ? !IMAGE_EXT.test(p) && !VIDEO_EXT.test(p) : ext.test(p) || NOTE_EXT.test(p)) && existsSync(p)).map(({ p }) => p)
     // A file listed under a folder was named to be opened, notes included.
-    .concat([...namedFiles(text).values()].filter((p) => ext.test(p) || /\.(md|txt)$/i.test(p)))
+    .concat([...namedFiles(text).values()].filter((p) => ext.test(p) || NOTE_EXT.test(p)))
     .filter((p, i, all) => all.indexOf(p) === i)
-    .flatMap((p) => { try { const st = statSync(p); return st.isFile() ? [{ path: p, name: p.split("/").pop() || p, bytes: st.size }] : []; } catch { return []; } }));
+    // A file sent from the chat goes as a copy; its chip shows the name it was sent as.
+    .flatMap((p) => { try { const st = statSync(p); return st.isFile() ? [{ path: p, name: base(p), bytes: st.size }] : []; } catch { return []; } }));
 // The reply's text without the paths of photos shown as thumbnails under it.
 const shownPath = (p: string) => {
   const f = p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME);
@@ -537,7 +553,7 @@ export function drawThreadGfx(W: number, H: number): string {
       if (o.desc) wrap(o.desc, maxText - 5).forEach((w) => lines.push("     " + fg(T.sub) + w + C.reset));
     });
     if (body.length && body[body.length - 1] !== "") body.push("");
-    if (plain) body.push(label(state.agent, T.orange, undefined, "needs you"));
+    if (plain) body.push(label(state.agent, T.orange, undefined, prompt.kind === "keys" ? "asks" : "needs you"));
     close();
     const first = plain ? body.length : body.length + 1; // pushBubble adds a spacer row first
     if (plain) pushPlain(lines, "left"); else pushBubble(lines, "left", T.gray, T.text, true);
@@ -552,7 +568,7 @@ export function drawThreadGfx(W: number, H: number): string {
       body.push("  " + fg(T.blue) + C.bold + next + C.reset + fg(T.sub) + "  or Enter" + C.reset);
       lineActs.push({ line: at, c0: 0, c1: maxText + 6, fn: promptDone });
       body.push("  " + fg(T.sub) + `Tap options to tick them, or press their numbers` + C.reset, "");
-    } else body.push("  " + fg(T.sub) + (prompt.amend ? `Tap an option, or type what to do instead` : prompt.tabs ? `Tap an option · ←/→ switch questions` : `Tap an option or press its number`) + C.reset, "");
+    } else body.push("  " + fg(T.sub) + (prompt.kind === "keys" ? `Optional · tap an option or press its number, or just keep typing` : prompt.amend ? `Tap an option, or type what to do instead` : prompt.tabs ? `Tap an option · ←/→ switch questions` : `Tap an option or press its number`) + C.reset, "");
   } else if (panelOpen() && panel) {
     // The agent's panel as it shows in the terminal, then keys to steer it: on a phone there's no
     // keyboard for arrows or Esc.
@@ -597,7 +613,7 @@ export function drawThreadGfx(W: number, H: number): string {
     layers.push({ line: body.length, rows: 3, col: 0, cols: 9, pc: typingPic(tick % 3) });
     const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
     const lastStep = live?.steps?.length ? live.steps[live.steps.length - 1] : "";
-    const note = lastStep || (live ? (live.text.split("\n").find((l) => l.trim()) || "") : "");
+    const note = lastStep || (live ? noteOf(live.text) : "");
     const meta = [el, state.steps ? `${state.steps} step${state.steps === 1 ? "" : "s"}` : "", note].filter(Boolean).join(" · ");
     body.push("", " ".repeat(10) + fg(T.sub) + clip(meta, inner - 11) + C.reset, "");
   }
@@ -716,7 +732,7 @@ export function drawThreadGfx(W: number, H: number): string {
     chipRows.push(" ".repeat(ind) + (k === S.menuSel ? `\x1b[${T === DARK ? "48;2;44;44;46" : "48;2;229;229;234"}m` : "") + fg(T.text) + " " + row + " " + C.reset);
   });
   const ph = plain ? "Message" : "rexMessage";
-  const hintIdle = plain ? ph : W < 60 ? ph : panelOpen() ? `${ph}  ·  Esc closes the panel` : prompt ? `${ph}  ·  Esc cancels` : state.working ? `${ph}  ·  Ctrl+C stops  ·  Ctrl+F search` : `${ph}  ·  / commands  ·  Ctrl+F search  ·  Esc terminal`;
+  const hintIdle = plain ? ph : W < 60 ? ph : panelOpen() ? `${ph}  ·  Esc closes the panel` : needsYou() ? `${ph}  ·  Esc cancels` : state.working ? `${ph}  ·  Ctrl+C stops  ·  Ctrl+F search` : `${ph}  ·  / commands  ·  Ctrl+F search  ·  Esc terminal`;
   shown.forEach((l, i) => {
     const content = searchMode
       ? fg(T.text) + "Search: " + search.q + C.reset + fg(T.sub) + (search.q ? `   ${search.count ? `${(search.idx % search.count) + 1} of ${search.count}` : "no matches"}  ·  Enter/↓ older · ↑ newer · Esc done` : "   type to find in this chat  ·  Esc done") + C.reset
@@ -734,9 +750,9 @@ export function drawThreadGfx(W: number, H: number): string {
       const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
       const lastStep = live?.steps?.length ? live.steps[live.steps.length - 1] : "";
       // Phones get the short form; the latest step only fits on a wider screen.
-      const note = W < 70 ? "" : lastStep || (live ? (live.text.split("\n").find((l) => l.trim()) || "") : "");
+      const note = W < 70 ? "" : lastStep || (live ? noteOf(live.text) : "");
       st = fg(T.blue) + `${spin[tick % spin.length]} Working${el ? " · " + el : ""}${state.steps ? ` · ${state.steps} step${state.steps === 1 ? "" : "s"}` : ""}` + C.reset + (note ? "  " + fg(T.sub) + note + C.reset : "");
-    } else st = prompt ? fg(T.orange) + "● Waiting for your answer" + C.reset : panelOpen() ? fg(T.orange) + `● ${state.agent} panel open · keys go to it` + C.reset : agentError ? fg(T.red) + "● " + clip(`${state.agent}: ${agentError}`, inner - 4) + C.reset : fg(T.sub) + "● Ready" + C.reset;
+    } else st = needsYou() ? fg(T.orange) + "● Waiting for your answer" + C.reset : panelOpen() ? fg(T.orange) + `● ${state.agent} panel open · keys go to it` + C.reset : agentError ? fg(T.red) + "● " + clip(`${state.agent}: ${agentError}`, inner - 4) + C.reset : fg(T.sub) + "● Ready" + C.reset;
     if (foot.compacting) st = fg(T.orange) + "● Compacting the conversation…" + C.reset;
     if (foot.ctx) st += "  " + fg(T.orange) + `${foot.ctx} context left` + C.reset;
     if (W < 70 && (prompt || noteNow())) st += "  " + fg(T.orange) + (prompt ? "needs you" : noteNow()) + C.reset;
@@ -747,7 +763,7 @@ export function drawThreadGfx(W: number, H: number): string {
     if (stopLab) st += " ".repeat(Math.max(2, inner - vis(st) - stopLab.length)) + fg(T.red) + stopLab + C.reset;
     // Laid out like Claude Code's own: status, the input between two lines, then key hints.
     const rule = fg(T.hair) + "─".repeat(inner) + C.reset;
-    const keys = panelOpen() ? "Esc closes the panel, twice leaves" : prompt ? "Esc cancels" : state.working ? (W < 60 ? "Ctrl+C stops · Esc terminal" : "Ctrl+C stops · / commands · Esc terminal") : W < 60 ? "/ commands · Esc terminal" : W < 90 ? "/ commands · Ctrl+F search · Esc terminal" : `/ commands · Ctrl+T ${showThinking ? "hide" : "show"} thinking · Ctrl+F search · Esc terminal`;
+    const keys = panelOpen() ? "Esc closes the panel, twice leaves" : needsYou() ? "Esc cancels" : state.working ? (W < 60 ? "Ctrl+C stops · Esc terminal" : "Ctrl+C stops · / commands · Esc terminal") : W < 60 ? "/ commands · Esc terminal" : W < 90 ? "/ commands · Ctrl+F search · Esc terminal" : `/ commands · Ctrl+T ${showThinking ? "hide" : "show"} thinking · Ctrl+F search · Esc terminal`;
     bar.unshift("", st, rule);
     // Mode, model and background work on the left (tap the mode to switch), key hints on the right.
     const inf = infoText();
@@ -763,7 +779,7 @@ export function drawThreadGfx(W: number, H: number): string {
   const top = nav.length;
   // iMessage has no status line: anything you need to see gets a row above the field while it lasts.
   if (!plain) {
-    const n = S.flash && Date.now() < S.flashUntil ? fg(T.orange) + S.flash : prompt ? fg(T.orange) + "● Waiting for your answer" : panelOpen() ? fg(T.orange) + `● ${state.agent} panel open · keys go to it` : foot.compacting ? fg(T.orange) + "● Compacting the conversation…" : noteNow() ? fg(T.orange) + "● " + noteNow() : errShown ? fg(T.red) + `● ${state.agent}: ${agentError}` : foot.ctx ? fg(T.orange) + `● ${foot.ctx} context left` : "";
+    const n = S.flash && Date.now() < S.flashUntil ? fg(T.orange) + S.flash : needsYou() ? fg(T.orange) + "● Waiting for your answer" : panelOpen() ? fg(T.orange) + `● ${state.agent} panel open · keys go to it` : foot.compacting ? fg(T.orange) + "● Compacting the conversation…" : noteNow() ? fg(T.orange) + "● " + noteNow() : errShown ? fg(T.red) + `● ${state.agent}: ${agentError}` : foot.ctx ? fg(T.orange) + `● ${foot.ctx} context left` : "";
     if (n) chipRows.push("  " + clip(n, inner - 4) + C.reset);
     // Mode, model and background work, dim, under everything else; tap the mode to switch it.
     const inf = infoText();
@@ -961,6 +977,7 @@ function selectText(m: MsgRef) {
   });
 }
 export function draw() {
+  if (S.suspended) return;
   if (S.strip) return drawStrip(); // a photo finishing its conversion asks for a redraw
   const t0 = performance.now();
   // Read the size fresh every frame: a resize signal can go missing (the iPhone keyboard
@@ -1070,7 +1087,7 @@ export function drawThread(W: number, H: number): string {
     const dots = [0, 1, 2].map((d) => (d === k ? fg(T.text) : fg(T.sub)) + "●").join(" ");
     body.push(...bubble([dots + C.reset], T.gray, T.text, true, "left", 1));
     const el = state.since ? fmtElapsed(Date.now() - state.since) : "";
-    const note = live ? (live.text.split("\n").find((l) => l.trim()) || "") : ""; // text renderer
+    const note = live ? noteOf(live.text) : ""; // text renderer
     const meta = [el, state.steps ? `${state.steps} step${state.steps === 1 ? "" : "s"}` : "", note].filter(Boolean).join(" · ");
     if (meta) body.push("  " + fg(T.sub) + clip(meta, inner - 3) + C.reset);
   }

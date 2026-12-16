@@ -68,5 +68,6 @@ export const S = {
   sheetFor: null as MsgRef | null, // the message whose sheet (reactions, Reply, Copy) is open
   replyTo: null as MsgRef | null, // the message your next one replies to
   strip: false, // this process is a media strip (rexchat strip), not a chat view
+  suspended: false, // your editor has the terminal (Ctrl+G): nothing is drawn
   pick: null as { ref: MsgRef; a?: PickEnd; b?: PickEnd; done?: boolean } | null, // tap-to-select in one message
 };

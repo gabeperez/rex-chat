@@ -362,3 +362,16 @@ describe("files sent from the chat", () => {
     expect(stepLine("Read", { file_path: old })).toBe("Read report.md");
   });
 });
+
+test("a later part of a Codex conversation starts with the earlier part's kept history", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rexchat-codex-"));
+  const rec = (o: any) => JSON.stringify(o) + "\n";
+  const say = (role: string, text: string) => rec({ timestamp: "2026-12-17T00:00:00Z", type: "response_item", payload: { type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text }] } });
+  const head = rec({ type: "session_meta", payload: { id: "ROOT" } }) + say("user", "first question") + say("assistant", "first answer");
+  writeFileSync(join(dir, "rollout-2026-12-17T00-00-00-ROOT.jsonl"), head + say("user", "rewound away") + say("assistant", "gone"));
+  const part = join(dir, "rollout-2026-12-17T00-05-00-ROOT_SEG.jsonl");
+  writeFileSync(part, rec({ type: "session_meta", payload: { id: "ROOT", history_mode: "paginated", history_base: { thread_id: "ROOT", end_byte_offset: Buffer.byteLength(head) } } }) + say("user", "second question"));
+  const src = new CodexSource(1, "");
+  src.finding = true; src.found = part;
+  expect(src.poll().msgs.map((m) => m.text)).toEqual(["first question", "first answer", "second question"]);
+});
