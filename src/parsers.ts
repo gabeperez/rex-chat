@@ -155,9 +155,9 @@ export function parseArrowMenu(screen: string): Prompt | null {
 // question chat mode can show as options. Every agent's normal screen ends with its input line, at
 // the left edge right under a rule ("❯" Claude, "›" Codex, ">" Antigravity); when that's gone, what
 // shows instead is a panel. Its key hint ("esc to close", "↑/↓ to navigate"...) goes under it.
-// sel: the row the agent's own marker (❯ or ›) is on, the one Enter picks.
+// sel: the row the agent's own marker (❯, ›, > or ▶) is on, the one Enter picks.
 export type Panel = { lines: string[]; hint: string; sel?: number };
-const withSel = (p: Panel): Panel => { const k = p.lines.findIndex((l) => /^\s*[❯›]\s/.test(l)); return k >= 0 ? { ...p, sel: k } : p; };
+const withSel = (p: Panel): Panel => { const k = p.lines.findIndex((l) => /^\s*[❯›>▶]\s/.test(l)); return k >= 0 ? { ...p, sel: k } : p; };
 // A rule may carry a label: Claude prints a named session's name in it ("──── PH Mod ─").
 const RULE = /^\s*[─━═▔▁]{20,}(\s[^─━═▔▁]{1,60}\s[─━═▔▁]*)?\s*$/;
 export const PANEL_HINT = /\b(esc|escape)\b[^·]*\b(close|cancel|exit|back|dismiss|done|clear|skip)\b|[←→↑↓]\s*(\/\s*[←→↑↓]\s*)?(to\b|navigate|switch)|\benter\b[^·]*\b(select|confirm|save|view|open|choose|toggle|continue)\b|\bspace\b[^·]*\b(select|toggle)\b/i;
@@ -294,13 +294,13 @@ export function readFoot(screen: string): Foot {
   const ctx = near.match(/Context left until auto-compact:\s*(\d+%)/)?.[1] || near.match(/Context low \((\d+%) remaining\)/)?.[1] || "";
   return { mode, extras, ctx, compacting: /Compacting conversation/.test(near) };
 }
-// Antigravity's footer, bottom right: "accept-edits · Gemini 4 Hydrogen · medium" (mode, model, effort).
+// Antigravity's footer, bottom right: "accept-edits · Gemini 4 Hydrogen · medium" or "accept-edits · Gemini 4 Neon (Medium)".
 export let agyModel = "";
 export function readAgyFoot(screen: string): Foot {
   const rows = screen.split("\n").map((r) => r.trim()).filter(Boolean).slice(-3);
   for (let i = rows.length - 1; i >= 0; i--) {
-    const m = rows[i].match(/(?:^|\s{2,})([a-z][\w-]*) · ([^·]+ · \S+)$/);
-    if (m) { agyModel = m[2]; return { mode: m[1], extras: [], ctx: "", compacting: false }; }
+    const m = rows[i].match(/(?:^|\s{2,})([a-z][\w-]*) · ([^·]+(?: · \S+)?)$/);
+    if (m) { agyModel = m[2].trim(); return { mode: m[1], extras: [], ctx: "", compacting: false }; }
   }
   return { mode: "", extras: [], ctx: "", compacting: false };
 }

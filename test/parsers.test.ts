@@ -340,3 +340,30 @@ describe("Claude's prompt history search", () => {
     expect(parseHistorySearch(box(30, "❯ hello"))).toBeNull();
   });
 });
+
+describe("Antigravity panels and footer", () => {
+  test("parsePanel detects > and ▶ selection markers for Antigravity panels", () => {
+    const screen = [
+      "──────────────────────────────",
+      "> /model",
+      "──────────────────────────────",
+      "  Gemini 4 Hydrogen",
+      "> Gemini 4 Neon (Medium)",
+      "  Gemini 4 Flash",
+      "↑/↓ Navigate · enter Select · esc Close",
+    ].join("\n");
+    const p = parsePanel(screen);
+    expect(p).not.toBeNull();
+    expect(p!.sel).toBe(1);
+  });
+
+  test("readAgyFoot handles both 2-part and 3-part footers", async () => {
+    const parsers = await import("../src/parsers.ts");
+    const f1 = parsers.readAgyFoot("  accept-edits · Gemini 4 Hydrogen · medium\n");
+    expect(f1.mode).toBe("accept-edits");
+    expect(parsers.agyModel).toBe("Gemini 4 Hydrogen · medium");
+    const f2 = parsers.readAgyFoot("  accept-edits · Gemini 4 Neon (Medium)\n");
+    expect(f2.mode).toBe("accept-edits");
+    expect(parsers.agyModel).toBe("Gemini 4 Neon (Medium)");
+  });
+});

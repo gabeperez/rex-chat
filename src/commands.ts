@@ -43,25 +43,45 @@ export function frontDesc(file: string): string {
 // Antigravity's own commands (its menu also lists every skill, read from the skill folders below).
 export const AGY_CMDS: [string, string][] = [
   ["/add-dir", "add a directory to the workspace"], ["/agents", "list custom agents"], ["/artifact", "view and review artifacts"],
+  ["/boost", "deep thinking, planning and verification"], ["/browser", "browse or interact with web apps"],
   ["/btw", "ask a side question"], ["/changelog", "show release notes"], ["/clear", "start a new conversation"], ["/compact", "compact the conversation"],
   ["/config", "open settings"], ["/context", "show what's using the context"], ["/copy", "copy the last reply"], ["/credits", "show remaining credits"],
   ["/diff", "view uncommitted changes"], ["/effort", "set the reasoning effort"], ["/feedback", "send feedback"], ["/fork", "branch the conversation"],
-  ["/help", "list commands"], ["/hooks", "manage hooks"], ["/mcp", "manage MCP servers"], ["/model", "pick the model"], ["/open", "open a file"],
+  ["/goal", "run a long-running task until finished"], ["/grill-me", "align on a plan through an interview"],
+  ["/help", "list commands"], ["/hooks", "manage hooks"], ["/learn", "save a correction or setup for later"],
+  ["/mcp", "manage MCP servers"], ["/model", "pick the model"], ["/open", "open a file"],
   ["/permissions", "manage tool permissions"], ["/plan", "plan before acting"], ["/projects", "create and edit projects"], ["/rename", "rename the conversation"],
   ["/resume", "resume an earlier conversation"], ["/rewind", "rewind the conversation"], ["/schedule", "run an instruction on a schedule"],
-  ["/skills", "list skills"], ["/tasks", "view background tasks"], ["/usage", "view model quota"],
+  ["/skills", "list skills"], ["/swarm", "coordinate a swarm of agents"], ["/tasks", "view background tasks"],
+  ["/teamwork", "run a team of autonomous agents"], ["/usage", "view model quota"],
 ];
 const OURS = new Set(["/chat", "/media"]);
 let agentNames = new Set<string>();
+let commandsFor = "";
+// Reload commands whenever the active agent changes (or finishes detection).
+function ensureCommands(): Cmd[] {
+  if (!commands || commandsFor !== state.agent) {
+    commandsFor = state.agent;
+    commands = loadCommands();
+  }
+  return commands;
+}
 // True when the agent has a command by this name (built in, or a custom command or skill of yours).
-export function agentHas(name: string): boolean { commands ??= loadCommands(); return agentNames.has(name) && !OURS.has(name); }
+export function agentHas(name: string): boolean { ensureCommands(); return agentNames.has(name) && !OURS.has(name); }
 export function loadCommands(): Cmd[] {
   const out = new Map<string, string>();
   const kind = state.agent;
-  for (const [n, d] of kind === "Codex" ? CODEX_CMDS : kind === "Claude" ? CLAUDE_CMDS : kind === "Antigravity" ? AGY_CMDS : []) out.set(n, d);
-  if (kind === "Antigravity") for (const d of [join(HOME, ".gemini", "antigravity-cli", "builtin", "skills"), join(HOME, ".gemini", "skills"), join(HOME, ".agents", "skills")])
-    try { for (const f of readdirSync(d)) if (existsSync(join(d, f, "SKILL.md")) && !out.has("/" + f)) out.set("/" + f, frontDesc(join(d, f, "SKILL.md"))); } catch {}
   const cwd = foreground(target)?.cwd || "";
+  for (const [n, d] of kind === "Codex" ? CODEX_CMDS : kind === "Claude" ? CLAUDE_CMDS : kind === "Antigravity" ? AGY_CMDS : []) out.set(n, d);
+  if (kind === "Antigravity") for (const d of [
+    join(HOME, ".gemini", "antigravity-cli", "builtin", "skills"),
+    join(HOME, ".gemini", "antigravity-cli", "skills"),
+    join(HOME, ".gemini", "skills"),
+    join(HOME, ".agents", "skills"),
+    cwd && join(cwd, ".gemini", "skills"),
+    cwd && join(cwd, ".agents", "skills"),
+  ].filter(Boolean) as string[])
+    try { for (const f of readdirSync(d)) if (existsSync(join(d, f, "SKILL.md")) && !out.has("/" + f)) out.set("/" + f, frontDesc(join(d, f, "SKILL.md"))); } catch {}
   const dirs = kind === "Claude" ? [join(HOME, ".claude"), cwd && join(cwd, ".claude")] : kind === "Codex" ? [join(HOME, ".codex")] : [];
   for (const d of dirs.filter(Boolean) as string[]) {
     try { for (const f of readdirSync(join(d, kind === "Codex" ? "prompts" : "commands"))) if (f.endsWith(".md")) out.set("/" + f.slice(0, -3), frontDesc(join(d, kind === "Codex" ? "prompts" : "commands", f))); } catch {}
@@ -110,10 +130,10 @@ function atMatches(): Cmd[] {
 export function slashMatches(): Cmd[] {
   if (searchMode || prompt) return [];
   if (!/^\/\S*$/.test(S.input)) { const a = atMatches(); if (S.menuSel >= a.length) S.menuSel = 0; return a; }
-  commands ??= loadCommands();
+  const list = ensureCommands();
   const q = S.input.slice(1).toLowerCase();
-  const first = commands.filter((c) => c.name.slice(1).toLowerCase().startsWith(q));
-  const more = commands.filter((c) => !first.includes(c) && c.name.toLowerCase().includes(q));
+  const first = list.filter((c) => c.name.slice(1).toLowerCase().startsWith(q));
+  const more = list.filter((c) => !first.includes(c) && c.name.toLowerCase().includes(q));
   const all = [...first, ...more].slice(0, 6);
   if (S.menuSel >= all.length) S.menuSel = 0;
   return all;

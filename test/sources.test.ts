@@ -239,6 +239,47 @@ describe("AgySource", () => {
     const st = src.poll();
     expect(st.msgs.map((m) => m.text)).toEqual(["hello there", "Hi!"]);
     expect(st.working).toBe(false);
+    src.close();
+  });
+
+  test("reads update_steps todos, user media attachments, and polls incrementally", () => {
+    const dir = tmp();
+    const img = join(dir, "shot.jpg");
+    writeFileSync(img, "fake-jpg");
+    const file = join(dir, "agy-inc.db");
+    const db = new Database(file);
+    db.run("create table steps (idx integer, step_type integer, status integer, step_payload blob)");
+    const at = (secs: number) => field(5, msg(field(1, msg(field(1, secs)))));
+    const ins = db.prepare("insert into steps values (?, ?, ?, ?)");
+    const media = msg(field(1, "image/jpeg"), field(5, img));
+    ins.run(1, 14, 3, msg(at(1700000000), field(19, msg(field(2, "check this"), field(9, media)))));
+    const call = msg(field(2, "update_steps"), field(3, JSON.stringify({ steps: [{ title: "Audit", status: "done" }, { title: "Fix bugs", status: "in_progress" }, { title: "Verify", status: "pending" }] })));
+    ins.run(2, 15, 3, msg(at(1700000005), field(20, msg(field(7, call)))));
+    ins.run(3, 132, 3, msg(at(1700000006))); // tool result blob (skipped)
+    ins.run(4, 15, 2, msg(at(1700000007), field(20, msg(field(1, "Working on it"))))); // in-progress reply
+
+    const src = new AgySource(1);
+    src.finding = true; src.found = file;
+    const s1 = src.poll();
+    expect(s1.msgs[0].text).toBe(`${img}\ncheck this`);
+    expect(s1.todos).toEqual([
+      { id: "1", text: "Audit", status: "completed" },
+      { id: "2", text: "Fix bugs", status: "in_progress" },
+      { id: "3", text: "Verify", status: "pending" },
+    ]);
+    expect(s1.working).toBe(true);
+    expect(s1.msgs[1].text).toBe("Working on it");
+
+    // Finalize the streaming step in place and verify incremental poll picks up the final text and idle state.
+    db.prepare("update steps set status = 3, step_payload = ? where idx = 4").run(msg(at(1700000009), field(20, msg(field(1, "All done!")))));
+    const s2 = src.poll();
+    expect(s2.working).toBe(false);
+    expect(s2.msgs.map((m) => m.text)).toEqual([`${img}\ncheck this`, "All done!"]);
+    expect(stepLine("edit_file", { Path: "/tmp/a.ts", Edits: [{ Target: "a\nb", Replacement: "c" }, { Target: "d", Replacement: "e\nf\ng" }] })).toBe("Edited a.ts (+4 −3)");
+    expect(stepLine("invoke_subagent", { Role: "Codebase Researcher", Prompt: "long prompt" })).toBe("Started a helper: Codebase Researcher");
+    expect(stepLine("update_steps", {})).toBe("Updated the to-do list");
+    src.close();
+    db.close();
   });
 });
 
