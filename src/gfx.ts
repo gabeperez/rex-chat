@@ -12,17 +12,21 @@ import { DARK, T, fg, rgb } from "./theme.ts";
 // Rex draws kitty-protocol images. Each picture is converted once to a PNG thumbnail with sips,
 // sent to the terminal once under an id, then placed wherever its card lands on screen.
 export const THUMBS = join(HOME, ".cache", "rex-chat", "thumbs");
-export type Img = { id: number; src: string; png: string; w: number; h: number; name: string; mt?: number };
+export type Img = { id: number; src: string; png: string; w: number; h: number; name: string; mt?: number; checkedAt?: number };
 export const imgCache = new Map<string, Img | null>();
 export let nextImgId = 4100;
 export const transmitted = new Set<number>();
 export const converting = new Set<string>();
+const DEBUG_GFX = !!process.env.REXCHAT_DEBUG || existsSync(join(HOME, ".local/state/rex-chat/debug"));
 // An agent often overwrites the same file (chart.png, then chart.png again), so a cached photo is
-// checked against the file's modification time and reloaded if it changed.
+// checked against the file's modification time (at most once every 2s) and reloaded if it changed.
 export function loadImg(src: string): Img | null {
   if (imgCache.has(src)) {
     const hit = imgCache.get(src)!;
     if (!hit?.mt) return hit;
+    const now = Date.now();
+    if (hit.checkedAt && now - hit.checkedAt < 2000) return hit;
+    hit.checkedAt = now;
     let mt = 0;
     try { mt = statSync(src).mtimeMs; } catch { return hit; }
     if (mt === hit.mt) return hit;
@@ -50,7 +54,7 @@ export function loadImg(src: string): Img | null {
     // Width and height sit in the PNG header (IHDR), bytes 16 to 23.
     const fd = openSync(png, "r"), hd = Buffer.alloc(24); readSync(fd, hd, 0, 24, 0); closeSync(fd);
     const w = hd.readUInt32BE(16), h = hd.readUInt32BE(20);
-    if (w && h) img = { id: nextImgId++, src, png, w, h, name: src.split("/").pop() || src, mt: st.mtimeMs };
+    if (w && h) img = { id: nextImgId++, src, png, w, h, name: src.split("/").pop() || src, mt: st.mtimeMs, checkedAt: Date.now() };
   } catch {}
   if (img) imgCache.set(src, img);
   return img;
@@ -128,7 +132,7 @@ export function makePic(key: string, w: number, h: number, paint: (g: any, W: nu
   g.scale(sc, sc);
   try { paint(g, w, h); } catch (e: any) { try { require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `${new Date().toISOString()} ${key}: ${e?.stack || e}\n`); } catch {} }
   pc = { id: picId++, b64: Buffer.from(c.toBuffer("image/png")).toString("base64"), sc };
-  if (process.env.REXCHAT_DEBUG || existsSync(join(HOME, ".local/state/rex-chat/debug"))) { try { require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `${key} id=${pc.id} ${Math.round(w * PX)}x${Math.round(h * PX)} ${pc.b64.length}b\n`); require("fs").writeFileSync(join(HOME, ".local/state/rex-chat", `pic-${pc.id}.png`), Buffer.from(pc.b64, "base64")); } catch {} }
+  if (DEBUG_GFX) { try { require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `${key} id=${pc.id} ${Math.round(w * PX)}x${Math.round(h * PX)} ${pc.b64.length}b\n`); require("fs").writeFileSync(join(HOME, ".local/state/rex-chat", `pic-${pc.id}.png`), Buffer.from(pc.b64, "base64")); } catch {} }
   pics.set(key, pc);
   return pc;
 }
@@ -345,7 +349,7 @@ export function stackPic(key: string, imgs: Img[], front: number, cols: number, 
   return makePic(`s|${key}|${front}|${cols}x${rows}|${cellW}x${cellH}|${T.base}`, cols * cellW, rows * cellH, (g, W, H) => {
     const peek = Math.min(order.length - 1, 2);
     const pw = W - peek * 9, ph = H - 4;
-    if (existsSync(join(HOME, ".local/state/rex-chat/debug"))) require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `stack ${key} W=${W} H=${H} ` + order.map((o) => { const im = loadCanvasImage(o.png); return `${o.png.split("/").pop()}:${im?.width}x${im?.height}:${im?.complete}`; }).join(" ") + "\n");
+    if (DEBUG_GFX) require("fs").appendFileSync(join(HOME, ".local/state/rex-chat/render.log"), `stack ${key} W=${W} H=${H} ` + order.map((o) => { const im = loadCanvasImage(o.png); return `${o.png.split("/").pop()}:${im?.width}x${im?.height}:${im?.complete}`; }).join(" ") + "\n");
     for (let k = peek; k >= 1; k--) {
       const im = loadCanvasImage(order[k].png);
       g.save(); g.beginPath(); g.roundRect(k * 9, 2 + k * 6, pw, ph - k * 12, 16); g.clip();

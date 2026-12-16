@@ -12,8 +12,25 @@ export const C = { youBg: E + "48;5;236m" + E + "38;5;255m", reset: E + "0m", di
 export const ESC_RE = /\x1b\[[0-9;]*m/g;
 // Cells a character takes on screen: Japanese, Chinese and Korean text and emoji take two.
 export const WIDE = /\p{Extended_Pictographic}/u;
-export const charW = (ch: string) => ch === "\uFE0F" ? 0 : WIDE.test(ch) ? 2 : Math.min(2, Bun.stringWidth(ch));
-export const vis = (s: string) => { let n = 0; for (const ch of s.replace(ESC_RE, "")) n += charW(ch); return n; };
+export function charW(ch: string): number {
+  const c = ch.charCodeAt(0);
+  if (ch.length === 1 && c >= 32 && c < 127) return 1;
+  return ch === "\uFE0F" ? 0 : WIDE.test(ch) ? 2 : Math.min(2, Bun.stringWidth(ch));
+}
+export function vis(s: string): number {
+  if (!s) return 0;
+  // Fast path for plain printable ASCII (no escape sequences, no wide chars).
+  let ascii = true;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 32 || c >= 127) { ascii = false; break; }
+  }
+  if (ascii) return s.length;
+  const clean = s.includes("\x1b") ? s.replace(ESC_RE, "") : s;
+  let n = 0;
+  for (const ch of clean) n += charW(ch);
+  return n;
+}
 
 // ---------- attachments ----------
 // Pasted file paths (shell-escaped, as a terminal types a dropped file: "\ ", "\("), file:// URLs and Claude's [Image #N] markers.

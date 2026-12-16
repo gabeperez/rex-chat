@@ -3,7 +3,7 @@
 import { existsSync, statSync } from "fs";
 import { agentError, agentTitle, attached, choosePrompt, promptDone, forwardKey, panel, panelGoTo, panelKey, panelOpen, copyPick, copyText, openFile, cycleMode, foot, pending, preview, prompt, prunePending, screenNotes, search, searchMode, selectionOverlay, send, spin, state, stopAgent, suggestion, tick } from "./app.ts";
 import { AT_TOKEN, slashMatches } from "./commands.ts";
-import { inputView } from "./editor.ts";
+import { anchor as edAnchor, cur as edCur, inputView } from "./editor.ts";
 import { CLEAR_IMAGES, FOUND, SELECT, badgePic, bubblePic, cellH, cellW, composePic, fillRect, fit, graphics, linkIcons, loadImg, pidCount, pillPic, place, placedLast, placedNow, putPic, stackFront, stackPic, swatch, transmit, trayPic, typingPic } from "./gfx.ts";
 import type { Img, Pic } from "./gfx.ts";
 import { agyModel, modeLabel } from "./parsers.ts";
@@ -87,10 +87,29 @@ export function welcomeCard(inner: number): string[] {
 }
 export const rightAlign = (text: string, w: number) => " ".repeat(Math.max(0, w - vis(text))) + text;
 export const dayStamps = new Map<string, string>();
+let todayMin = -1, todayStr = "", yesterdayStr = "";
+function dayStrings(): [string, string] {
+  const min = Math.floor(Date.now() / 60000);
+  if (min !== todayMin) {
+    todayMin = min;
+    const now = new Date();
+    todayStr = now.toDateString();
+    now.setDate(now.getDate() - 1);
+    yesterdayStr = now.toDateString();
+  }
+  return [todayStr, yesterdayStr];
+}
 export function dayStamp(ms: number): string {
-  const now = new Date(), k = `${Math.floor(ms / 60000)}|${now.toDateString()}`;
+  const [tod, yest] = dayStrings(), k = `${Math.floor(ms / 60000)}|${tod}`;
   let v = dayStamps.get(k);
-  if (v === undefined) { if (dayStamps.size > 5000) dayStamps.clear(); v = dayStampOf(ms, now); dayStamps.set(k, v); }
+  if (v === undefined) {
+    if (dayStamps.size > 5000) dayStamps.clear();
+    const d = new Date(ms);
+    const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    const ds = d.toDateString();
+    v = ds === tod ? `Today ${hm}` : ds === yest ? `Yesterday ${hm}` : `${d.toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric" })} ${hm}`;
+    dayStamps.set(k, v);
+  }
   return v;
 }
 // When a message was read, as iMessage words it: the time today, otherwise the day.
@@ -133,16 +152,27 @@ function addScreenNotes(items: { role: Role; text: string; at?: number }[]) {
 }
 export function paintFrame(rows: string[], margin: number, title: string, H: number) {
   const pad = " ".repeat(margin);
-  screenCells = rows.map((r) => toCells(pad + r));
-  // Test views can write the screen's text out, so a test harness can tap on words.
-  if (TEST && process.env.REXCHAT_SCREEN) require("fs").writeFileSync(process.env.REXCHAT_SCREEN, screenCells.map((c) => c.map((x) => x || "\u0000").join("")).join("\n"));
+  const full = screenCells.length !== rows.length;
+  if (full) screenCells = new Array(rows.length);
   // A background reset (the end of inline code) returns to this view's background, not the terminal's.
   const paint = (r: string) => BASE + pad + r.split(C.reset).join(C.reset + BASE).replace(/\x1b\[49m/g, bg(T.base));
   let out = title !== paintedTitle ? ((paintedTitle = title), `\x1b]0;${title}\x07`) : "";
-  for (let i = 0; i < H; i++) {
-    const seg = i < rows.length ? `${E}${i + 1};1H${BASE}${E}2K${paint(rows[i])}` : `${E}${i + 1};1H${BASE}${E}2K`;
-    if (painted[i] !== seg) { out += seg; painted[i] = seg; }
+  for (let i = 0; i < Math.max(H, rows.length); i++) {
+    if (i < H) {
+      const seg = i < rows.length ? `${E}${i + 1};1H${BASE}${E}2K${paint(rows[i])}` : `${E}${i + 1};1H${BASE}${E}2K`;
+      if (painted[i] !== seg) {
+        out += seg;
+        painted[i] = seg;
+        if (i < rows.length) screenCells[i] = toCells(pad + rows[i]);
+      } else if (full && i < rows.length) {
+        screenCells[i] = toCells(pad + rows[i]);
+      }
+    } else {
+      screenCells[i] = toCells(pad + rows[i]);
+    }
   }
+  // Test views can write the screen's text out, so a test harness can tap on words.
+  if (TEST && process.env.REXCHAT_SCREEN) require("fs").writeFileSync(process.env.REXCHAT_SCREEN, screenCells.map((c) => c.map((x) => x || "\u0000").join("")).join("\n"));
   painted.length = H;
   return out;
 }
@@ -572,24 +602,19 @@ export function drawThreadGfx(W: number, H: number): string {
     body.push("", " ".repeat(10) + fg(T.sub) + clip(meta, inner - 11) + C.reset, "");
   }
 
-  // Navigation bar: avatar (picture), name and status (text), back chevron.
+  // Header bar: agent name and live status on desktop (phones use Rex's own title bar).
   const errShown = !prompt && !noteNow() && !state.working && !!agentError;
-  const status = prompt || panelOpen() ? "needs you" : noteNow() || (state.working ? "typing…" : errShown ? short(agentError, Math.max(20, inner - 20)) : "");
-  const nameTxt = `${state.agent} ›`;
   if (PROF) require("fs").appendFileSync(PROF, `  items ${(performance.now() - T0).toFixed(1)}ms n=${items.length}\n`);
-  const nav = [
-    fg(T.blue) + " ‹" + C.reset,
-    "",
-    center(fg(T.text) + nameTxt + C.reset + (status ? fg(errShown ? T.red : noteNow() ? T.orange : T.sub) + "  " + status + C.reset : ""), inner + (status ? vis(status) + 2 : 0) - (status ? vis(status) + 2 : 0)),
-  ];
-  if (S.flash && Date.now() < S.flashUntil) nav[2] = fg(T.red) + center(S.flash, inner) + C.reset;
-  {
-    // One header row: name and status on the left, keys on the right.
-    const left = `${C.bold}${state.agent}${C.reset}${fg(T.sub)} · chat${C.reset}` + (prompt || noteNow() ? `  ${fg(T.orange)}${prompt ? "needs you" : noteNow()}${C.reset}` : "");
-    const keys = "";
-    nav.length = 0;
-    // On a phone, Rex's own title bar already names the agent; the thread gets the row.
-    if (W >= 70) nav.push(clip(left + " ".repeat(Math.max(1, inner - vis(left) - keys.length)) + fg(T.sub) + keys + C.reset, inner));
+  const nav: string[] = [];
+  if (W >= 70) {
+    const workMeta = state.working ? [state.since ? fmtElapsed(Date.now() - state.since) : "", state.steps ? `${state.steps} step${state.steps === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ") : "";
+    const statusBit = prompt || noteNow()
+      ? `  ${fg(T.orange)}${prompt ? "needs you" : noteNow()}${C.reset}`
+      : state.working
+        ? `  ${fg(T.blue)}${spin[tick % spin.length]} ${workMeta || "working"}${C.reset}`
+        : "";
+    const left = `${C.bold}${state.agent}${C.reset}${fg(T.sub)} · chat${C.reset}${statusBit}`;
+    nav.push(clip(left, inner));
   }
 
   // Compose bar: "+" button, rounded field (picture) and the typed text on top.
@@ -693,7 +718,7 @@ export function drawThreadGfx(W: number, H: number): string {
   const hintIdle = plain ? ph : W < 60 ? ph : panelOpen() ? `${ph}  ·  Esc closes the panel` : prompt ? `${ph}  ·  Esc cancels` : state.working ? `${ph}  ·  Ctrl+C stops  ·  Ctrl+F search` : `${ph}  ·  / commands  ·  Ctrl+F search  ·  Esc terminal`;
   shown.forEach((l, i) => {
     const content = searchMode
-      ? fg(T.text) + "Search: " + search.q + C.reset + fg(T.sub) + (search.q ? `   ${search.count ? `${(search.idx % search.count) + 1} of ${search.count}` : "no matches"}  ·  Enter older  ·  Esc done` : "   type to find in this chat  ·  Esc done") + C.reset
+      ? fg(T.text) + "Search: " + search.q + C.reset + fg(T.sub) + (search.q ? `   ${search.count ? `${(search.idx % search.count) + 1} of ${search.count}` : "no matches"}  ·  Enter/↓ older · ↑ newer · Esc done` : "   type to find in this chat  ·  Esc done") + C.reset
       : S.input ? fg(T.text) + l + C.reset
       : suggestion && !state.working && !prompt ? fg(T.sub) + clip(suggestion, fieldCols - 8) + "  " + fg(T.hair) + "Tab" + C.reset
       : fg(T.sub) + hintIdle + C.reset;
@@ -784,7 +809,7 @@ export function drawThreadGfx(W: number, H: number): string {
   const view = body.slice(start, end);
   const padTop = avail - view.length;
   while (view.length < avail) view.unshift("");
-  if (S.scroll) view[view.length - 1] = fg(T.blue) + center(`↓ ${S.scroll} lines below`, inner) + C.reset;
+  if (S.scroll) view[view.length - 1] = fg(T.blue) + center(W >= 60 ? `↓ ${S.scroll} lines below · tap or End to jump` : `↓ ${S.scroll} lines below · tap`, inner) + C.reset;
 
   const rows = [...nav, ...view, ...chipRows, ...bar];
   if (PROF) require("fs").appendFileSync(PROF, `  layout ${(performance.now() - T0).toFixed(1)}ms body=${body.length}\n`);
@@ -812,6 +837,7 @@ export function drawThreadGfx(W: number, H: number): string {
   panelSpan = panelLines ? { r0: firstRow + (panelLines.a - start), r1: firstRow + (panelLines.b - start) } : null;
   rowActs = [];
   for (const a of lineActs) if (a.line >= start && a.line < end) rowActs.push({ row: firstRow + (a.line - start), c0: margin + 1 + a.c0, c1: margin + 1 + a.c1, fn: a.fn });
+  if (S.scroll) rowActs.push({ row: top + avail, c0: margin + 1, c1: margin + inner, fn: () => { S.scroll = 0; } });
   const chipRow = (k: number) => top + avail + k + 1;
   if (tRows.length) rowActs.push({ row: chipRow(taskTop), c0: margin + 1, c1: margin + inner, fn: () => { S.tasksOpen = !(S.tasksOpen ?? W >= 70); } });
   if (infoCols) {
@@ -904,7 +930,25 @@ export function drawThreadGfx(W: number, H: number): string {
 }
 
 export const PROF = process.env.REXCHAT_PROF;
-export let lastKind = "", lastOverlay = "", lastCursor = "", lastSize = "";
+export let lastKind = "", lastOverlay = "", lastCursor = "", lastSize = "", lastFrameKey = "";
+let lastStateRef: any = null, lastPromptRef: any = null, lastPanelRef: any = null, lastFootRef: any = null;
+function frameSig(W: number, H: number, kind: string): string {
+  const now = Date.now();
+  const flash = S.flash && now < S.flashUntil ? S.flash : "";
+  const workTick = state.working ? `${tick}|${state.since ? Math.floor((now - state.since) / 1000) : 0}` : "";
+  return [
+    W, H, kind, state.agent, state.msgs.length, state.working ? 1 : 0, state.steps, state.note,
+    state.todos?.length || 0, state.trail?.length || 0, workTick,
+    S.input, edCur, edAnchor ?? "", S.scroll, S.menuSel, S.tasksOpen ?? "",
+    S.sheetFor?.key || "", S.pick ? `${S.pick.ref.key}:${S.pick.a?.dl}:${S.pick.a?.x}:${S.pick.b?.dl}:${S.pick.b?.x}:${S.pick.done ? 1 : 0}` : "",
+    S.replyTo?.key || "", flash, agyModel, agentTitle, agentError, suggestion,
+    attached.length, pending.length, screenNotes.length,
+    searchMode ? `1:${search.q}:${search.idx}:${search.jump ? 1 : 0}` : "0",
+    preview ? `${preview.idx}:${preview.imgs.length}` : "",
+    themeKey(), chatStyle, showThinking ? 1 : 0, welcomed ? 1 : 0, updateNote,
+    openCode.size, expandedSteps.size, Object.keys(reactions).length, stackFront.size ? [...stackFront.values()].join(",") : "",
+  ].join("\u001f");
+}
 // Select Text: the message as a page on the device showing this pane, where the system's own
 // selection follows the text rather than screen cells.
 function selectText(m: MsgRef) {
@@ -924,6 +968,11 @@ export function draw() {
   try { const ws = process.stdout.getWindowSize?.(); if (ws?.[0] && ws?.[1]) [W, H] = ws; } catch {}
   if (`${W}x${H}` !== lastSize) { if (lastSize) { S.lastFrame = ""; process.stdout.write(E + "16t"); } lastSize = `${W}x${H}`; }
   const kind = preview ? "preview" : graphics() ? "gfx" : "text";
+  // Fast skip when nothing that affects this frame changed (idle loop ticks cost ~0ms).
+  const sig = frameSig(W, H, kind);
+  const refsSame = state === lastStateRef && prompt === lastPromptRef && panel === lastPanelRef && foot === lastFootRef;
+  if (S.lastFrame !== "" && kind === lastKind && refsSame && sig === lastFrameKey && selectionOverlay() === lastOverlay) return;
+  lastFrameKey = sig; lastStateRef = state; lastPromptRef = prompt; lastPanelRef = panel; lastFootRef = foot;
   // lastFrame = "" anywhere means "repaint everything" (resize, theme, errors, new cell size).
   // lastImg starts as something no frame produces, so the first frame always clears old images,
   // even when it has none of its own (switching to the plain look).

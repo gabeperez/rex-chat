@@ -426,6 +426,11 @@ export function startView() {
           // Up and Down move between the lines of a message of several lines.
         } else if (!searchMode && editKey(csiName(k))) {
           // An editing key: arrows, Home and End, Delete, with or without Shift, Option or Cmd.
+        } else if (searchMode && (k === "\x1b[A" || k === "\x1b[B") && search.count) {
+          search.idx = k === "\x1b[A" ? (search.idx - 1 + search.count) % search.count : (search.idx + 1) % search.count;
+          search.jump = true;
+        } else if (!searchMode && !S.input && S.scroll && (k === "\x1b[F" || k === "\x1b[4~")) {
+          S.scroll = 0;
         } else if (k === "\x1b[5~") S.scroll += PAGE();
         else if (k === "\x1b[6~") S.scroll = Math.max(0, S.scroll - PAGE());
         else if ((k === "\x1b[A" || k === "\x1b[B") && !searchMode) historyKey(k === "\x1b[A" ? "up" : "down");
@@ -445,9 +450,11 @@ export function startView() {
       if (preview) { if (ch === "\r" || ch === "q" || ch === " ") preview = null; continue; }
       if (ch === "\x0f") { if (lastPhotos.length) preview = { imgs: lastPhotos, idx: 0 }; continue; }
       if (ch === "\x06") { searchMode = !searchMode; search.q = ""; search.idx = 0; continue; }
+      if (ch === "\x0c") { S.lastFrame = ""; continue; } // Ctrl+L: clean repaint
       if (ch === "\x14") { setThinking(!showThinking); continue; }
       if (searchMode) {
         if (ch === "\r") { search.idx++; search.jump = true; }
+        else if (ch === "\x10" && search.count) { search.idx = (search.idx - 1 + search.count) % search.count; search.jump = true; } // Ctrl+P: newer match
         else if (ch === "\x7f" || ch === "\b") { search.q = [...search.q].slice(0, -1).join(""); search.idx = 0; search.jump = true; }
         else if (ch === "\x03") { searchMode = false; search.q = ""; }
         else if (ch >= " ") { search.q += ch; search.idx = 0; search.jump = true; }
@@ -487,8 +494,9 @@ export function startView() {
   process.on("uncaughtException", survive);
   process.on("unhandledRejection", survive);
   takeDraft().catch(() => {});
-  loop();
-  setInterval(loop, 400);
+  // Adaptive loop: 250ms while busy/streaming for snappier updates, 1000ms when completely idle.
+  const step = () => { loop(); setTimeout(step, busy() || panel ? 250 : 1000); };
+  step();
 }
 // One swipe sends a burst of scroll events (momentum included); only the first of a burst acts,
 // so a swipe moves one photo, and a swipe that closes the viewer doesn't then scroll the thread.
