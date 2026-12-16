@@ -2,7 +2,7 @@ import { afterAll, describe, expect, setSystemTime, test } from "bun:test";
 import { clickText, takePaste } from "../src/app.ts";
 import { S } from "../src/state.ts";
 import { setText } from "../src/editor.ts";
-import { dayStamps, paintFrame, readWhen, rowMsg, shortWhen } from "../src/render.ts";
+import { agentFiles, dayStamps, namedFiles, paintFrame, readWhen, rowMsg, shortWhen } from "../src/render.ts";
 import { rexQ } from "../src/rex.ts";
 import { HOME } from "../src/state.ts";
 import { existsSync, readFileSync, rmSync } from "fs";
@@ -116,4 +116,22 @@ test("pasted text keeps its spacing and line breaks after typed text", () => {
   takePaste("\n\nhello  there /no/such/file");
   expect(S.input).toBe("hello  there /no/such/file");
   setText("", 0);
+});
+
+describe("files a reply names inside a folder it names", () => {
+  test("bare names under a folder path become files to open", () => {
+    const dir = join(HOME, "out-test", "astra");
+    require("fs").mkdirSync(dir, { recursive: true });
+    for (const n of ["1-past.csv", "email-drafts.md", "run.ts"]) require("fs").writeFileSync(join(dir, n), "x");
+    const text = `Files are in \`${dir}/\`:\n• 1-past.csv\n• email-drafts.md\n• run.ts\n• missing.csv`;
+    const named = namedFiles(text);
+    expect(named.get("1-past.csv")).toBe(join(dir, "1-past.csv"));
+    expect(named.get("missing.csv")).toBeUndefined();
+    expect(named.get(dir)).toBe(dir);
+    // Documents get chips; source code stays text (it can still be clicked).
+    expect(agentFiles(text).map((f) => f.name)).toEqual(["1-past.csv", "email-drafts.md"]);
+  });
+  test("no folder named, no guessing", () => {
+    expect(namedFiles("I updated report.csv").size).toBe(0);
+  });
 });

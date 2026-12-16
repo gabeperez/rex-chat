@@ -206,11 +206,27 @@ export const agentPhotos = (text: string): Img[] => memoize(`ap|${text}`, () =>
 // Files the agent made or names that you'd want to open (documents, sheets, pages, audio, archives),
 // shown as chips under its reply. Source code it mentions stays text: it names those all the time.
 export const DOC_EXT = /\.(pdf|html?|csv|tsv|xlsx?|docx?|pptx?|key|pages|numbers|rtf|epub|zip|mp3|m4a|wav|aac|flac|ics|vcf)$/i;
+// Folders a reply names by full path ("Files are in /Users/me/out/:"), and the bare file names it
+// lists that are in one of them, each mapped to its full path. So "• report.csv" under that line
+// opens, and gets a chip, like a full path would.
+const DIR_RE = /(?:~|\/(?:Users|private|tmp|var|Volumes|home))(?:\\ |[^\s`'"()\[\]<>*,;])*/g;
+export const namedFiles = (text: string): Map<string, string> => memoize(`nf|${text}`, () => {
+  const out = new Map<string, string>();
+  const dirs = [...new Set((text.match(DIR_RE) || []).map((d) => d.replace(/\\ /g, " ").replace(/^~/, HOME).replace(/[.:]+$/, "").replace(/\/+$/, "")))]
+    .filter((d) => { try { return statSync(d).isDirectory(); } catch { return false; } });
+  if (!dirs.length) return out;
+  for (const n of new Set(text.match(/(?<![\w\/.~-])[\w][\w.-]*\.[A-Za-z0-9]{1,8}(?![\w\/])/g) || []))
+    for (const d of dirs) { const p = d + "/" + n; try { if (statSync(p).isFile()) { out.set(n, p); break; } } catch {} }
+  for (const d of dirs) out.set(d, d);
+  return out;
+});
 // The media pane passes a wider set (notes and data files too), so they show there without becoming
 // chips in the conversation.
 export const agentFiles = (text: string, ext: RegExp = DOC_EXT): { path: string; name: string; bytes: number }[] => memoize(`af|${ext.source}|${text}`, () =>
   [...new Set(text.match(PATH_RE) || [])].map((p) => ({ sent: p.startsWith("file://"), p: p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME).replace(/[.,;:)]+$/, "") }))
     .filter(({ sent, p }) => (sent ? !IMAGE_EXT.test(p) && !VIDEO_EXT.test(p) : ext.test(p)) && existsSync(p)).map(({ p }) => p)
+    // A file listed under a folder was named to be opened, notes included.
+    .concat([...namedFiles(text).values()].filter((p) => ext.test(p) || /\.(md|txt)$/i.test(p)))
     .filter((p, i, all) => all.indexOf(p) === i)
     .flatMap((p) => { try { const st = statSync(p); return st.isFile() ? [{ path: p, name: p.split("/").pop() || p, bytes: st.size }] : []; } catch { return []; } }));
 // The reply's text without the paths of photos shown as thumbnails under it.

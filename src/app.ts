@@ -9,7 +9,7 @@ import type { Img } from "./gfx.ts";
 import { FWD, KEY_END, SUBMIT, csiKey, csiName, keyName } from "./keys.ts";
 import { agentDraft, agyError, agyModel, codexError, dropPadding, modeLabel, aboveInput, parseArrowMenu, parseHistorySearch, parsePanel, parsePrompt, printedSince, parseRewind, plainText, readAgyFoot, readFoot, readSuggestion } from "./parsers.ts";
 import type { Foot, Panel, Prompt } from "./parsers.ts";
-import { draw, hits, lastPhotos, lineRow, memo, panelSpan, plainOf, rowActs, rowDl, rowMsg, rowRef, screenCells, splitMemo, stackHits, threadRows } from "./render.ts";
+import { draw, hits, lastPhotos, lineRow, memo, namedFiles, panelSpan, plainOf, rowActs, rowDl, rowMsg, rowRef, screenCells, splitMemo, stackHits, threadRows } from "./render.ts";
 import { sourceSpan, wordAt } from "./pick.ts";
 import { foreground, kindOf, outOf, rexErr, rexRun, rexSeq } from "./rex.ts";
 import type { Proc } from "./rex.ts";
@@ -837,6 +837,11 @@ export function clickText(x: number, y: number): boolean {
       const prev = words(y - 1).pop() || "", next = words(y + 1)[0] || "";
       const url = (msg.match(/https?:\/\/[^\s)\]>"']+/g) || []).find((u) => u.includes(w) && (/^https?:/.test(w) || (a === row.search(/\S/) && u.includes(prev + w)) || (b === row.trimEnd().length - 1 && u.includes(w + next))));
       if (url) { openLink(url.replace(/[.,;:]+$/, "")); return true; }
+      // A file or folder the reply names: a full path, or a bare name in a folder it names.
+      const named = namedFiles(msg), t = w.replace(/^[`'"(]+|[`'")]+$/g, "");
+      const full = t.replace(/\\ /g, " ").replace(/^~/, HOME).replace(/\/+$/, "");
+      const path = named.get(t) ?? named.get(full) ?? (/^(~|\/)/.test(t) && msg.includes(t) && existsSync(full) ? full : undefined);
+      if (path) { void openFile(path); return true; }
     }
   }
   return false;
