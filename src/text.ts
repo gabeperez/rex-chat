@@ -11,11 +11,15 @@ export const E = "\x1b[";
 export const C = { youBg: E + "48;5;236m" + E + "38;5;255m", reset: E + "0m", dim: E + "2m", bold: E + "1m", you: E + "38;5;75m", agent: E + "38;5;214m", work: E + "38;5;114m", gray: E + "38;5;244m", inv: E + "7m" };
 export const ESC_RE = /\x1b\[[0-9;]*m/g;
 // Cells a character takes on screen: Japanese, Chinese and Korean text and emoji take two.
+// Arrows and geometric shapes (U+2190..U+25FF, e.g. ▶, ◀, ◼, ◻) render as 1-cell glyphs in terminal
+// fonts even though Unicode marks some of them Extended_Pictographic.
 export const WIDE = /\p{Extended_Pictographic}/u;
 export function charW(ch: string): number {
   const c = ch.charCodeAt(0);
   if (ch.length === 1 && c >= 32 && c < 127) return 1;
-  return ch === "\uFE0F" ? 0 : WIDE.test(ch) ? 2 : Math.min(2, Bun.stringWidth(ch));
+  if (ch === "\uFE0F") return 0;
+  if (ch.length === 1 && c >= 0x2190 && c <= 0x25ff) return Math.min(2, Bun.stringWidth(ch));
+  return WIDE.test(ch) ? 2 : Math.min(2, Bun.stringWidth(ch));
 }
 export function vis(s: string): number {
   if (!s) return 0;
