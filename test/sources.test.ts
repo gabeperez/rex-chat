@@ -281,6 +281,24 @@ describe("AgySource", () => {
     src.close();
     db.close();
   });
+
+  test("resolves idle Antigravity sessions by presence lock before falling back", async () => {
+    const { agyDbFromOpenFiles } = await import("../src/sources.ts");
+    const convDir = tmp();
+    const dbA = join(convDir, "aaaa-1111.db"), dbB = join(convDir, "bbbb-2222.db");
+    writeFileSync(dbA, "a"); writeFileSync(dbB, "b");
+    expect(agyDbFromOpenFiles([
+      "/Users/test/.gemini/antigravity-cli/presence/aaaa-1111.lock",
+      "/Users/test/.gemini/antigravity-cli/brain/aaaa-1111",
+    ], convDir)).toBe(dbA);
+    expect(agyDbFromOpenFiles([
+      "/Users/test/.gemini/antigravity-cli/presence/bbbb-2222.lock",
+      dbA,
+    ], convDir)).toBe(dbB);
+    expect(agyDbFromOpenFiles([
+      "/Users/test/.gemini/antigravity-cli/brain/aaaa-1111/.user_uploaded/pic.jpg",
+    ], convDir)).toBe(dbA);
+  });
 });
 
 describe("files the agent sends with a tool", () => {

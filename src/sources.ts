@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, readdirSync, statSync, openSync, readSync, closeSync, mkdirSync } from "fs";
 import { join } from "path";
 import { Database } from "bun:sqlite";
-import { descendants, openFiles, procStart } from "./rex.ts";
+import { descendants, openFiles, outOf, procStart } from "./rex.ts";
 import { HOME } from "./state.ts";
 import type { Msg, Role, State, Todo, Trail } from "./state.ts";
 // Claude Code wraps a pasted block in <pasted_content id="…"> … </pasted_content id="…"> tags in its
@@ -535,6 +535,24 @@ function agyUserMedia(f19: Map<number, (number | Uint8Array)[]>): string[] {
   }
   return out;
 }
+// Resolve an Antigravity process's conversation DB from its open files.
+// Antigravity closes idle .db handles but keeps presence/<uuid>.lock (and brain/<uuid>) open,
+// so matching presence locks first uniquely identifies each session even when multiple agy panes run.
+export function agyDbFromOpenFiles(paths: string[], convDir = join(HOME, ".gemini/antigravity-cli/conversations")): string | null {
+  const pick = (cands: string[]) => {
+    const existing = [...new Set(cands)].filter((p) => existsSync(p));
+    return existing.length ? existing.sort((a, b) => dbMtime(b) - dbMtime(a))[0] : null;
+  };
+  const fromLock: string[] = [], fromDb: string[] = [], fromBrain: string[] = [];
+  for (const p of paths) {
+    const lm = p.match(/antigravity-cli\/presence\/([^/]+)\.lock$/);
+    if (lm) { fromLock.push(join(convDir, `${lm[1]}.db`)); continue; }
+    if (/antigravity-cli\/conversations\/[^/]+\.db$/.test(p)) { fromDb.push(p); continue; }
+    const bm = p.match(/antigravity-cli\/brain\/([^/]+)(?:\/|$)/);
+    if (bm) fromBrain.push(join(convDir, `${bm[1]}.db`));
+  }
+  return pick(fromLock) ?? pick(fromDb) ?? pick(fromBrain);
+}
 export class AgySource {
   name = "Antigravity"; db: Database | null = null; dbPath = ""; lastFind = 0; sig = ""; cached: State | null = null;
   // Incremental state up to committedIdx (all rows with idx < committedIdx are immutable/done).
@@ -553,15 +571,21 @@ export class AgySource {
     this.todos = []; this.helpers.clear(); this.ours = false; this.sig = "";
   }
   async find(): Promise<string | null> {
-    const open = await openFiles(await descendants(this.pid), /antigravity-cli\/conversations\/[^/]+\.db$/);
-    if (open.length) return open.sort((a, b) => dbMtime(b) - dbMtime(a))[0];
+    const pids = await descendants(this.pid);
+    const open = await openFiles(pids, /antigravity-cli\/(?:presence\/[^/]+\.lock|conversations\/[^/]+\.db|brain\/[^/]+(?:\/|$))/);
+    const hit = agyDbFromOpenFiles(open);
+    if (hit) return hit;
+    // Never fall back to a conversation locked by another running Antigravity process.
     const dir = join(HOME, ".gemini/antigravity-cli/conversations");
     try {
       const fs = readdirSync(dir).filter((n) => n.endsWith(".db")).map((n) => { const p = join(dir, n); return { p, m: dbMtime(p) }; });
       fs.sort((a, b) => b.m - a.m);
-      // A fresh session has no conversation yet: never fall back to an older one.
       const started = await procStart(this.pid);
-      return fs[0] && fs[0].m >= started - 2000 ? fs[0].p : null;
+      if (!fs[0] || fs[0].m < started - 2000) return null;
+      const presenceOut = await outOf(["lsof", "-Fn", "+D", join(HOME, ".gemini/antigravity-cli/presence")]);
+      const otherLocks = new Set(presenceOut.split("\n").map((l) => l.match(/presence\/([^/]+)\.lock$/)?.[1]).filter(Boolean));
+      const free = fs.find((x) => x.m >= started - 2000 && !otherLocks.has(x.p.split("/").pop()!.replace(/\.db$/, "")));
+      return free ? free.p : null;
     } catch { return null; }
   }
   private applyRow(r: any, msgs: Msg[], helpers: Map<string, Msg>, acc: { since: number | null; steps: number; turn: string[]; trail: Trail; todos: Todo[]; ours: boolean }) {
