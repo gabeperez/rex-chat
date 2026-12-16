@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { AgySource, ClaudeSource, CodexSource, Jsonl, ownTrail, pb, pbGet, prettyModel, pushMsg, stepLine, stepSummary, tailTrail } from "../src/sources.ts";
+import { AgySource, ClaudeSource, CodexSource, Jsonl, keepCopy, ownTrail, pb, pbGet, prettyModel, pushMsg, stepLine, stepSummary, tailTrail } from "../src/sources.ts";
 import { HOME } from "../src/state.ts";
 import type { Msg, Trail } from "../src/state.ts";
 
@@ -276,4 +276,19 @@ test("Codex: model and effort, helper cards, and the options of a typed-answer q
   expect([st.model, st.effort]).toEqual(["GPT-6 Luna", "low"]);
   expect(st.msgs.find((m) => m.helper)!.helper).toEqual({ desc: "line count", bg: false, status: "done", result: "It has 1 line." });
   expect(st.msgs[st.msgs.length - 1].text).toBe("Which colour?\n1. Red\n2. Blue");
+});
+
+describe("files sent from the chat", () => {
+  test("a step on the agent's copy shows the name the file was sent as", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rexchat-sent-")), orig = join(dir, "notes (1).md");
+    writeFileSync(orig, "hello");
+    const copy = keepCopy(orig);
+    expect(copy).not.toBe(orig);
+    expect(stepLine("Read", { file_path: copy })).toBe("Read notes (1).md");
+    expect(stepLine("Edit", { file_path: copy, old_string: "a", new_string: "b" })).toBe("Edited notes (1).md (+1 −1)");
+  });
+  test("an older copy with no saved name drops the hash", () => {
+    const old = join(HOME, ".cache", "rex-chat", "media", "aebc9c6ad886b4f7-report.md");
+    expect(stepLine("Read", { file_path: old })).toBe("Read report.md");
+  });
 });

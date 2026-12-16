@@ -55,7 +55,20 @@ export function tailTrail(trail: Trail | undefined): Trail {
 }
 
 // ---------- what the agent did ----------
-export const base = (p: string) => String(p || "").split("/").filter(Boolean).pop() || String(p || "");
+export const base = (p: string) => {
+  const name = String(p || "").split("/").filter(Boolean).pop() || String(p || "");
+  return String(p || "").startsWith(MEDIA + "/") ? copyName(p, name) : name;
+};
+// A file sent from the chat goes to the agent as a copy with a safe name ("1f3a…-notes__1_.md");
+// steps that touch it show the name it was sent as, kept beside the copy.
+const sentNames = new Map<string, string>();
+function copyName(path: string, name: string): string {
+  if (!sentNames.has(path)) {
+    let n = ""; try { n = readFileSync(path + ".name", "utf8").trim(); } catch {}
+    sentNames.set(path, n || name.replace(/^[0-9a-f]{6,16}-/, ""));
+  }
+  return sentNames.get(path)!;
+}
 export const short = (t: string, n = 60) => { t = String(t || "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
 // One plain-English line per tool call, starting with a verb the summary can count.
 export const lineCount = (t: any) => (typeof t === "string" && t ? t.split("\n").length : 0);
@@ -141,6 +154,7 @@ export function keepCopy(path: string): string {
     mkdirSync(MEDIA, { recursive: true });
     const out = join(MEDIA, `${Bun.hash(path + st.size + st.mtimeMs).toString(16)}-${path.split("/").pop()!.replace(/[^\w.-]/g, "_")}`);
     if (!existsSync(out)) require("fs").copyFileSync(path, out);
+    if (!existsSync(out + ".name")) require("fs").writeFileSync(out + ".name", path.split("/").pop()!);
     return ext ? out : path;
   } catch { return path; }
 }
