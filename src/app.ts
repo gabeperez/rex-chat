@@ -794,12 +794,25 @@ export function copyText(t: string) {
   S.flash = n > 1 ? `Copied ${n} lines` : t.length > 40 ? `Copied ${t.length} characters` : `Copied “${t}”`;
   S.flashUntil = Date.now() + 1800;
 }
+// The code or table card under a click. Cards with the same label are numbered ("… copy (2)"), so
+// the longest label found at the click is the card's own, not one that only starts the same way.
+export function chipAt(x: number, y: number): string | null {
+  const cells = screenCells[y - 1]; if (!cells) return null;
+  const row = cells.map((c) => (c === "" ? "\u0001" : c)).join("");
+  let best: [string, string] | null = null;
+  for (const [label, content] of chips) {
+    for (let i = row.indexOf(label); i >= 0; i = row.indexOf(label, i + 1))
+      if (x - 1 >= i && x - 1 < i + label.length && (!best || label.length > best[0].length)) best = [label, content];
+  }
+  return best ? best[1] : null;
+}
 // A click on a code/table card copies it; a click on a link opens it on the device you're using.
 export function clickText(x: number, y: number): boolean {
   const cells = screenCells[y - 1]; if (!cells) return false;
   const row = cells.map((c) => (c === "" ? "\u0001" : c)).join("");
   const at = (i: number, len: number) => x - 1 >= i && x - 1 < i + len;
-  for (const [label, content] of chips) { const i = row.indexOf(label); if (i >= 0 && at(i, label.length)) { copyText(content); return true; } }
+  const card = chipAt(x, y);
+  if (card !== null) { copyText(card); return true; }
   for (const [label, body] of moreRows) { const i = row.indexOf(label); if (i >= 0 && at(i, label.length)) { openCode.add(body); memo.clear(); S.lastFrame = ""; draw(); return true; } }
   for (const m of row.matchAll(/https?:\/\/[^\s\u0001)\]>"']+/g)) if (at(m.index!, m[0].length)) {
     // On a wrapped link this row holds only its start; the message has all of it.
@@ -859,7 +872,7 @@ export function onMouse(b: number, x: number, y: number, press: boolean) {
       // A touch screen's tap on a message opens its sheet (a phone's hold is the terminal's own
       // text selection, and never reaches here); with a mouse, double-click copies as before.
       if (pressChunk === inputChunk) tapRef = rowRef.get(y) ?? null;
-      else if (dbl && rowMsg.has(y)) { copyText(rowMsg.get(y)!.trim()); return; }
+      else if (dbl && rowMsg.has(y) && chipAt(x, y) === null) { copyText(rowMsg.get(y)!.trim()); return; }
       press = true; // fall through to the click actions below
     }
   }
