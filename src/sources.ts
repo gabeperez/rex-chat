@@ -684,8 +684,9 @@ export class AgySource {
     } catch {
       if (this.cached) return this.cached;
     }
-    // Commit all finished prefix rows (status 3 = done, 6 = cancelled) into permanent state, then apply any in-progress tail onto a shallow copy.
-    const doneCut = tailRows.findIndex((r) => r.status !== 3 && r.status !== 6);
+    // Commit all terminal prefix rows (only status 1 = pending and 2 = running are still mutable),
+    // then apply any in-progress tail onto a shallow copy.
+    const doneCut = tailRows.findIndex((r) => r.status === 1 || r.status === 2);
     const toCommit = doneCut < 0 ? tailRows : tailRows.slice(0, doneCut);
     const pendingRows = doneCut < 0 ? [] : tailRows.slice(doneCut);
     const baseAcc = { since: this.since, steps: this.steps, turn: this.turn, trail: this.trail, todos: this.todos, ours: this.ours };
