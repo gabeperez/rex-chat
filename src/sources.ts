@@ -608,6 +608,13 @@ export function agyDbFromOpenFiles(paths: string[], convDir = join(HOME, ".gemin
   }
   return pick(fromLock) ?? pick(fromDb) ?? pick(fromBrain);
 }
+// Pick this process's new conversation: created after it started, open in no other process.
+// Two or more candidates are ambiguous, so pick none and wait for the process to open its own.
+export function agyPickNewConversation(dbs: { p: string; born: number }[], started: number, taken: Set<string>): string | null {
+  const id = (p: string) => p.split("/").pop()!.replace(/\.db$/, "");
+  const cands = dbs.filter((d) => d.born >= started - 2000 && !taken.has(id(d.p)));
+  return cands.length === 1 ? cands[0].p : null;
+}
 export class AgySource {
   name = "Antigravity"; db: Database | null = null; dbPath = ""; lastFind = 0; sig = ""; cached: State | null = null;
   // Incremental state up to committedIdx (all rows with idx < committedIdx are immutable/done).
@@ -630,17 +637,32 @@ export class AgySource {
     const open = await openFiles(pids, /antigravity-cli\/(?:presence\/[^/]+\.lock|conversations\/[^/]+\.db|brain\/[^/]+(?:\/|$))/);
     const hit = agyDbFromOpenFiles(open);
     if (hit) return hit;
-    // Never fall back to a conversation locked by another running Antigravity process.
-    const dir = join(HOME, ".gemini/antigravity-cli/conversations");
+    // Before this process opens its own conversation, only a conversation created after it started,
+    // and open in no other process, may be its own. Never pick one by mtime alone: another
+    // Antigravity session (or the IDE) can be writing to an older conversation at that moment.
+    const root = join(HOME, ".gemini/antigravity-cli");
+    const dir = join(root, "conversations");
     try {
-      const fs = readdirSync(dir).filter((n) => n.endsWith(".db")).map((n) => { const p = join(dir, n); return { p, m: dbMtime(p) }; });
-      fs.sort((a, b) => b.m - a.m);
+      const dbs = readdirSync(dir).filter((n) => n.endsWith(".db")).map((n) => {
+        const p = join(dir, n);
+        let born = 0;
+        try { born = statSync(p).birthtimeMs; } catch {}
+        return { p, born };
+      });
       const started = await procStart(this.pid);
-      if (!fs[0] || fs[0].m < started - 2000) return null;
-      const presenceOut = await outOf(["lsof", "-Fn", "+D", join(HOME, ".gemini/antigravity-cli/presence")]);
-      const otherLocks = new Set(presenceOut.split("\n").map((l) => l.match(/presence\/([^/]+)\.lock$/)?.[1]).filter(Boolean));
-      const free = fs.find((x) => x.m >= started - 2000 && !otherLocks.has(x.p.split("/").pop()!.replace(/\.db$/, "")));
-      return free ? free.p : null;
+      if (!started || !dbs.some((d) => d.born >= started - 2000)) return null;
+      const mine = new Set(pids.map(String));
+      const taken = new Set<string>();
+      for (const sub of ["presence", "brain", "conversations"]) {
+        let pid = "";
+        for (const l of (await outOf(["lsof", "-Fpn", "+d", join(root, sub)])).split("\n")) {
+          if (l.startsWith("p")) { pid = l.slice(1); continue; }
+          if (!l.startsWith("n") || mine.has(pid)) continue;
+          const id = l.match(/antigravity-cli\/(?:presence|brain|conversations)\/([0-9a-f-]{36})/)?.[1];
+          if (id) taken.add(id);
+        }
+      }
+      return agyPickNewConversation(dbs, started, taken);
     } catch { return null; }
   }
   private applyRow(r: any, msgs: Msg[], helpers: Map<string, Msg>, acc: { since: number | null; steps: number; turn: string[]; trail: Trail; todos: Todo[]; ours: boolean }) {

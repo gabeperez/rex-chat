@@ -310,6 +310,21 @@ describe("AgySource", () => {
       "/Users/test/.gemini/antigravity-cli/brain/aaaa-1111/.user_uploaded/pic.jpg",
     ], convDir)).toBe(dbA);
   });
+
+  test("a new Antigravity pane never adopts an older or busy conversation", async () => {
+    const { agyPickNewConversation } = await import("../src/sources.ts");
+    const started = 1_000_000;
+    const old = { p: "/c/aaaaaaaa-0000-0000-0000-000000000001.db", born: started - 60_000 };
+    const fresh = { p: "/c/bbbbbbbb-0000-0000-0000-000000000002.db", born: started + 3_000 };
+    const other = { p: "/c/cccccccc-0000-0000-0000-000000000003.db", born: started + 4_000 };
+    // An older conversation, even one being written right now, is never picked.
+    expect(agyPickNewConversation([old], started, new Set())).toBeNull();
+    expect(agyPickNewConversation([old, fresh], started, new Set())).toBe(fresh.p);
+    // A new conversation another process has open belongs to that process.
+    expect(agyPickNewConversation([fresh], started, new Set(["bbbbbbbb-0000-0000-0000-000000000002"]))).toBeNull();
+    // Two unclaimed new conversations are ambiguous: wait rather than guess.
+    expect(agyPickNewConversation([fresh, other], started, new Set())).toBeNull();
+  });
 });
 
 describe("files the agent sends with a tool", () => {
