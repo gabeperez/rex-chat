@@ -17,13 +17,22 @@ export const imgCache = new Map<string, Img | null>();
 export let nextImgId = 4100;
 export const transmitted = new Set<number>();
 export const converting = new Set<string>();
+// Files that couldn't be converted, with their modification time then: one that was still being
+// written is tried again once it changes.
+const failed = new Map<string, number>();
 const DEBUG_GFX = !!process.env.REXCHAT_DEBUG || existsSync(join(HOME, ".local/state/rex-chat/debug"));
 // An agent often overwrites the same file (chart.png, then chart.png again), so a cached photo is
 // checked against the file's modification time (at most once every 2s) and reloaded if it changed.
 export function loadImg(src: string): Img | null {
   if (imgCache.has(src)) {
     const hit = imgCache.get(src)!;
-    if (!hit?.mt) return hit;
+    if (!hit) {
+      let mt = 0; try { mt = statSync(src).mtimeMs; } catch { return null; }
+      if (mt === failed.get(src)) return null;
+      imgCache.delete(src);
+      return loadImg(src);
+    }
+    if (!hit.mt) return hit;
     const now = Date.now();
     if (hit.checkedAt && now - hit.checkedAt < 2000) return hit;
     hit.checkedAt = now;
@@ -45,7 +54,7 @@ export function loadImg(src: string): Img | null {
         (VIDEO_EXT.test(src) ? videoThumb(src, png) : Bun.spawn(["sips", "-s", "format", "png", "-Z", "1400", src, "--out", png], { stdout: "ignore", stderr: "ignore" }).exited)
           .then(() => {
             converting.delete(png);
-            if (existsSync(png)) imgCache.delete(src); else imgCache.set(src, null); // a failed conversion isn't retried
+            if (existsSync(png)) imgCache.delete(src); else { failed.set(src, st.mtimeMs); imgCache.set(src, null); }
             memo.clear(); S.lastFrame = ""; draw();
           });
       }

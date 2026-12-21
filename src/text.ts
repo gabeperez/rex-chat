@@ -4,6 +4,7 @@ import { statSync } from "fs";
 import { linkText } from "./gfx.ts";
 import { HOME } from "./state.ts";
 import { DARK, T, fg } from "./theme.ts";
+import { escapePaths } from "./paths.ts";
 import { memoize } from "./render.ts";
 
 // ---------- rendering ----------
@@ -43,6 +44,7 @@ export const IMAGE_EXT = /\.(png|jpe?g|gif|heic|heif|webp|bmp|tiff?|svg)$/i;
 export const VIDEO_EXT = /\.(mov|mp4|m4v|webm|avi|mkv)$/i;
 export type Attach = { kind: "image" | "video" | "file"; name: string; bytes?: number; path?: string };
 export function splitAttachments(text: string): { text: string; files: Attach[] } {
+  text = escapePaths(text);
   const files: Attach[] = [];
   // A removed image or path leaves a \u0001 so only the space around it closes up; spaces the
   // person typed stay as they are.

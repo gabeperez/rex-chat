@@ -10,6 +10,7 @@ import { agyModel, modeLabel } from "./parsers.ts";
 import { base, short, stepSummary, stepSummaryOf, tailTrail } from "./sources.ts";
 import { HOME, S, TEST } from "./state.ts";
 import type { Helper, MsgRef, Role, Trail } from "./state.ts";
+import { available, escapePaths, relativeFiles, unescapePath } from "./paths.ts";
 import { C, E, ESC_RE, ICONS, IMAGE_EXT, PATH_RE, TABLE_MARK, VIDEO_EXT, attachLabel, charW, clip, fmtBytes, fmtElapsed, openCode, panelBg, prose, splitAttachments, stamp, tablePlain, vis, wrap } from "./text.ts";
 import type { Attach } from "./text.ts";
 import { BASE, DARK, T, bg, chatStyle, fg, showThinking, welcomed } from "./theme.ts";
@@ -224,6 +225,15 @@ export function memoize<T>(key: string, make: () => T): T {
   if (memo.size > 4000) memo.clear();
   const v = make(); memo.set(key, v); return v;
 }
+// What a message's files look like on disk can change after it's first drawn: a video still being
+// written, a chart made again. So a message that names a path is looked at again, at most every 2s.
+export function memoFiles<T>(key: string, text: string, make: () => T): T {
+  if (!text.includes("/")) return memoize(key, make);
+  const hit = memo.get(key), now = Date.now();
+  if (hit && now - hit.at < 2000) return hit.v;
+  if (memo.size > 4000) memo.clear();
+  const v = make(); memo.set(key, { v, at: now }); return v;
+}
 export const themeKey = () => (T === DARK ? "d" : "l");
 export function agentLines(text: string, width: number): string[] {
   return memoize(`a|${themeKey()}|${width}|${text}`, () => {
@@ -239,17 +249,22 @@ export function userLines(text: string, width: number): string[] {
   return memoize(`u|${themeKey()}|${width}|${text}`, () => { const out: string[] = []; if (text) for (const l of prose(text)) out.push(...wrap(l, width)); return out; });
 }
 export const plainOf = (m: { role: Role; text: string }) => memoize(`p|${m.role}|${m.text}`, () => m.role === "user" ? splitAttachments(m.text).text : prose(m.text).map((l) => (l.startsWith(TABLE_MARK) ? tablePlain(l) : l)).join("\n").replace(ESC_RE, "").replace(/[\u0002\u0004]/g, ""));
-export const splitMemo = (text: string) => memoize(`s|${text}`, () => splitAttachments(text));
+export const splitMemo = (text: string) => memoFiles(`s|${text}`, text, () => splitAttachments(text));
 export const widest = (lines: string[]) => memoize(`w|${lines.join("\u0000")}`, () => Math.max(1, ...lines.map(vis)));
 // Photos the agent names by path in a reply (a screenshot it took, images it made) show under it.
-export const agentPhotos = (text: string): Img[] => memoize(`ap|${text}`, () =>
+export const agentPhotos = (text: string): Img[] => memoFiles(`ap|${text}`, text, () => {
+  const media = (p: string) => IMAGE_EXT.test(p) || VIDEO_EXT.test(p);
   // The same file written two ways (with file:// and without, say) shows once.
-  [...new Set((text.match(PATH_RE) || []).map((p) => p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME)))]
-    .filter((p) => (IMAGE_EXT.test(p) || VIDEO_EXT.test(p)) && existsSync(p)).map((p) => loadImg(p)).filter(Boolean) as Img[]);
+  return [...new Set([...(escapePaths(text, SHOWN()).match(PATH_RE) || []).map(unescapePath).filter((p) => media(p) && available(p)), ...relativeFiles(text, media)])]
+    .map((p) => loadImg(p)).filter(Boolean) as Img[];
+});
 // Files the agent made or names that you'd want to open (documents, sheets, pages, audio, archives),
 // shown as chips under its reply. Source code it mentions stays text: it names those all the time.
 const NOTE_EXT = /\.(md|markdown|txt)$/i;
 export const DOC_EXT = /\.(pdf|html?|csv|tsv|xlsx?|docx?|pptx?|key|pages|numbers|rtf|epub|zip|mp3|m4a|wav|aac|flac|ics|vcf)$/i;
+// Built on first use: text.ts and this file import each other.
+let shownExt: RegExp | null = null;
+const SHOWN = () => (shownExt ??= new RegExp([IMAGE_EXT, VIDEO_EXT, DOC_EXT].map((r) => r.source).join("|"), "i"));
 // Folders a reply names by full path ("Files are in /Users/me/out/:"), and the bare file names it
 // lists that are in one of them, each mapped to its full path. So "• report.csv" under that line
 // opens, and gets a chip, like a full path would.
@@ -266,29 +281,29 @@ export const namedFiles = (text: string): Map<string, string> => memoize(`nf|${t
 });
 // The media pane passes a wider set (notes and data files too), so they show there without becoming
 // chips in the conversation.
-export const agentFiles = (text: string, ext: RegExp = DOC_EXT): { path: string; name: string; bytes: number }[] => memoize(`af|${ext.source}|${text}`, () =>
-  [...new Set(text.match(PATH_RE) || [])].map((p) => ({ sent: p.startsWith("file://"), p: p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME).replace(/[.,;:)]+$/, "") }))
+export const agentFiles = (text: string, ext: RegExp = DOC_EXT): { path: string; name: string; bytes: number }[] => memoFiles(`af|${ext.source}|${text}`, text, () =>
+  [...new Set(escapePaths(text, SHOWN()).match(PATH_RE) || [])].map((p) => ({ sent: p.startsWith("file://"), p: unescapePath(p).replace(/[.,;:)]+$/, "") }))
     // Notes (.md, .txt) named by full path get a chip too, and their path stays in the text.
     .filter(({ sent, p }) => (sent ? !IMAGE_EXT.test(p) && !VIDEO_EXT.test(p) : ext.test(p) || NOTE_EXT.test(p)) && existsSync(p)).map(({ p }) => p)
     // A file listed under a folder was named to be opened, notes included.
     .concat([...namedFiles(text).values()].filter((p) => ext.test(p) || NOTE_EXT.test(p)))
+    .concat(relativeFiles(text, (p) => /\.pdf$/i.test(p)))
     .filter((p, i, all) => all.indexOf(p) === i)
     // A file sent from the chat goes as a copy; its chip shows the name it was sent as.
     .flatMap((p) => { try { const st = statSync(p); return st.isFile() ? [{ path: p, name: base(p), bytes: st.size }] : []; } catch { return []; } }));
 // The reply's text without the paths of photos shown as thumbnails under it.
 const shownPath = (p: string) => {
-  const f = p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME);
-  return (IMAGE_EXT.test(f) || VIDEO_EXT.test(f) || DOC_EXT.test(f) || p.startsWith("file://")) && existsSync(f);
+  const f = unescapePath(p);
+  return (SHOWN().test(f) || p.startsWith("file://")) && available(f);
 };
-export const withoutPhotoPaths = (text: string): string => memoize(`np|${text}`, () =>
+export const withoutPhotoPaths = (text: string): string => memoFiles(`np|${text}`, text, () =>
   // A Markdown link to a file shown under the message keeps its words; an inline image goes, since
   // the picture is right below. (Taking out only the path left "[name]()" behind.)
-  text.replace(/(!?)\[([^\]\n]*)\]\(<?([^)\s>]+)>?\)/g, (whole, bang, label, p) => (shownPath(p) ? (bang ? "\u0000" : label) : whole))
+  escapePaths(text, SHOWN()).replace(/(!?)\[([^\]\n]*)\]\(<?((?:\\[^\n]|[^)\s>\\])+)>?\)/g, (whole, bang, label, p) => (shownPath(p) ? (bang ? "\u0000" : label) : whole))
   // A removed path takes the sentence's period or comma with it, so no stray ". " is left behind.
   .replace(new RegExp(PATH_RE.source + "([.,;]?)", "g"), (whole, ...g) => {
     const tail = String(g[0] ?? ""), p = whole.slice(0, whole.length - tail.length);
-    const f = p.replace(/^file:\/\//, "").replace(/\\ /g, " ").replace(/^~/, HOME);
-    return (IMAGE_EXT.test(f) || VIDEO_EXT.test(f) || DOC_EXT.test(f) || p.startsWith("file://")) && existsSync(f) ? "\u0000" : whole;
+    return shownPath(p) ? "\u0000" : whole;
   }).replace(/ ?\u0000 ?/g, (m) => (m.length > 2 ? " " : "")).replace(/(?<!`)``(?!`)|\*\*\*\*/g, "").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim());
 // Where the field's text sits on screen, so a click can put the cursor there.
 export let fieldMap: { top: number; col: number; lines: { s: string; at: number }[] } | null = null;

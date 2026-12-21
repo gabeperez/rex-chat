@@ -4,7 +4,9 @@ import { join } from "path";
 import { StringDecoder } from "string_decoder";
 import { Database } from "bun:sqlite";
 import { descendants, openFiles, outOf, procStart } from "./rex.ts";
+import { addWorkDir, keepTemp, unescapePath } from "./paths.ts";
 import { HOME } from "./state.ts";
+import { IMAGE_EXT, PATH_RE } from "./text.ts";
 import type { Msg, Role, State, Todo, Trail } from "./state.ts";
 // Claude Code wraps a pasted block in <pasted_content id="…"> … </pasted_content id="…"> tags in its
 // transcript; you typed (and want to copy) only what's inside.
@@ -181,6 +183,21 @@ export function saveB64(data: string, mediaType: string): string {
   return out;
 }
 
+// What you sent Claude as content blocks. Pictures arrive as data: they're saved, and the
+// "[Image #N]" markers point at the saved files so they render as photos.
+export function userBlocks(c: any[]): string {
+  let t = unwrapPastes(c.filter((x: any) => x.type === "text").map((x: any) => x.text).join("\n"));
+  const pics = c.filter((x: any) => x.type === "image" && x.source?.data).map((x: any) => saveB64(x.source.data, x.source.media_type || ""));
+  if (!pics.length) return t;
+  // A picture sent by path is in the text already; its data stands in once that file is gone.
+  const named = (t.match(PATH_RE) || []).map(unescapePath).filter((p) => IMAGE_EXT.test(p));
+  let k = 0;
+  t = t.replace(/\[Image #\d+\]/g, (m) => (k < pics.length ? pics[k++] + " " : m));
+  const rest = pics.slice(k);
+  for (const p of named) { const d = rest.shift(); if (d && !recovered.has(p)) recovered.set(p, d); }
+  return rest.length ? rest.join(" ") + " " + t : t;
+}
+
 export class ClaudeSource {
   name = "Claude"; file: Jsonl | null = null; sid = ""; msgs: Msg[] = []; lastPrompt: number | null = null; steps = 0;
   reads = new Map<string, string>(); // tool_use id -> file Claude opened with Read
@@ -217,6 +234,7 @@ export class ClaudeSource {
     }
     for (const e of this.file?.read() || []) {
       if (e.isSidechain) continue;
+      addWorkDir(e.cwd);
       const c = e.message?.content;
       const at = e.timestamp ? Date.parse(e.timestamp) : undefined;
       if (this.lastUuid) this.snaps.set(this.lastUuid, this.snap());
@@ -243,8 +261,9 @@ export class ClaudeSource {
       if (e.isCompactSummary || e.isVisibleInTranscriptOnly) continue; // Claude's own summary after compacting, not something you typed
       // A message you sent while Claude was working joins the running turn as a queued_command.
       if (e.type === "attachment" && e.attachment?.type === "queued_command" && typeof e.attachment.prompt === "string" && (e.attachment.prompt.includes("<task-notification>") || e.attachment.prompt.includes("<agent-message from="))) { this.notice(e.attachment.prompt); continue; }
-      if (e.type === "attachment" && e.attachment?.type === "queued_command" && e.attachment.origin?.kind === "human" && typeof e.attachment.prompt === "string") {
-        const qt = unwrapPastes(e.attachment.prompt).trim();
+      if (e.type === "attachment" && e.attachment?.type === "queued_command" && e.attachment.origin?.kind === "human" && (typeof e.attachment.prompt === "string" || Array.isArray(e.attachment.prompt))) {
+        // With pictures in it, the message is a list of blocks.
+        const qt = (Array.isArray(e.attachment.prompt) ? userBlocks(e.attachment.prompt) : unwrapPastes(e.attachment.prompt)).trim();
         if (qt && !qt.startsWith("<")) { pushMsg(this.msgs, "user", qt, e.attachment.timestamp ? Date.parse(e.attachment.timestamp) : at); this.turn = []; this.trail = []; }
         continue;
       }
@@ -294,16 +313,8 @@ export class ClaudeSource {
             const img = x.content.find((y: any) => y.type === "image" && y.source?.data);
             if (path && img && !recovered.has(path)) recovered.set(path, saveB64(img.source.data, img.source.media_type || ""));
           }
-          if (c.some((x: any) => x.type === "text")) {
-            let t = unwrapPastes(c.filter((x: any) => x.type === "text").map((x: any) => x.text).join("\n"));
-            // Images pasted straight into Claude arrive as data; save them and point the
-            // "[Image #N]" markers at the saved files so they render as photos.
-            const pasted = c.filter((x: any) => x.type === "image" && x.source?.data).map((x: any) => saveB64(x.source.data, x.source.media_type || ""));
-            if (pasted.length) {
-              let k = 0;
-              t = t.replace(/\[Image #\d+\]/g, (m) => (k < pasted.length ? pasted[k++] + " " : m));
-              if (k < pasted.length) t = pasted.slice(k).join(" ") + " " + t;
-            }
+          if (c.some((x: any) => x.type === "text" || x.type === "image")) {
+            const t = userBlocks(c);
             if (!t.startsWith("<")) { pushMsg(this.msgs, "user", t, at); this.mark(e); }
           }
         }
@@ -622,7 +633,7 @@ export class AgySource {
   msgs: Msg[] = []; since: number | null = null; steps = 0; turn: string[] = []; trail: Trail = [];
   todos: Todo[] = []; helpers = new Map<string, Msg>(); ours = false;
   constructor(public pid: number) {}
-  finding = false; found: string | null = null;
+  finding = false; found: string | null = null; cwd = "";
   close() {
     try { this.db?.close(); } catch {}
     this.db = null;
@@ -634,6 +645,7 @@ export class AgySource {
   }
   async find(): Promise<string | null> {
     const pids = await descendants(this.pid);
+    if (!this.cwd) { this.cwd = (await outOf(["lsof", "-a", "-d", "cwd", "-Fn", "-p", String(this.pid)])).match(/^n(\/.*)$/m)?.[1] || ""; addWorkDir(this.cwd); }
     const open = await openFiles(pids, /antigravity-cli\/(?:presence\/[^/]+\.lock|conversations\/[^/]+\.db|brain\/[^/]+(?:\/|$))/);
     const hit = agyDbFromOpenFiles(open);
     if (hit) return hit;
@@ -676,6 +688,7 @@ export class AgySource {
       const text = t instanceof Uint8Array ? dec.decode(t) : "";
       acc.ours = /^\/(chat|chat-mode|media|strip)$/.test(text.trim());
       if (acc.ours) return;
+      keepTemp(text);
       const media = agyUserMedia(f19).filter((p) => !text.includes(p));
       const full = [...media, text].filter(Boolean).join("\n");
       if (full) pushMsg(msgs, "user", full, at);
