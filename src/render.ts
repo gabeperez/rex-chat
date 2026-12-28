@@ -969,8 +969,9 @@ function frameSig(W: number, H: number, kind: string): string {
   const flash = S.flash && now < S.flashUntil ? S.flash : "";
   const workTick = state.working ? `${tick}|${state.since ? Math.floor((now - state.since) / 1000) : 0}` : "";
   return [
-    W, H, kind, state.agent, state.msgs.length, state.working ? 1 : 0, state.steps, state.note,
-    state.todos?.length || 0, state.trail?.length || 0, workTick,
+    W, H, kind, state.agent, state.msgs.length, state.msgs[state.msgs.length - 1]?.text.length || 0,
+    state.working ? 1 : 0, state.steps, state.note,
+    state.todos?.length || 0, state.trail?.length || 0, state.trail?.[state.trail.length - 1]?.s.length || 0, workTick,
     S.input, edCur, edAnchor ?? "", S.scroll, S.menuSel, S.tasksOpen ?? "",
     S.sheetFor?.key || "", S.pick ? `${S.pick.ref.key}:${S.pick.a?.dl}:${S.pick.a?.x}:${S.pick.b?.dl}:${S.pick.b?.x}:${S.pick.done ? 1 : 0}` : "",
     S.replyTo?.key || "", flash, agyModel, agentTitle, agentError, suggestion,

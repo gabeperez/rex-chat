@@ -741,7 +741,7 @@ export class AgySource {
     }
   }
   poll(): State {
-    if (!this.finding && (!this.db || Date.now() - this.lastFind > 5000)) {
+    if (!this.finding && ((!this.db && Date.now() - this.lastFind > 1000) || Date.now() - this.lastFind > 5000)) {
       this.lastFind = Date.now(); this.finding = true;
       this.find().then((f) => { this.found = f; }).catch(() => {}).finally(() => { this.finding = false; });
     }
@@ -759,11 +759,13 @@ export class AgySource {
       return this.cached;
     }
     let meta: any = null;
-    try { meta = this.db.query("select count(*) n, max(idx) m, (select status||':'||length(step_payload) from steps order by idx desc limit 1) l from steps").get(); } catch {
+    try {
+      meta = this.db.query("select count(*) n, max(idx) m, (select status||':'||length(step_payload) from steps order by idx desc limit 1) l, (select group_concat(idx||':'||status||':'||length(step_payload)) from steps where status not in (3, 5, 6, 7)) p from steps").get();
+    } catch {
       // Transient SQLITE_BUSY while Antigravity writes: keep the last good frame instead of flashing blank.
       if (this.cached) return this.cached;
     }
-    const sig = meta ? `${this.dbPath}|${meta.n}|${meta.m}|${meta.l}` : "";
+    const sig = meta ? `${this.dbPath}|${meta.n}|${meta.m}|${meta.l}|${meta.p ?? ""}` : "";
     if (sig && sig === this.sig && this.cached) return this.cached;
     // A rewind or truncated DB resets the incremental cursor.
     if (meta && meta.n < this.committedCount) this.reset();
@@ -775,9 +777,9 @@ export class AgySource {
     } catch {
       if (this.cached) return this.cached;
     }
-    // Commit all terminal prefix rows (only status 1 = pending and 2 = running are still mutable),
-    // then apply any in-progress tail onto a shallow copy.
-    const doneCut = tailRows.findIndex((r) => r.status === 1 || r.status === 2);
+    // Commit only known terminal prefix rows (3 = done, 5 = cleared, 6 = cancelled, 7 = error).
+    // Streaming replies arrive with status 8 (generating) and must stay uncommitted until terminal.
+    const doneCut = tailRows.findIndex((r) => r.status !== 3 && r.status !== 5 && r.status !== 6 && r.status !== 7);
     const toCommit = doneCut < 0 ? tailRows : tailRows.slice(0, doneCut);
     const pendingRows = doneCut < 0 ? [] : tailRows.slice(doneCut);
     const baseAcc = { since: this.since, steps: this.steps, turn: this.turn, trail: this.trail, todos: this.todos, ours: this.ours };
@@ -802,8 +804,8 @@ export class AgySource {
     if (last) {
       const lb = new Uint8Array(last.step_payload || []);
       const finalReply = last.step_type === 15 && !(pb((pbGet(lb, 20) as Uint8Array) || new Uint8Array()).get(7)?.length);
-      // Status 3 is a finished step, 6 one that was stopped (Ctrl+C); a stopped step ends the turn.
-      working = !ours && !((finalReply && last.status === 3) || last.status === 6);
+      // Status 3 is done, 6 is stopped (Ctrl+C), 7 is error; step_type 17 is an error step.
+      working = !ours && !((finalReply && last.status === 3) || last.status === 6 || last.status === 7 || (last.step_type === 17 && last.status === 3));
     }
     if (sig) this.sig = sig;
     this.cached = { agent: this.name, msgs, working, since, steps, note: "", trail, ...(todos.length ? { todos } : {}) };

@@ -325,6 +325,46 @@ describe("AgySource", () => {
     // Two unclaimed new conversations are ambiguous: wait rather than guess.
     expect(agyPickNewConversation([fresh, other], started, new Set())).toBeNull();
   });
+
+  test("keeps status 8 (generating) steps uncommitted so streamed thinking and replies appear", () => {
+    const file = join(tmp(), "agy-gen.db");
+    const db = new Database(file);
+    db.run("create table steps (idx integer, step_type integer, status integer, step_payload blob)");
+    const at = (secs: number) => field(5, msg(field(1, msg(field(1, secs)))));
+    const ins = db.prepare("insert into steps values (?, ?, ?, ?)");
+    const upd = db.prepare("update steps set status = ?, step_payload = ? where idx = ?");
+    ins.run(0, 14, 5, msg(at(1699999990))); // cleared earlier step (status 5) must not block commits
+    ins.run(1, 14, 3, msg(at(1700000000), field(19, msg(field(2, "explain it")))));
+    // Antigravity inserts a generating reply (status 8) before thinking or text arrives.
+    ins.run(2, 15, 8, msg(at(1700000001), field(20, msg())));
+
+    const src = new AgySource(1);
+    src.finding = true; src.found = file;
+    const s0 = src.poll();
+    expect(s0.working).toBe(true);
+    expect(s0.msgs.map((m) => m.text)).toEqual(["explain it"]);
+
+    // Thinking streams in while still status 8.
+    upd.run(8, msg(at(1700000002), field(20, msg(field(3, "Checking the DB...")))), 2);
+    const s1 = src.poll();
+    expect(s1.working).toBe(true);
+    expect(s1.trail).toEqual([{ k: "think", s: "Checking the DB..." }]);
+
+    // Final reply arrives and transitions to status 3.
+    upd.run(3, msg(at(1700000005), field(20, msg(field(3, "Checking the DB..."), field(1, "Here is the answer.")))), 2);
+    const s2 = src.poll();
+    expect(s2.working).toBe(false);
+    expect(s2.msgs.map((m) => [m.role, m.text])).toEqual([["user", "explain it"], ["agent", "Here is the answer."]]);
+    expect(s2.trail).toEqual([{ k: "think", s: "Checking the DB..." }, { k: "note", s: "Here is the answer." }]);
+
+    // Error step (step_type 17, status 3) ends the turn cleanly.
+    ins.run(3, 14, 3, msg(at(1700000010), field(19, msg(field(2, "another")))));
+    ins.run(4, 17, 3, msg(at(1700000011)));
+    const s3 = src.poll();
+    expect(s3.working).toBe(false);
+    src.close();
+    db.close();
+  });
 });
 
 describe("files the agent sends with a tool", () => {
